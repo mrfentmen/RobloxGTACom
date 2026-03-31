@@ -16,6 +16,10 @@ InventoryConfig.Items = {
 		displayName = "Pistol Ammo",
 		dropColor = Color3.fromRGB(255, 176, 60),
 	},
+	bat = {
+		displayName = "Baseball Bat",
+		dropColor = Color3.fromRGB(140, 110, 80),
+	},
 }
 
 function InventoryConfig.isValidItem(itemId)

@@ -2,12 +2,18 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local InventoryRemotes = require(ReplicatedStorage.Shared.InventoryRemotes)
+local MoneyRemotes = require(ReplicatedStorage.Shared.MoneyRemotes)
 
 local localPlayer = Players.LocalPlayer
 local remoteFolder = ReplicatedStorage:WaitForChild(InventoryRemotes.FolderName)
 local getSnapshotRemote = remoteFolder:WaitForChild(InventoryRemotes.GetSnapshot)
 local actionRemote = remoteFolder:WaitForChild(InventoryRemotes.Action)
 local updatedRemote = remoteFolder:WaitForChild(InventoryRemotes.Updated)
+
+local moneyRemoteFolder = ReplicatedStorage:WaitForChild(MoneyRemotes.FolderName)
+local getMoneySnapshotRemote = moneyRemoteFolder:WaitForChild(MoneyRemotes.GetSnapshot)
+local moneyActionRemote = moneyRemoteFolder:WaitForChild(MoneyRemotes.Action)
+local moneyUpdatedRemote = moneyRemoteFolder:WaitForChild(MoneyRemotes.Updated)
 
 local function mapToText(map)
 	local pieces = {}
@@ -21,22 +27,40 @@ local function mapToText(map)
 	return table.concat(pieces, ", ")
 end
 
-local function printSnapshot(prefix, snapshot)
-	print(string.format("%s carried=[%s] safe=[%s]", prefix, mapToText(snapshot.carried), mapToText(snapshot.safe)))
+local function printSnapshot(prefix, snapshot, moneySnapshot)
+	moneySnapshot = moneySnapshot or { walletMoney = 0, bankMoney = 0 }
+	print(string.format(
+		"%s wallet=$%d bank=$%d carried=[%s] safe=[%s]",
+		prefix,
+		moneySnapshot.walletMoney or 0,
+		moneySnapshot.bankMoney or 0,
+		mapToText(snapshot.carried),
+		mapToText(snapshot.safe)
+	))
 end
 
 local function showHelp()
 	print("Inventory commands:")
 	print("!inv")
-	print("!deposit <itemId> <amount>")
-	print("!withdraw <itemId> <amount>")
+	print("!deposit <itemId> <amount> (use Safe prompt first)")
+	print("!withdraw <itemId> <amount> (use Safe prompt first)")
 	print("!drop <itemId> <amount>")
 	print("!dropall")
 	print("!grant <itemId> <amount> (Studio only)")
+	print("!earn <amount> (Studio only)")
+	print("!spend <amount>")
+	print("!atmdeposit <amount> (must be near ATM)")
+	print("!atmwithdraw <amount> (must be near ATM)")
 end
 
 updatedRemote.OnClientEvent:Connect(function(snapshot)
-	printSnapshot("Inventory updated:", snapshot)
+	local moneySnapshot = getMoneySnapshotRemote:InvokeServer()
+	printSnapshot("Inventory updated:", snapshot, moneySnapshot)
+end)
+
+moneyUpdatedRemote.OnClientEvent:Connect(function(moneySnapshot)
+	local snapshot = getSnapshotRemote:InvokeServer()
+	printSnapshot("Money updated:", snapshot, moneySnapshot)
 end)
 
 localPlayer.Chatted:Connect(function(message)
@@ -45,7 +69,8 @@ localPlayer.Chatted:Connect(function(message)
 
 	if command == "!inv" then
 		local snapshot = getSnapshotRemote:InvokeServer()
-		printSnapshot("Inventory:", snapshot)
+		local moneySnapshot = getMoneySnapshotRemote:InvokeServer()
+		printSnapshot("Inventory:", snapshot, moneySnapshot)
 		return
 	end
 
@@ -78,6 +103,30 @@ localPlayer.Chatted:Connect(function(message)
 
 	if command == "!dropall" then
 		actionRemote:FireServer({ action = "DropAll" })
+		return
+	end
+
+	if command == "!earn" then
+		local amount = tonumber(args[2]) or 1
+		moneyActionRemote:FireServer({ action = "DebugGainMoney", amount = amount })
+		return
+	end
+
+	if command == "!spend" then
+		local amount = tonumber(args[2]) or 1
+		moneyActionRemote:FireServer({ action = "SpendMoney", amount = amount })
+		return
+	end
+
+	if command == "!atmdeposit" then
+		local amount = tonumber(args[2]) or 1
+		moneyActionRemote:FireServer({ action = "ATMDepositMoney", amount = amount })
+		return
+	end
+
+	if command == "!atmwithdraw" then
+		local amount = tonumber(args[2]) or 1
+		moneyActionRemote:FireServer({ action = "ATMWithdrawMoney", amount = amount })
 		return
 	end
 

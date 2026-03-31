@@ -1,0 +1,2 @@
+-- Stomp is handled server-side via the StompPrompt ProximityPrompt (R key).
+-- This file is intentionally empty.

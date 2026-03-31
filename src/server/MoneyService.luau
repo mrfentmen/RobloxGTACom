@@ -1,0 +1,1020 @@
+local Players = game:GetService("Players")
+local DataStoreService = game:GetService("DataStoreService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerStorage = game:GetService("ServerStorage")
+local RunService = game:GetService("RunService")
+local CollectionService = game:GetService("CollectionService")
+
+local MoneyRemotes = require(ReplicatedStorage.Shared.MoneyRemotes)
+local AdminConfig = require(ReplicatedStorage.Shared.AdminConfig)
+
+local MoneyService = {}
+
+local DATASTORE_NAME = "PlayerMoney_v1"
+local AUTOSAVE_SECONDS = 60
+local MAX_MONEY_AMOUNT = 1_000_000_000
+local MAX_MONEY_DROP_STACK = 250
+local ATM_ACCESS_SECONDS = 8
+local ATM_PROXIMITY_DISTANCE = 12
+local CASH_TAG = "Cash"
+local CASH_VALUE_TAG = "CashValue"
+local CASH_AMOUNT_TAG = "CashAmount"
+local CASH_MIN_FALL_DISTANCE = 8
+local CASH_RESPAWN_HEIGHT = 8
+local CASH_RECOVERY_LATERAL_SPREAD = 6
+local CASH_STUCK_BELOW_SPAWN_DISTANCE = 2
+local CASH_STUCK_BELOW_SECONDS = 1.2
+local CASH_SPAWN_MIN_DISTANCE_FROM_CENTER = 10
+local CASH_SPAWN_MAX_DISTANCE_FROM_CENTER = 18
+local CASH_SPAWN_UPWARD_OFFSET_MIN = 3
+local CASH_SPAWN_UPWARD_OFFSET_MAX = 6
+local CASH_SPAWN_HORIZONTAL_IMPULSE_MIN = 8
+local CASH_SPAWN_HORIZONTAL_IMPULSE_MAX = 16
+local CASH_SPAWN_VERTICAL_IMPULSE_MIN = 20
+local CASH_SPAWN_VERTICAL_IMPULSE_MAX = 30
+local CASH_RECOVERY_CHECK_SECONDS = 0.4
+local CASH_TERRAIN_OVERHEAD_CHECK_STUDS = 40
+
+local moneyStore = DataStoreService:GetDataStore(DATASTORE_NAME)
+local playerData = {}
+local isDirty = {}
+local deathConnections = {}
+local remotes: any = {}
+local atmAccessUntil = {}
+local cashTouchConnections = {}
+local cashRecoveryLoopStarted = false
+
+local function clampMoney(value)
+	if typeof(value) ~= "number" then
+		return 0
+	end
+	value = math.floor(value)
+	if value < 0 then
+		return 0
+	end
+	if value > MAX_MONEY_AMOUNT then
+		return MAX_MONEY_AMOUNT
+	end
+	return value
+end
+
+local function keyForPlayer(player)
+	return string.format("u_%d", player.UserId)
+end
+
+local function defaultData()
+	return {
+		walletMoney = 0,
+		bankMoney = 0,
+	}
+end
+
+local function sanitizeData(rawData)
+	if typeof(rawData) ~= "table" then
+		return defaultData()
+	end
+	return {
+		walletMoney = clampMoney(rawData.walletMoney),
+		bankMoney = clampMoney(rawData.bankMoney),
+	}
+end
+
+local function getState(player)
+	return playerData[player.UserId]
+end
+
+local function getSnapshot(player)
+	local state = getState(player)
+	if not state then
+		return defaultData()
+	end
+	return {
+		walletMoney = state.walletMoney,
+		bankMoney = state.bankMoney,
+	}
+end
+
+local function pushUpdate(player)
+	if not remotes.updated then
+		return
+	end
+	remotes.updated:FireClient(player, getSnapshot(player))
+end
+
+local function sendNotice(player, message)
+	if not remotes.notice then
+		return
+	end
+	remotes.notice:FireClient(player, message)
+end
+
+local function markDirty(player)
+	isDirty[player.UserId] = true
+end
+
+local function addWalletMoney(state, amount)
+	local addAmount = clampMoney(amount)
+	if addAmount <= 0 then
+		return 0
+	end
+	local nextValue = clampMoney(state.walletMoney + addAmount)
+	local actualAdd = nextValue - state.walletMoney
+	state.walletMoney = nextValue
+	return actualAdd
+end
+
+local function removeWalletMoney(state, amount)
+	local removeAmount = clampMoney(amount)
+	if removeAmount <= 0 then
+		return 0
+	end
+	local actualRemove = math.min(removeAmount, state.walletMoney)
+	state.walletMoney -= actualRemove
+	return actualRemove
+end
+
+local function removeBankMoney(state, amount)
+	local removeAmount = clampMoney(amount)
+	if removeAmount <= 0 then
+		return 0
+	end
+	local actualRemove = math.min(removeAmount, state.bankMoney)
+	state.bankMoney -= actualRemove
+	return actualRemove
+end
+
+local function getDropPosition(player)
+	local character = player.Character
+	if not character then
+		return nil
+	end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not root then
+		return nil
+	end
+	return root.Position
+end
+
+local function resolveCashRootPart(cashInstance)
+	if cashInstance:IsA("BasePart") then
+		return cashInstance
+	end
+
+	if cashInstance:IsA("Model") then
+		if cashInstance.PrimaryPart then
+			return cashInstance.PrimaryPart
+		end
+		return cashInstance:FindFirstChildWhichIsA("BasePart", true)
+	end
+
+	return nil
+end
+
+local function getCashGroundedHit(cashInstance, rootPart)
+	local castParams = RaycastParams.new()
+	castParams.FilterType = Enum.RaycastFilterType.Exclude
+	castParams.FilterDescendantsInstances = { cashInstance }
+
+	local castDistance = (rootPart.Size.Y * 0.5) + 1.5
+	return workspace:Raycast(rootPart.Position, Vector3.new(0, -castDistance, 0), castParams)
+end
+
+local function shouldRecoverFromTerrainHit(cashInstance, rootPart, groundedHit)
+	if not groundedHit or groundedHit.Instance ~= workspace.Terrain then
+		return false
+	end
+
+	local castParams = RaycastParams.new()
+	castParams.FilterType = Enum.RaycastFilterType.Exclude
+	castParams.FilterDescendantsInstances = { cashInstance }
+
+	local upwardHit = workspace:Raycast(rootPart.Position, Vector3.new(0, CASH_TERRAIN_OVERHEAD_CHECK_STUDS, 0), castParams)
+	return upwardHit ~= nil
+end
+
+local function readTaggedNumberValue(tagName, root)
+	for _, tagged in ipairs(CollectionService:GetTagged(tagName)) do
+		if tagged:IsDescendantOf(root) then
+			if tagged:IsA("IntValue") or tagged:IsA("NumberValue") then
+				return clampMoney(tagged.Value)
+			end
+
+			local attrValue = tagged:GetAttribute("Value")
+			if typeof(attrValue) == "number" then
+				return clampMoney(attrValue)
+			end
+		end
+	end
+
+	return nil
+end
+
+local function getCashValue(cashInstance)
+	local byAttr = cashInstance:GetAttribute("CashValue")
+	if typeof(byAttr) == "number" then
+		return clampMoney(byAttr)
+	end
+
+	local byLegacy = cashInstance:GetAttribute("MoneyAmount")
+	if typeof(byLegacy) == "number" then
+		return clampMoney(byLegacy)
+	end
+
+	local taggedValue = readTaggedNumberValue(CASH_VALUE_TAG, cashInstance)
+	if taggedValue ~= nil then
+		return taggedValue
+	end
+
+	local taggedAmount = readTaggedNumberValue(CASH_AMOUNT_TAG, cashInstance)
+	if taggedAmount ~= nil then
+		return taggedAmount
+	end
+
+	return 0
+end
+
+local function setTaggedNumberValue(tagName, root, value)
+	for _, tagged in ipairs(CollectionService:GetTagged(tagName)) do
+		if tagged:IsDescendantOf(root) then
+			if tagged:IsA("IntValue") or tagged:IsA("NumberValue") then
+				tagged.Value = value
+			elseif tagged:IsA("StringValue") then
+				tagged.Value = tostring(value)
+			elseif tagged:IsA("TextLabel") or tagged:IsA("TextButton") or tagged:IsA("TextBox") then
+				tagged.Text = string.format("$%d", value)
+			else
+				tagged:SetAttribute("Value", value)
+				tagged:SetAttribute("Text", string.format("$%d", value))
+			end
+		end
+	end
+end
+
+local function setNamedCashAmountDisplays(root, value)
+	for _, descendant in ipairs(root:GetDescendants()) do
+		if string.lower(descendant.Name) == string.lower(CASH_AMOUNT_TAG) then
+			if descendant:IsA("TextLabel") or descendant:IsA("TextButton") or descendant:IsA("TextBox") then
+				descendant.Text = string.format("$%d", value)
+			elseif descendant:IsA("StringValue") then
+				descendant.Value = tostring(value)
+			elseif descendant:IsA("IntValue") or descendant:IsA("NumberValue") then
+				descendant.Value = value
+			else
+				descendant:SetAttribute("Value", value)
+				descendant:SetAttribute("Text", string.format("$%d", value))
+			end
+		end
+	end
+end
+
+local function applyCashValue(cashInstance, rawValue)
+	local value = clampMoney(rawValue)
+	cashInstance:SetAttribute("CashValue", value)
+	cashInstance:SetAttribute("CashAmount", value)
+	cashInstance:SetAttribute("MoneyAmount", value)
+	setTaggedNumberValue(CASH_VALUE_TAG, cashInstance, value)
+	setTaggedNumberValue(CASH_AMOUNT_TAG, cashInstance, value)
+	setNamedCashAmountDisplays(cashInstance, value)
+end
+
+local function setCashClaimed(cashInstance, isClaimed)
+	cashInstance:SetAttribute("Claimed", isClaimed)
+end
+
+local function resolveCashTemplate()
+	local tagged = CollectionService:GetTagged(CASH_TAG)
+	for _, instance in ipairs(tagged) do
+		if instance:GetAttribute("IsCashTemplate") == true then
+			return instance
+		end
+	end
+
+	for _, instance in ipairs(tagged) do
+		if instance:IsDescendantOf(ServerStorage) or instance:IsDescendantOf(ReplicatedStorage) then
+			return instance
+		end
+	end
+
+	for _, instance in ipairs(tagged) do
+		if instance:IsDescendantOf(workspace) then
+			return instance
+		end
+	end
+
+	return nil
+end
+
+local function getRandomSpawnHorizontalOffset()
+	local angle = math.random() * math.pi * 2
+	local radius = math.random(CASH_SPAWN_MIN_DISTANCE_FROM_CENTER, CASH_SPAWN_MAX_DISTANCE_FROM_CENTER)
+	return Vector3.new(math.cos(angle) * radius, 0, math.sin(angle) * radius)
+end
+
+local function spawnCashFromTemplate(amount, basePosition)
+	local value = clampMoney(amount)
+	if value <= 0 then
+		return
+	end
+
+	local template = resolveCashTemplate()
+	local instance = nil
+	if template then
+		instance = template:Clone()
+	else
+		local fallback = Instance.new("Part")
+		fallback.Name = "DroppedCash"
+		fallback.Shape = Enum.PartType.Ball
+		fallback.Material = Enum.Material.Neon
+		fallback.Size = Vector3.new(1.1, 1.1, 1.1)
+		fallback.Color = Color3.fromRGB(93, 214, 88)
+		fallback.TopSurface = Enum.SurfaceType.Smooth
+		fallback.BottomSurface = Enum.SurfaceType.Smooth
+		CollectionService:AddTag(fallback, CASH_TAG)
+		instance = fallback
+	end
+
+	local spawnPosition = basePosition
+		+ getRandomSpawnHorizontalOffset()
+		+ Vector3.new(0, math.random(CASH_SPAWN_UPWARD_OFFSET_MIN, CASH_SPAWN_UPWARD_OFFSET_MAX), 0)
+	local rootPart = resolveCashRootPart(instance)
+	if rootPart then
+		if instance:IsA("Model") then
+			instance:PivotTo(CFrame.new(spawnPosition))
+		else
+			rootPart.CFrame = CFrame.new(spawnPosition)
+		end
+	end
+
+	instance.Parent = workspace
+	if rootPart then
+		instance:SetAttribute("CashSpawnY", basePosition.Y)
+		rootPart.AssemblyLinearVelocity = Vector3.new(
+			math.random(-CASH_SPAWN_HORIZONTAL_IMPULSE_MIN, CASH_SPAWN_HORIZONTAL_IMPULSE_MAX)
+				* (math.random(0, 1) == 0 and -1 or 1),
+			math.random(CASH_SPAWN_VERTICAL_IMPULSE_MIN, CASH_SPAWN_VERTICAL_IMPULSE_MAX),
+			math.random(-CASH_SPAWN_HORIZONTAL_IMPULSE_MIN, CASH_SPAWN_HORIZONTAL_IMPULSE_MAX)
+				* (math.random(0, 1) == 0 and -1 or 1)
+		)
+	end
+	setCashClaimed(instance, false)
+	applyCashValue(instance, value)
+end
+
+local function recoverCashIfBelowMap(cashInstance)
+	local rootPart = resolveCashRootPart(cashInstance)
+	if not rootPart then
+		return
+	end
+
+	local spawnY = cashInstance:GetAttribute("CashSpawnY")
+	if typeof(spawnY) ~= "number" then
+		spawnY = rootPart.Position.Y
+		cashInstance:SetAttribute("CashSpawnY", spawnY)
+	end
+
+	local minAllowedY = spawnY - CASH_MIN_FALL_DISTANCE
+	local isFarBelow = rootPart.Position.Y < minAllowedY
+
+	local isBelowSpawn = rootPart.Position.Y < (spawnY - CASH_STUCK_BELOW_SPAWN_DISTANCE)
+	local isMostlyStill = rootPart.AssemblyLinearVelocity.Magnitude < 2
+	local groundedHit = getCashGroundedHit(cashInstance, rootPart)
+	local isGrounded = groundedHit ~= nil
+	local shouldRecoverTerrainHit = shouldRecoverFromTerrainHit(cashInstance, rootPart, groundedHit)
+	local now = os.clock()
+	local belowSince = cashInstance:GetAttribute("CashBelowSince")
+
+	if isGrounded and not shouldRecoverTerrainHit then
+		cashInstance:SetAttribute("CashBelowSince", nil)
+		return
+	end
+
+	if isBelowSpawn and isMostlyStill then
+		if typeof(belowSince) ~= "number" then
+			cashInstance:SetAttribute("CashBelowSince", now)
+			belowSince = now
+		end
+	else
+		cashInstance:SetAttribute("CashBelowSince", nil)
+	end
+
+	local isStuckBelow = typeof(belowSince) == "number" and (now - belowSince) >= CASH_STUCK_BELOW_SECONDS
+	if not isFarBelow and not isStuckBelow and not shouldRecoverTerrainHit then
+		return
+	end
+
+	cashInstance:SetAttribute("CashBelowSince", nil)
+
+	local recoverPosition = Vector3.new(
+		rootPart.Position.X + math.random(-CASH_RECOVERY_LATERAL_SPREAD, CASH_RECOVERY_LATERAL_SPREAD),
+		spawnY + CASH_RESPAWN_HEIGHT,
+		rootPart.Position.Z + math.random(-CASH_RECOVERY_LATERAL_SPREAD, CASH_RECOVERY_LATERAL_SPREAD)
+	)
+
+	rootPart.AssemblyLinearVelocity = Vector3.zero
+	rootPart.AssemblyAngularVelocity = Vector3.zero
+	if cashInstance:IsA("Model") then
+		cashInstance:PivotTo(CFrame.new(recoverPosition))
+	else
+		rootPart.CFrame = CFrame.new(recoverPosition)
+	end
+end
+
+local function startCashRecoveryLoop()
+	if cashRecoveryLoopStarted then
+		return
+	end
+	cashRecoveryLoopStarted = true
+
+	task.spawn(function()
+		while true do
+			for _, cashInstance in ipairs(CollectionService:GetTagged(CASH_TAG)) do
+				if cashInstance:IsDescendantOf(workspace) then
+					recoverCashIfBelowMap(cashInstance)
+				end
+			end
+			task.wait(CASH_RECOVERY_CHECK_SECONDS)
+		end
+	end)
+end
+
+local function tryPickupCash(player, cashInstance)
+	local state = getState(player)
+	if not state then
+		return
+	end
+
+	if player:GetAttribute("IsDowned") == true then
+		return
+	end
+
+	if cashInstance:GetAttribute("Claimed") then
+		return
+	end
+	setCashClaimed(cashInstance, true)
+
+	local droppedAmount = getCashValue(cashInstance)
+	if droppedAmount <= 0 then
+		cashInstance:Destroy()
+		return
+	end
+
+	local added = addWalletMoney(state, droppedAmount)
+	if added <= 0 then
+		setCashClaimed(cashInstance, false)
+		return
+	end
+
+	markDirty(player)
+	pushUpdate(player)
+
+	if added >= droppedAmount then
+		cashInstance:Destroy()
+		return
+	end
+
+	applyCashValue(cashInstance, droppedAmount - added)
+	setCashClaimed(cashInstance, false)
+end
+
+local function bindCashPickup(cashInstance)
+	if cashTouchConnections[cashInstance] then
+		return
+	end
+
+	local rootPart = resolveCashRootPart(cashInstance)
+	if not rootPart then
+		return
+	end
+
+	cashTouchConnections[cashInstance] = rootPart.Touched:Connect(function(hit)
+		local character = hit:FindFirstAncestorOfClass("Model")
+		if not character then
+			return
+		end
+
+		local player = Players:GetPlayerFromCharacter(character)
+		if not player then
+			return
+		end
+
+		tryPickupCash(player, cashInstance)
+	end)
+end
+
+local function ensureCashPickups()
+	for _, cashInstance in ipairs(CollectionService:GetTagged(CASH_TAG)) do
+		if cashInstance:IsDescendantOf(workspace) then
+			bindCashPickup(cashInstance)
+		end
+	end
+
+	CollectionService:GetInstanceAddedSignal(CASH_TAG):Connect(function(cashInstance)
+		if cashInstance:IsDescendantOf(workspace) then
+			bindCashPickup(cashInstance)
+			return
+		end
+
+		cashInstance.AncestryChanged:Connect(function(_, parent)
+			if parent and cashInstance:IsDescendantOf(workspace) then
+				bindCashPickup(cashInstance)
+			end
+		end)
+	end)
+end
+
+local function dropMoneyStacks(player, amount)
+	local basePosition = getDropPosition(player)
+	if not basePosition then
+		return
+	end
+
+	local remaining = clampMoney(amount)
+	while remaining > 0 do
+		local stack = math.min(remaining, MAX_MONEY_DROP_STACK)
+		spawnCashFromTemplate(stack, basePosition)
+		remaining -= stack
+	end
+end
+
+local function dropAllWalletMoney(player)
+	local state = getState(player)
+	if not state then
+		return
+	end
+
+	local walletMoney = clampMoney(state.walletMoney)
+	if walletMoney <= 0 then
+		return
+	end
+
+	dropMoneyStacks(player, walletMoney)
+	state.walletMoney = 0
+	markDirty(player)
+	pushUpdate(player)
+end
+
+local function savePlayer(player)
+	local state = getState(player)
+	if not state then
+		return false
+	end
+
+	local payload = {
+		walletMoney = state.walletMoney,
+		bankMoney = state.bankMoney,
+	}
+
+	local key = keyForPlayer(player)
+	for attempt = 1, 3 do
+		local ok = pcall(function()
+			moneyStore:UpdateAsync(key, function()
+				return payload
+			end)
+		end)
+		if ok then
+			isDirty[player.UserId] = nil
+			return true
+		end
+		task.wait(attempt)
+	end
+
+	warn("Money save failed for", player.Name, player.UserId)
+	return false
+end
+
+local function loadPlayer(player)
+	local key = keyForPlayer(player)
+	local data = nil
+
+	for attempt = 1, 3 do
+		local ok, result = pcall(function()
+			return moneyStore:GetAsync(key)
+		end)
+		if ok then
+			data = result
+			break
+		end
+		task.wait(attempt)
+	end
+
+	playerData[player.UserId] = sanitizeData(data)
+	pushUpdate(player)
+end
+
+local function findPlayerByName(name)
+	if typeof(name) ~= "string" then
+		return nil
+	end
+
+	local lowered = string.lower(name)
+	if lowered == "" or lowered == "me" then
+		return nil
+	end
+
+	for _, candidate in ipairs(Players:GetPlayers()) do
+		if string.lower(candidate.Name) == lowered then
+			return candidate
+		end
+	end
+
+	for _, candidate in ipairs(Players:GetPlayers()) do
+		if string.sub(string.lower(candidate.Name), 1, #lowered) == lowered then
+			return candidate
+		end
+	end
+
+	return nil
+end
+
+local function resolveTargetPlayer(requestingPlayer, payload)
+	if typeof(payload) ~= "table" then
+		return requestingPlayer
+	end
+
+	if typeof(payload.targetUserId) == "number" then
+		local byUserId = Players:GetPlayerByUserId(payload.targetUserId)
+		if byUserId then
+			return byUserId
+		end
+	end
+
+	local byName = findPlayerByName(payload.targetName)
+	if byName then
+		return byName
+	end
+
+	return requestingPlayer
+end
+
+local function grantATMAccess(player)
+	atmAccessUntil[player.UserId] = os.clock() + ATM_ACCESS_SECONDS
+end
+
+local function isPlayerNearAnyATM(player)
+	local character = player.Character
+	if not character then
+		return false
+	end
+
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not root or not root:IsA("BasePart") then
+		return false
+	end
+
+	for _, candidate in ipairs(workspace:GetDescendants()) do
+		if candidate:IsA("BasePart") and (candidate:GetAttribute("IsATM") == true or string.lower(candidate.Name) == "atm") then
+			if (candidate.Position - root.Position).Magnitude <= ATM_PROXIMITY_DISTANCE then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+local function hasATMAccess(player)
+	local expiresAt = atmAccessUntil[player.UserId]
+	if expiresAt and os.clock() <= expiresAt then
+		return true
+	end
+
+	if isPlayerNearAnyATM(player) then
+		grantATMAccess(player)
+		return true
+	end
+
+	return false
+end
+
+local function ensureATMPrompt(atmPart)
+	local prompt = atmPart:FindFirstChild("ATMUsePrompt")
+	if prompt and not prompt:IsA("ProximityPrompt") then
+		prompt:Destroy()
+		prompt = nil
+	end
+	if not prompt then
+		prompt = Instance.new("ProximityPrompt")
+		prompt.Name = "ATMUsePrompt"
+		prompt.ActionText = "Use ATM"
+		prompt.ObjectText = "ATM"
+		prompt.HoldDuration = 0
+		prompt.RequiresLineOfSight = false
+		prompt.MaxActivationDistance = 10
+		prompt.Parent = atmPart
+	end
+
+	prompt.Triggered:Connect(function(player)
+		grantATMAccess(player)
+		if remotes.atmOpened then
+			remotes.atmOpened:FireClient(player, getSnapshot(player))
+		end
+	end)
+end
+
+local function ensureATMs()
+	local atmParts = {}
+	for _, candidate in ipairs(workspace:GetDescendants()) do
+		if candidate:IsA("BasePart") then
+			if candidate:GetAttribute("IsATM") == true or string.lower(candidate.Name) == "atm" then
+				table.insert(atmParts, candidate)
+			end
+		end
+	end
+
+	if #atmParts == 0 then
+		local atmPart = Instance.new("Part")
+		atmPart.Name = "ATM"
+		atmPart.Anchored = true
+		atmPart.CanCollide = true
+		atmPart.Material = Enum.Material.Metal
+		atmPart.Color = Color3.fromRGB(70, 120, 160)
+		atmPart.Size = Vector3.new(4, 6, 2)
+		atmPart.Position = Vector3.new(0, 3, -20)
+		atmPart:SetAttribute("IsATM", true)
+		atmPart.Parent = workspace
+		table.insert(atmParts, atmPart)
+	end
+
+	for _, atmPart in ipairs(atmParts) do
+		ensureATMPrompt(atmPart)
+	end
+end
+
+local function trySpendMoney(player, amount)
+	local state = getState(player)
+	if not state then
+		return 0
+	end
+
+	local spent = removeWalletMoney(state, amount)
+	if spent > 0 then
+		markDirty(player)
+		pushUpdate(player)
+	end
+	return spent
+end
+
+local function tryDepositMoneyAtATM(player, amount)
+	if not hasATMAccess(player) then
+		return 0
+	end
+
+	local state = getState(player)
+	if not state then
+		return 0
+	end
+
+	local moved = removeWalletMoney(state, amount)
+	if moved <= 0 then
+		return 0
+	end
+	state.bankMoney = clampMoney(state.bankMoney + moved)
+	markDirty(player)
+	pushUpdate(player)
+	return moved
+end
+
+local function tryWithdrawMoneyAtATM(player, amount)
+	if not hasATMAccess(player) then
+		return 0
+	end
+
+	local state = getState(player)
+	if not state then
+		return 0
+	end
+
+	local moved = removeBankMoney(state, amount)
+	if moved <= 0 then
+		return 0
+	end
+	addWalletMoney(state, moved)
+	markDirty(player)
+	pushUpdate(player)
+	return moved
+end
+
+local function handleAction(player, payload)
+	if typeof(payload) ~= "table" then
+		return
+	end
+
+	local action = payload.action
+	local amount = clampMoney(payload.amount or 1)
+
+	if action == "SpendMoney" then
+		trySpendMoney(player, amount)
+		return
+	end
+
+	if action == "ATMDepositMoney" then
+		local moved = tryDepositMoneyAtATM(player, amount)
+		if moved > 0 then
+			sendNotice(player, string.format("Deposited $%d", moved))
+		else
+			sendNotice(player, "Deposit failed: use ATM prompt first or check wallet")
+		end
+		return
+	end
+
+	if action == "ATMWithdrawMoney" then
+		local moved = tryWithdrawMoneyAtATM(player, amount)
+		if moved > 0 then
+			sendNotice(player, string.format("Withdrew $%d", moved))
+		else
+			sendNotice(player, "Withdraw failed: use ATM prompt first or check bank")
+		end
+		return
+	end
+
+	if action == "DebugGainMoney" and (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) then
+		local targetPlayer = resolveTargetPlayer(player, payload)
+		local targetState = getState(targetPlayer)
+		if not targetState then
+			return
+		end
+		local added = addWalletMoney(targetState, amount)
+		if added > 0 then
+			markDirty(targetPlayer)
+			pushUpdate(targetPlayer)
+		end
+		return
+	end
+end
+
+local function createRemotes()
+	local folder = ReplicatedStorage:FindFirstChild(MoneyRemotes.FolderName)
+	if folder and not folder:IsA("Folder") then
+		folder:Destroy()
+		folder = nil
+	end
+	if not folder then
+		folder = Instance.new("Folder")
+		folder.Name = MoneyRemotes.FolderName
+		folder.Parent = ReplicatedStorage
+	end
+
+	local getSnapshotRemote = folder:FindFirstChild(MoneyRemotes.GetSnapshot)
+	if getSnapshotRemote and not getSnapshotRemote:IsA("RemoteFunction") then
+		getSnapshotRemote:Destroy()
+		getSnapshotRemote = nil
+	end
+	if not getSnapshotRemote then
+		getSnapshotRemote = Instance.new("RemoteFunction")
+		getSnapshotRemote.Name = MoneyRemotes.GetSnapshot
+		getSnapshotRemote.Parent = folder
+	end
+
+	local actionRemote = folder:FindFirstChild(MoneyRemotes.Action)
+	if actionRemote and not actionRemote:IsA("RemoteEvent") then
+		actionRemote:Destroy()
+		actionRemote = nil
+	end
+	if not actionRemote then
+		actionRemote = Instance.new("RemoteEvent")
+		actionRemote.Name = MoneyRemotes.Action
+		actionRemote.Parent = folder
+	end
+
+	local updatedRemote = folder:FindFirstChild(MoneyRemotes.Updated)
+	if updatedRemote and not updatedRemote:IsA("RemoteEvent") then
+		updatedRemote:Destroy()
+		updatedRemote = nil
+	end
+	if not updatedRemote then
+		updatedRemote = Instance.new("RemoteEvent")
+		updatedRemote.Name = MoneyRemotes.Updated
+		updatedRemote.Parent = folder
+	end
+
+	local atmOpenedRemote = folder:FindFirstChild(MoneyRemotes.ATMOpened)
+	if atmOpenedRemote and not atmOpenedRemote:IsA("RemoteEvent") then
+		atmOpenedRemote:Destroy()
+		atmOpenedRemote = nil
+	end
+	if not atmOpenedRemote then
+		atmOpenedRemote = Instance.new("RemoteEvent")
+		atmOpenedRemote.Name = MoneyRemotes.ATMOpened
+		atmOpenedRemote.Parent = folder
+	end
+
+	local noticeRemote = folder:FindFirstChild(MoneyRemotes.Notice)
+	if noticeRemote and not noticeRemote:IsA("RemoteEvent") then
+		noticeRemote:Destroy()
+		noticeRemote = nil
+	end
+	if not noticeRemote then
+		noticeRemote = Instance.new("RemoteEvent")
+		noticeRemote.Name = MoneyRemotes.Notice
+		noticeRemote.Parent = folder
+	end
+
+	remotes.getSnapshot = getSnapshotRemote
+	remotes.action = actionRemote
+	remotes.updated = updatedRemote
+	remotes.atmOpened = atmOpenedRemote
+	remotes.notice = noticeRemote
+
+	getSnapshotRemote.OnServerInvoke = function(player)
+		return getSnapshot(player)
+	end
+	actionRemote.OnServerEvent:Connect(handleAction)
+end
+
+local function hookCharacter(player)
+	if deathConnections[player.UserId] then
+		deathConnections[player.UserId]:Disconnect()
+		deathConnections[player.UserId] = nil
+	end
+
+	local function onCharacter(character)
+		local humanoid = character:WaitForChild("Humanoid", 10)
+		if not humanoid then
+			return
+		end
+		humanoid.Died:Connect(function()
+			dropAllWalletMoney(player)
+		end)
+	end
+
+	if player.Character then
+		onCharacter(player.Character)
+	end
+	deathConnections[player.UserId] = player.CharacterAdded:Connect(onCharacter)
+end
+
+local function autosaveLoop()
+	task.spawn(function()
+		while true do
+			task.wait(AUTOSAVE_SECONDS)
+			for _, player in ipairs(Players:GetPlayers()) do
+				if isDirty[player.UserId] then
+					savePlayer(player)
+				end
+			end
+		end
+	end)
+end
+
+function MoneyService.AddMoney(player, amount)
+	local state = getState(player)
+	if not state then
+		return 0
+	end
+	local added = addWalletMoney(state, amount)
+	if added > 0 then
+		markDirty(player)
+		pushUpdate(player)
+	end
+	return added
+end
+
+function MoneyService.TrySpendMoney(player, amount)
+	return trySpendMoney(player, amount)
+end
+
+function MoneyService.GetMoney(player)
+	local state = getState(player)
+	if not state then
+		return 0, 0
+	end
+	return state.walletMoney, state.bankMoney
+end
+
+function MoneyService.Init()
+	ensureATMs()
+	ensureCashPickups()
+	startCashRecoveryLoop()
+	createRemotes()
+
+	Players.PlayerAdded:Connect(function(player)
+		loadPlayer(player)
+		hookCharacter(player)
+	end)
+
+	Players.PlayerRemoving:Connect(function(player)
+		savePlayer(player)
+		if deathConnections[player.UserId] then
+			deathConnections[player.UserId]:Disconnect()
+			deathConnections[player.UserId] = nil
+		end
+		playerData[player.UserId] = nil
+		isDirty[player.UserId] = nil
+		atmAccessUntil[player.UserId] = nil
+	end)
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		loadPlayer(player)
+		hookCharacter(player)
+	end
+
+	game:BindToClose(function()
+		for _, player in ipairs(Players:GetPlayers()) do
+			savePlayer(player)
+		end
+	end)
+
+	autosaveLoop()
+end
+
+return MoneyService

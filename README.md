@@ -25,6 +25,20 @@ This project now includes a server-authoritative inventory system with persisten
 - Persistence: both inventories save to DataStore and load on rejoin.
 - Death drops: carried items are dropped into the world near the death position.
 
+## Money and ATM System
+
+This project now has a dedicated money system script (`MoneyService`) separate from inventory.
+
+Money behavior:
+
+- Wallet money: money carried by the player.
+- Bank money: protected money stored via ATM.
+- ATM storage: deposit or withdraw money only after using an ATM proximity prompt.
+- Death drops: all wallet money drops around the dead player.
+- Persistence: wallet and bank money both save to DataStore.
+
+A default ATM part is auto-created if no ATM exists in the map. You can also mark your own ATM parts by naming them `ATM` or setting the `IsATM` attribute to `true`.
+
 ### Test Commands (Play mode)
 
 Type these in chat while testing in Studio:
@@ -35,7 +49,38 @@ Type these in chat while testing in Studio:
 - !drop <itemId> <amount>
 - !dropall
 - !grant <itemId> <amount> (Studio only)
+- !earn <amount> (Studio only)
+- !spend <amount>
+- !atmdeposit <amount> (use ATM proximity prompt first)
+- !atmwithdraw <amount> (use ATM proximity prompt first)
 - !invhelp
+
+## Dev Admin Panel (Studio)
+
+Press F8 in Studio play mode to open a developer admin panel.
+
+- Spawn inventory items on a target player.
+- Add wallet money to a target player.
+- Set quick player test states: normal, injured, downed, frozen, kill.
+
+Notes:
+
+- This panel is Studio-only.
+- Server actions are also validated as Studio-only.
+- Target player can be exact name, prefix, or `me`.
+
+## Downed System
+
+The game now includes a downed state pipeline:
+
+- Players enter a downed crawl state instead of instant death.
+- Downed players can crawl slowly.
+- Other players can use proximity prompts to carry or revive downed players.
+- Downed players auto-revive after a timer.
+- If still downed at bleedout timeout, they go to official death.
+- A downed HUD timer is shown to the downed player for auto-revive and official death countdowns.
+
+Official death is what triggers normal Roblox death flow for systems that listen to `Humanoid.Died` (for example item and money drops).
 
 Default item ids:
 
