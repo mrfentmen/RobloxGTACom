@@ -210,24 +210,39 @@ local currentSnapshot = {
 	safe = {},
 }
 
-local function getSortedItemIds(map)
-	local itemIds = {}
+local CATEGORY_LABELS = {
+	money = "Money",
+	medical = "Medical",
+	ammo = "Ammo",
+	weapon = "Weapon",
+	misc = "Misc",
+}
+
+local function getSortedItemsWithCategory(map)
+	local items = {}
 	for itemId, amount in pairs(map) do
 		if amount > 0 then
-			table.insert(itemIds, itemId)
+			table.insert(items, {
+				itemId = itemId,
+				amount = amount,
+				category = InventoryConfig.getCategory(itemId),
+				sortCategory = InventoryConfig.getCategorySortOrder(itemId),
+				display = string.lower(InventoryConfig.getDisplayName(itemId)),
+			})
 		end
 	end
 
-	table.sort(itemIds, function(a, b)
-		local displayA = string.lower(InventoryConfig.getDisplayName(a))
-		local displayB = string.lower(InventoryConfig.getDisplayName(b))
-		if displayA == displayB then
-			return a < b
+	table.sort(items, function(a, b)
+		if a.sortCategory ~= b.sortCategory then
+			return a.sortCategory < b.sortCategory
 		end
-		return displayA < displayB
+		if a.display == b.display then
+			return a.itemId < b.itemId
+		end
+		return a.display < b.display
 	end)
 
-	return itemIds
+	return items
 end
 
 local function clearList(container)
@@ -247,6 +262,18 @@ local function createEmptyLabel(parent)
 	label.Font = Enum.Font.Gotham
 	label.TextSize = 13
 	label.TextColor3 = Color3.fromRGB(153, 165, 186)
+	label.Parent = parent
+end
+
+local function createCategoryLabel(parent, category)
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.new(1, 0, 0, 18)
+	label.Text = CATEGORY_LABELS[category] or CATEGORY_LABELS.misc
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.Font = Enum.Font.GothamBold
+	label.TextSize = 11
+	label.TextColor3 = Color3.fromRGB(165, 179, 204)
 	label.Parent = parent
 end
 
@@ -291,21 +318,31 @@ local function render()
 	clearList(carriedList)
 	clearList(safeList)
 
-	local carriedIds = getSortedItemIds(currentSnapshot.carried)
-	if #carriedIds == 0 then
+	local carriedItems = getSortedItemsWithCategory(currentSnapshot.carried)
+	if #carriedItems == 0 then
 		createEmptyLabel(carriedList)
 	else
-		for _, itemId in ipairs(carriedIds) do
-			createItemButton(carriedList, itemId, currentSnapshot.carried[itemId], "Deposit")
+		local lastCategory = nil
+		for _, entry in ipairs(carriedItems) do
+			if entry.category ~= lastCategory then
+				createCategoryLabel(carriedList, entry.category)
+				lastCategory = entry.category
+			end
+			createItemButton(carriedList, entry.itemId, entry.amount, "Deposit")
 		end
 	end
 
-	local safeIds = getSortedItemIds(currentSnapshot.safe)
-	if #safeIds == 0 then
+	local safeItems = getSortedItemsWithCategory(currentSnapshot.safe)
+	if #safeItems == 0 then
 		createEmptyLabel(safeList)
 	else
-		for _, itemId in ipairs(safeIds) do
-			createItemButton(safeList, itemId, currentSnapshot.safe[itemId], "Withdraw")
+		local lastCategory = nil
+		for _, entry in ipairs(safeItems) do
+			if entry.category ~= lastCategory then
+				createCategoryLabel(safeList, entry.category)
+				lastCategory = entry.category
+			end
+			createItemButton(safeList, entry.itemId, entry.amount, "Withdraw")
 		end
 	end
 end

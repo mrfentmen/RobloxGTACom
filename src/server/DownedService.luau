@@ -835,4 +835,8 @@ function DownedService.Init()
 	end
 end
 
+function DownedService.reviveSelf(player)
+	reviveSelfFromDowned(player)
+end
+
 return DownedService

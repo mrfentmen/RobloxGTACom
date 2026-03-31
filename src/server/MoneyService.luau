@@ -840,6 +840,26 @@ local function handleAction(player, payload)
 		end
 		return
 	end
+
+	if action == "DebugSpawnCash" and (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) then
+		local targetPlayer = resolveTargetPlayer(player, payload)
+		local character = targetPlayer.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local spawnPos
+		if root then
+			local lookFlat = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+			if lookFlat.Magnitude > 0.001 then
+				lookFlat = lookFlat.Unit
+			else
+				lookFlat = Vector3.new(0, 0, -1)
+			end
+			spawnPos = root.Position + lookFlat * 3
+		else
+			spawnPos = Vector3.new(0, 5, 0)
+		end
+		spawnCashFromTemplate(amount, spawnPos)
+		return
+	end
 end
 
 local function createRemotes()

@@ -8,12 +8,15 @@ local CollectionService = game:GetService("CollectionService")
 local InventoryConfig = require(ReplicatedStorage.Shared.InventoryConfig)
 local InventoryRemotes = require(ReplicatedStorage.Shared.InventoryRemotes)
 local AdminConfig = require(ReplicatedStorage.Shared.AdminConfig)
+local DownedService = require(script.Parent.DownedService)
 
 local InventoryService = {}
 
 local DATASTORE_NAME = "PlayerInventory_v1"
 local AUTOSAVE_SECONDS = 60
 local PICKUP_HOLD_SECONDS = 0.15
+local BANDAGE_HEAL_AMOUNT = 50
+local BANDAGE_ITEM_ID = "bandage"
 local MAX_DROP_STACK = 10
 local SAFE_TAG = "Safe"
 local SAFE_ACCESS_SECONDS = 120
@@ -59,6 +62,23 @@ local function clampAmount(value)
 	return value
 end
 
+local function clampAmountForItem(itemId, value)
+	if typeof(value) ~= "number" then
+		return 0
+	end
+	local result = math.floor(value)
+	if result < 0 then
+		return 0
+	end
+
+	local maxForItem = InventoryConfig.getMaxStack(itemId)
+	if result > maxForItem then
+		return maxForItem
+	end
+
+	return result
+end
+
 local function sanitizeInventoryMap(rawMap)
 	local output = {}
 	if typeof(rawMap) ~= "table" then
@@ -67,7 +87,7 @@ local function sanitizeInventoryMap(rawMap)
 
 	for itemId, amount in pairs(rawMap) do
 		if typeof(itemId) == "string" and InventoryConfig.isValidItem(itemId) then
-			local clamped = clampAmount(amount)
+			local clamped = clampAmountForItem(itemId, amount)
 			if clamped > 0 then
 				output[itemId] = clamped
 			end
@@ -107,21 +127,33 @@ local function getState(player)
 	return playerData[player.UserId]
 end
 
+local function normalizeItemId(raw)
+	if typeof(raw) ~= "string" then
+		return nil
+	end
+	-- exact match first
+	if InventoryConfig.isValidItem(raw) then
+		return raw
+	end
+	-- try lowercase with spaces stripped (e.g. "Pistol Ammo" -> "pistolammo")
+	local folded = string.lower(raw):gsub("%s+", "")
+	if InventoryConfig.isValidItem(folded) then
+		return folded
+	end
+	return nil
+end
+
 local function inferItemIdFromTool(tool)
-	local attrItemId = tool:GetAttribute("ItemId")
-	if typeof(attrItemId) == "string" and InventoryConfig.isValidItem(attrItemId) then
-		return attrItemId
-	end
+	local resolved
 
-	local attrInventoryItemId = tool:GetAttribute("InventoryItemId")
-	if typeof(attrInventoryItemId) == "string" and InventoryConfig.isValidItem(attrInventoryItemId) then
-		return attrInventoryItemId
-	end
+	resolved = normalizeItemId(tool:GetAttribute("ItemId"))
+	if resolved then return resolved end
 
-	local byName = string.lower(tool.Name)
-	if InventoryConfig.isValidItem(byName) then
-		return byName
-	end
+	resolved = normalizeItemId(tool:GetAttribute("InventoryItemId"))
+	if resolved then return resolved end
+
+	resolved = normalizeItemId(tool.Name)
+	if resolved then return resolved end
 
 	return nil
 end
@@ -138,6 +170,23 @@ local function getToolContainers(player)
 	return containers
 end
 
+local function playerHasToolItemId(player, requiredItemId)
+	local wanted = string.lower(requiredItemId)
+	for _, container in ipairs(getToolContainers(player)) do
+		for _, child in ipairs(container:GetChildren()) do
+			if child:IsA("Tool") then
+				local toolItemId = inferItemIdFromTool(child)
+				if toolItemId and string.lower(toolItemId) == wanted then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local resolveToolTemplate -- forward declaration; assigned below
+
 local function getCarriedMapFromTools(player)
 	local carried = {}
 	for _, container in ipairs(getToolContainers(player)) do
@@ -145,7 +194,7 @@ local function getCarriedMapFromTools(player)
 			if child:IsA("Tool") then
 				local itemId = inferItemIdFromTool(child)
 				if itemId then
-					local amount = clampAmount(child:GetAttribute("Amount") or 1)
+					local amount = clampAmountForItem(itemId, child:GetAttribute("Amount") or 1)
 					if amount <= 0 then
 						amount = 1
 					end
@@ -157,12 +206,68 @@ local function getCarriedMapFromTools(player)
 	return carried
 end
 
-local function availableCarrySpaceForPlayer(player)
-	local carried = getCarriedMapFromTools(player)
+local function getCombinedCarriedMap(player, state)
+	local carried = {}
+	if state and typeof(state.carried) == "table" then
+		for itemId, amount in pairs(state.carried) do
+			local clamped = clampAmountForItem(itemId, amount)
+			if clamped > 0 then
+				carried[itemId] = clamped
+			end
+		end
+	end
+
+	local toolsMap = getCarriedMapFromTools(player)
+	for itemId, amount in pairs(toolsMap) do
+		carried[itemId] = (carried[itemId] or 0) + amount
+	end
+
+	return carried
+end
+
+local function availableCarrySpaceForPlayer(player, state)
+	local carried = getCombinedCarriedMap(player, state)
 	return math.max(0, InventoryConfig.MAX_CARRIED_TOTAL - totalCount(carried))
 end
 
-local function resolveToolTemplate(itemId)
+local function itemUsesToolRepresentation(itemId)
+	if not InventoryConfig.usesTool(itemId) then
+		return false
+	end
+	return resolveToolTemplate(itemId) ~= nil
+end
+
+local function addStateCarriedItems(state, itemId, amount)
+	local addAmount = clampAmountForItem(itemId, amount)
+	if addAmount <= 0 then
+		return 0
+	end
+	state.carried[itemId] = (state.carried[itemId] or 0) + addAmount
+	return addAmount
+end
+
+local function removeStateCarriedItems(state, itemId, requestAmount)
+	local amount = clampAmountForItem(itemId, requestAmount)
+	if amount <= 0 then
+		return 0
+	end
+
+	local have = clampAmountForItem(itemId, state.carried[itemId] or 0)
+	if have <= 0 then
+		return 0
+	end
+
+	local removed = math.min(have, amount)
+	have -= removed
+	if have > 0 then
+		state.carried[itemId] = have
+	else
+		state.carried[itemId] = nil
+	end
+	return removed
+end
+
+resolveToolTemplate = function(itemId)
 	local cachedTemplate = runtimeToolTemplatesByItemId[itemId]
 	if cachedTemplate and cachedTemplate:IsA("Tool") then
 		return cachedTemplate
@@ -204,6 +309,8 @@ local function resolveToolTemplate(itemId)
 	return nil
 end
 
+local pushUpdate -- forward declaration; assigned below
+
 local function cacheToolTemplate(itemId, tool)
 	if not tool or not tool:IsA("Tool") then
 		return
@@ -226,7 +333,7 @@ local function giveToolItem(player, itemId, amount)
 		return 0
 	end
 
-	local giveAmount = math.min(clampAmount(amount), availableCarrySpaceForPlayer(player))
+	local giveAmount = math.min(clampAmountForItem(itemId, amount), availableCarrySpaceForPlayer(player))
 	if giveAmount <= 0 then
 		return 0
 	end
@@ -241,11 +348,69 @@ local function giveToolItem(player, itemId, amount)
 	tool:SetAttribute("ItemId", itemId)
 	tool:SetAttribute("Amount", giveAmount)
 	tool.Parent = backpack
+	if itemId == BANDAGE_ITEM_ID then
+		tool.Activated:Connect(function()
+			local toolParent = tool.Parent
+			local backpackRef = player:FindFirstChildOfClass("Backpack")
+			local characterRef = player.Character
+			if toolParent ~= backpackRef and toolParent ~= characterRef then
+				return
+			end
+
+			local isDowned = player:GetAttribute("IsDowned") == true
+
+			if isDowned then
+				local amt = math.floor(tool:GetAttribute("Amount") or 1)
+				if amt <= 1 then
+					tool:Destroy()
+				else
+					tool:SetAttribute("Amount", amt - 1)
+				end
+				DownedService.reviveSelf(player)
+			else
+				local humanoid = characterRef and characterRef:FindFirstChildOfClass("Humanoid")
+				if not humanoid or humanoid.Health <= 0 then return end
+				if humanoid.Health >= humanoid.MaxHealth then return end
+
+				local amt = math.floor(tool:GetAttribute("Amount") or 1)
+				if amt <= 1 then
+					tool:Destroy()
+				else
+					tool:SetAttribute("Amount", amt - 1)
+				end
+				humanoid.Health = math.min(humanoid.MaxHealth, humanoid.Health + BANDAGE_HEAL_AMOUNT)
+				pushUpdate(player)
+			end
+		end)
+	end
+
 	return giveAmount
 end
 
+local function addCarriedItem(player, itemId, amount)
+	local state = getState(player)
+	if not state then
+		return 0
+	end
+
+	local addAmount = math.min(clampAmountForItem(itemId, amount), availableCarrySpaceForPlayer(player, state))
+	if addAmount <= 0 then
+		return 0
+	end
+
+	if itemUsesToolRepresentation(itemId) then
+		return giveToolItem(player, itemId, addAmount)
+	end
+
+	local granted = addStateCarriedItems(state, itemId, addAmount)
+	if granted > 0 then
+		markDirty(player)
+	end
+	return granted
+end
+
 local function removeToolItems(player, itemId, requestAmount)
-	local remaining = clampAmount(requestAmount)
+	local remaining = clampAmountForItem(itemId, requestAmount)
 	if remaining <= 0 then
 		return 0
 	end
@@ -260,7 +425,7 @@ local function removeToolItems(player, itemId, requestAmount)
 				local toolItemId = inferItemIdFromTool(child)
 				if toolItemId == itemId then
 					cacheToolTemplate(itemId, child)
-					local toolAmount = clampAmount(child:GetAttribute("Amount") or 1)
+					local toolAmount = clampAmountForItem(itemId, child:GetAttribute("Amount") or 1)
 					if toolAmount <= 0 then
 						toolAmount = 1
 					end
@@ -282,18 +447,42 @@ local function removeToolItems(player, itemId, requestAmount)
 	return removed
 end
 
+local function removeCarriedItems(player, itemId, requestAmount)
+	local state = getState(player)
+	if not state then
+		return 0
+	end
+
+	local amount = clampAmountForItem(itemId, requestAmount)
+	if amount <= 0 then
+		return 0
+	end
+
+	local removed = removeStateCarriedItems(state, itemId, amount)
+	if removed > 0 then
+		markDirty(player)
+	end
+
+	local remaining = amount - removed
+	if remaining > 0 then
+		removed += removeToolItems(player, itemId, remaining)
+	end
+
+	return removed
+end
+
 local function getSnapshot(player)
 	local state = getState(player)
 	if not state then
 		return defaultData()
 	end
 	return {
-		carried = getCarriedMapFromTools(player),
+		carried = getCombinedCarriedMap(player, state),
 		safe = shallowCopyMap(state.safe),
 	}
 end
 
-local function pushUpdate(player)
+pushUpdate = function(player)
 	if not remotes.updated then
 		return
 	end
@@ -308,7 +497,7 @@ local function sendNotice(player, message)
 end
 
 local function transferBetweenMaps(sourceMap, targetMap, itemId, requestAmount, maxTargetAddition)
-	local amount = clampAmount(requestAmount)
+	local amount = clampAmountForItem(itemId, requestAmount)
 	if amount <= 0 then
 		return 0
 	end
@@ -344,7 +533,7 @@ local function savePlayer(player)
 	end
 
 	local payload = {
-		carried = getCarriedMapFromTools(player),
+		carried = getCombinedCarriedMap(player, state),
 		safe = shallowCopyMap(state.safe),
 	}
 
@@ -385,9 +574,16 @@ local function loadPlayer(player)
 
 	local restoredCarried = shallowCopyMap(playerData[player.UserId].carried)
 	for itemId, amount in pairs(restoredCarried) do
-		giveToolItem(player, itemId, amount)
+		if itemUsesToolRepresentation(itemId) then
+			local granted = giveToolItem(player, itemId, amount)
+			local remaining = amount - granted
+			if remaining > 0 then
+				playerData[player.UserId].carried[itemId] = remaining
+			else
+				playerData[player.UserId].carried[itemId] = nil
+			end
+		end
 	end
-	playerData[player.UserId].carried = {}
 	markDirty(player)
 	savePlayer(player)
 
@@ -408,12 +604,23 @@ end
 
 local function _addToCarried(state, itemId, amount)
 	local space = InventoryConfig.MAX_CARRIED_TOTAL - totalCount(state.carried)
-	local addAmount = math.min(clampAmount(amount), space)
+	local addAmount = math.min(clampAmountForItem(itemId, amount), space)
 	if addAmount <= 0 then
 		return 0
 	end
 	state.carried[itemId] = (state.carried[itemId] or 0) + addAmount
 	return addAmount
+end
+
+local function canUseCarriedItem(player, itemId)
+	local useRule = InventoryConfig.getUseRule(itemId)
+	if useRule == "requires_equipped_weapon" then
+		local requiredWeaponItemId = InventoryConfig.getRequiredWeaponItemId(itemId)
+		if requiredWeaponItemId and not playerHasToolItemId(player, requiredWeaponItemId) then
+			return false
+		end
+	end
+	return true
 end
 
 local function resolveSafePromptPart(safeInstance)
@@ -570,17 +777,16 @@ end
 local function createDropPart(itemId, amount, basePosition)
 	local part = nil
 
-	if itemId == "bat" then
-		local template = resolveToolTemplate(itemId)
-		if template then
-			local handle = template:FindFirstChild("Handle") or template:FindFirstChildWhichIsA("BasePart", true)
-			if handle and handle:IsA("BasePart") then
-				part = handle:Clone()
-				part.Name = InventoryConfig.getDisplayName(itemId)
-				part.CanCollide = true
-				part.CanTouch = true
-				part.CanQuery = true
-			end
+	-- Try to use the tool's Handle for any item that has a tool template
+	local template = resolveToolTemplate(itemId)
+	if template then
+		local handle = template:FindFirstChild("Handle") or template:FindFirstChildWhichIsA("BasePart", true)
+		if handle and handle:IsA("BasePart") then
+			part = handle:Clone()
+			part.Name = InventoryConfig.getDisplayName(itemId)
+			part.CanCollide = true
+			part.CanTouch = true
+			part.CanQuery = true
 		end
 	end
 
@@ -624,7 +830,7 @@ local function createDropPart(itemId, amount, basePosition)
 			return
 		end
 
-		local added = giveToolItem(player, storedItemId, storedAmount)
+		local added = addCarriedItem(player, storedItemId, storedAmount)
 		if added > 0 then
 			if added == storedAmount then
 				part:Destroy()
@@ -663,7 +869,7 @@ local function dropCarriedItem(player, itemId, amount)
 		return 0
 	end
 
-	local removed = removeToolItems(player, itemId, amount)
+	local removed = removeCarriedItems(player, itemId, amount)
 	if removed > 0 then
 		dropItemStacks(player, itemId, removed)
 		pushUpdate(player)
@@ -676,7 +882,12 @@ local function dropAllCarried(player)
 		return
 	end
 
-	local carried = getCarriedMapFromTools(player)
+	local state = getState(player)
+	if not state then
+		return
+	end
+
+	local carried = getCombinedCarriedMap(player, state)
 	local hadDrops = false
 	for itemId, amount in pairs(carried) do
 		if amount > 0 then
@@ -687,7 +898,7 @@ local function dropAllCarried(player)
 
 	if hadDrops then
 		for itemId, amount in pairs(carried) do
-			removeToolItems(player, itemId, amount)
+			removeCarriedItems(player, itemId, amount)
 		end
 		pushUpdate(player)
 	end
@@ -820,7 +1031,8 @@ local function handleAction(player, payload)
 			sendNotice(player, "Invalid item")
 			return
 		end
-		local moved = removeToolItems(player, itemId, amount)
+		amount = clampAmountForItem(itemId, payload.amount or 1)
+		local moved = removeCarriedItems(player, itemId, amount)
 		if moved > 0 then
 			state.safe[itemId] = (state.safe[itemId] or 0) + moved
 			markDirty(player)
@@ -837,16 +1049,17 @@ local function handleAction(player, payload)
 			sendNotice(player, "Invalid item")
 			return
 		end
-		local moved = transferBetweenMaps(state.safe, {}, itemId, amount, availableCarrySpaceForPlayer(player))
+		amount = clampAmountForItem(itemId, payload.amount or 1)
+		local moved = transferBetweenMaps(state.safe, {}, itemId, amount, availableCarrySpaceForPlayer(player, state))
 		if moved > 0 then
-			local granted = giveToolItem(player, itemId, moved)
+			local granted = addCarriedItem(player, itemId, moved)
 			if granted < moved then
 				state.safe[itemId] = (state.safe[itemId] or 0) + (moved - granted)
 			end
 			markDirty(player)
 			pushUpdate(player)
 			if granted <= 0 then
-				sendNotice(player, string.format("No tool template for %s in ServerStorage/Tools", itemId))
+				sendNotice(player, "Inventory full")
 				return
 			end
 			if granted > 0 then
@@ -879,6 +1092,21 @@ local function handleAction(player, payload)
 		return
 	end
 
+	if action == "ConsumeCarried" then
+		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+			return
+		end
+		if not canUseCarriedItem(player, itemId) then
+			return
+		end
+		amount = clampAmountForItem(itemId, payload.amount or 1)
+		local removed = removeCarriedItems(player, itemId, amount)
+		if removed > 0 then
+			pushUpdate(player)
+		end
+		return
+	end
+
 	if action == "DebugGrant" and (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) then
 		local targetPlayer = resolveTargetPlayer(player, payload)
 		if not getState(targetPlayer) then
@@ -887,9 +1115,28 @@ local function handleAction(player, payload)
 		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
 			return
 		end
-		local added = giveToolItem(targetPlayer, itemId, amount)
-		if added > 0 then
-			pushUpdate(targetPlayer)
+
+		-- Spawn as a physical drop 3 studs in front of the target player
+		local character = targetPlayer.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local spawnPos
+		if root then
+			local lookFlat = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
+			if lookFlat.Magnitude > 0.001 then
+				lookFlat = lookFlat.Unit
+			else
+				lookFlat = Vector3.new(0, 0, -1)
+			end
+			spawnPos = root.Position + lookFlat * 3
+		else
+			spawnPos = Vector3.new(0, 5, 0)
+		end
+
+		local remaining = clampAmount(amount)
+		while remaining > 0 do
+			local stack = math.min(remaining, MAX_DROP_STACK)
+			createDropPart(itemId, stack, spawnPos)
+			remaining -= stack
 		end
 		return
 	end
@@ -1015,6 +1262,42 @@ local function autosaveLoop()
 			end
 		end
 	end)
+end
+
+function InventoryService.GetCarriedCount(player, itemId)
+	if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+		return 0
+	end
+
+	local state = getState(player)
+	if not state then
+		return 0
+	end
+
+	local carried = getCombinedCarriedMap(player, state)
+	return clampAmountForItem(itemId, carried[itemId] or 0)
+end
+
+function InventoryService.TryConsumeCarried(player, itemId, amount)
+	if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+		return false
+	end
+	if not canUseCarriedItem(player, itemId) then
+		return false
+	end
+
+	local requestAmount = clampAmountForItem(itemId, amount or 1)
+	if requestAmount <= 0 then
+		return false
+	end
+
+	local removed = removeCarriedItems(player, itemId, requestAmount)
+	if removed <= 0 then
+		return false
+	end
+
+	pushUpdate(player)
+	return removed >= requestAmount
 end
 
 function InventoryService.Init()

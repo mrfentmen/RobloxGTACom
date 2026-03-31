@@ -214,17 +214,26 @@ end
 
 spawnItemButton.MouseButton1Click:Connect(function()
 	local itemId = string.lower(itemBox.Text)
-	local amount = parseAmount(itemAmountBox.Text, 1)
 	if not InventoryConfig.isValidItem(itemId) then
 		statusLabel.Text = "Invalid item id"
 		return
 	end
-	sendAction({
-		action = "DebugGrant",
-		targetName = getTargetName(),
-		itemId = itemId,
-		amount = amount,
-	})
+	if itemId == "cash" then
+		local cashAmount = parseAmount(moneyAmountBox.Text, 100)
+		sendMoneyAction({
+			action = "DebugSpawnCash",
+			targetName = getTargetName(),
+			amount = cashAmount,
+		})
+	else
+		local amount = parseAmount(itemAmountBox.Text, 1)
+		sendAction({
+			action = "DebugGrant",
+			targetName = getTargetName(),
+			itemId = itemId,
+			amount = amount,
+		})
+	end
 end)
 
 addMoneyButton.MouseButton1Click:Connect(function()
