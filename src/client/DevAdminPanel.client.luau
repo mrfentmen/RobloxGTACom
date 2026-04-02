@@ -10,10 +10,10 @@ local AdminConfig = require(ReplicatedStorage.Shared.AdminConfig)
 
 local localPlayer = Players.LocalPlayer
 
--- Check if player is admin or in Studio
 if not RunService:IsStudio() and not AdminConfig.isAdmin(localPlayer.UserId) then
 	return
 end
+
 local playerGui = localPlayer:WaitForChild("PlayerGui")
 
 local remoteFolder = ReplicatedStorage:WaitForChild(InventoryRemotes.FolderName)
@@ -34,8 +34,8 @@ screenGui.Parent = playerGui
 
 local root = Instance.new("Frame")
 root.Name = "Root"
-root.Size = UDim2.fromOffset(420, 420)
-root.Position = UDim2.new(0.5, -210, 0.5, -210)
+root.Size = UDim2.fromOffset(430, 430)
+root.Position = UDim2.new(0.5, -215, 0.5, -215)
 root.BackgroundColor3 = themeColor(22, 27, 34)
 root.BorderSizePixel = 0
 root.Parent = screenGui
@@ -59,14 +59,40 @@ local subtitle = Instance.new("TextLabel")
 subtitle.Size = UDim2.new(1, -20, 0, 20)
 subtitle.Position = UDim2.fromOffset(10, 36)
 subtitle.BackgroundTransparency = 1
-subtitle.Text = "Admins and Studio. Target by player name, or leave as me."
+subtitle.Text = "Admins and Studio only. Split tabs for cleaner testing."
 subtitle.TextXAlignment = Enum.TextXAlignment.Left
 subtitle.TextColor3 = themeColor(160, 170, 190)
 subtitle.Font = Enum.Font.Gotham
 subtitle.TextSize = 12
 subtitle.Parent = root
 
-local function createLabel(text, y)
+local generalPage = Instance.new("Frame")
+generalPage.Name = "GeneralPage"
+generalPage.BackgroundTransparency = 1
+generalPage.Position = UDim2.fromOffset(0, 64)
+generalPage.Size = UDim2.new(1, 0, 1, -88)
+generalPage.Parent = root
+
+local weaponsPage = Instance.new("Frame")
+weaponsPage.Name = "WeaponsPage"
+weaponsPage.BackgroundTransparency = 1
+weaponsPage.Position = UDim2.fromOffset(0, 64)
+weaponsPage.Size = UDim2.new(1, 0, 1, -88)
+weaponsPage.Visible = false
+weaponsPage.Parent = root
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -20, 0, 24)
+statusLabel.Position = UDim2.fromOffset(10, 400)
+statusLabel.BackgroundTransparency = 1
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.TextColor3 = themeColor(145, 220, 145)
+statusLabel.Text = "Ready"
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextSize = 12
+statusLabel.Parent = root
+
+local function createLabel(parent, text, y)
 	local label = Instance.new("TextLabel")
 	label.Size = UDim2.new(1, -20, 0, 18)
 	label.Position = UDim2.fromOffset(10, y)
@@ -76,14 +102,14 @@ local function createLabel(text, y)
 	label.TextColor3 = themeColor(205, 215, 230)
 	label.Font = Enum.Font.GothamSemibold
 	label.TextSize = 13
-	label.Parent = root
+	label.Parent = parent
 	return label
 end
 
-local function createTextBox(placeholder, y, width)
+local function createTextBox(parent, placeholder, x, y, width)
 	local box = Instance.new("TextBox")
 	box.Size = UDim2.fromOffset(width, 30)
-	box.Position = UDim2.fromOffset(10, y)
+	box.Position = UDim2.fromOffset(x, y)
 	box.BackgroundColor3 = themeColor(35, 42, 53)
 	box.TextColor3 = themeColor(240, 245, 255)
 	box.PlaceholderText = placeholder
@@ -93,7 +119,7 @@ local function createTextBox(placeholder, y, width)
 	box.TextSize = 13
 	box.ClearTextOnFocus = false
 	box.BorderSizePixel = 0
-	box.Parent = root
+	box.Parent = parent
 
 	local boxCorner = Instance.new("UICorner")
 	boxCorner.CornerRadius = UDim.new(0, 6)
@@ -102,7 +128,7 @@ local function createTextBox(placeholder, y, width)
 	return box
 end
 
-local function createButton(text, x, y, width, color)
+local function createButton(parent, text, x, y, width, color)
 	local button = Instance.new("TextButton")
 	button.Size = UDim2.fromOffset(width, 30)
 	button.Position = UDim2.fromOffset(x, y)
@@ -113,7 +139,7 @@ local function createButton(text, x, y, width, color)
 	button.TextSize = 13
 	button.BorderSizePixel = 0
 	button.AutoButtonColor = true
-	button.Parent = root
+	button.Parent = parent
 
 	local buttonCorner = Instance.new("UICorner")
 	buttonCorner.CornerRadius = UDim.new(0, 6)
@@ -122,64 +148,108 @@ local function createButton(text, x, y, width, color)
 	return button
 end
 
-createLabel("Target Player", 70)
-local targetBox = createTextBox("me", 92, 400)
+local generalTabButton = createButton(root, "General", 250, 10, 78, themeColor(73, 121, 206))
+local weaponsTabButton = createButton(root, "Weapons", 336, 10, 84, themeColor(52, 63, 81))
+
+local function setTab(activeName)
+	generalPage.Visible = activeName == "general"
+	weaponsPage.Visible = activeName == "weapons"
+	generalTabButton.BackgroundColor3 = activeName == "general" and themeColor(73, 121, 206) or themeColor(52, 63, 81)
+	weaponsTabButton.BackgroundColor3 = activeName == "weapons" and themeColor(73, 121, 206) or themeColor(52, 63, 81)
+end
+
+generalTabButton.MouseButton1Click:Connect(function()
+	setTab("general")
+end)
+weaponsTabButton.MouseButton1Click:Connect(function()
+	setTab("weapons")
+end)
+
+createLabel(generalPage, "Target Player", 6)
+local targetBox = createTextBox(generalPage, "me", 10, 28, 400)
 targetBox.Text = "me"
 
-createLabel("Spawn Item", 132)
-local itemBox = createTextBox("item id", 154, 250)
+createLabel(generalPage, "Spawn Item", 68)
+local itemBox = createTextBox(generalPage, "item id", 10, 90, 250)
 itemBox.Text = "cash"
-local itemAmountBox = createTextBox("amount", 154, 70)
-itemAmountBox.Position = UDim2.fromOffset(270, 154)
+local itemAmountBox = createTextBox(generalPage, "amount", 270, 90, 70)
 itemAmountBox.Text = "1"
-local spawnItemButton = createButton("Spawn", 345, 154, 65, themeColor(58, 119, 208))
+local spawnItemButton = createButton(generalPage, "Spawn", 345, 90, 65, themeColor(58, 119, 208))
 
-createLabel("Money", 194)
-local moneyAmountBox = createTextBox("money amount", 216, 190)
+createLabel(generalPage, "Money", 130)
+local moneyAmountBox = createTextBox(generalPage, "money amount", 10, 152, 190)
 moneyAmountBox.Text = "100"
-local addMoneyButton = createButton("Add Money", 210, 216, 95, themeColor(47, 155, 91))
+local addMoneyButton = createButton(generalPage, "Add Money", 210, 152, 95, themeColor(47, 155, 91))
 
-createLabel("States", 256)
-local normalButton = createButton("Normal", 10, 278, 75, themeColor(58, 119, 208))
-local injuredButton = createButton("Injured", 90, 278, 75, themeColor(194, 133, 42))
-local downedButton = createButton("Downed", 170, 278, 75, themeColor(176, 89, 55))
-local frozenButton = createButton("Frozen", 250, 278, 75, themeColor(68, 144, 180))
-local killButton = createButton("Kill", 330, 278, 80, themeColor(170, 58, 58))
+createLabel(generalPage, "States", 192)
+local normalButton = createButton(generalPage, "Normal", 10, 214, 75, themeColor(58, 119, 208))
+local injuredButton = createButton(generalPage, "Injured", 90, 214, 75, themeColor(194, 133, 42))
+local downedButton = createButton(generalPage, "Downed", 170, 214, 75, themeColor(176, 89, 55))
+local frozenButton = createButton(generalPage, "Frozen", 250, 214, 75, themeColor(68, 144, 180))
+local killButton = createButton(generalPage, "Kill", 330, 214, 80, themeColor(170, 58, 58))
 
-createLabel("Quick Items", 318)
+createLabel(generalPage, "Quick Items", 254)
 local quickItemNames = {}
 for itemId, _ in pairs(InventoryConfig.Items) do
 	table.insert(quickItemNames, itemId)
 end
 table.sort(quickItemNames)
 
-local quickItemsText = table.concat(quickItemNames, ", ")
 local quickItemsLabel = Instance.new("TextLabel")
-quickItemsLabel.Size = UDim2.new(1, -20, 0, 32)
-quickItemsLabel.Position = UDim2.fromOffset(10, 340)
+quickItemsLabel.Size = UDim2.new(1, -20, 0, 42)
+quickItemsLabel.Position = UDim2.fromOffset(10, 276)
 quickItemsLabel.BackgroundColor3 = themeColor(35, 42, 53)
 quickItemsLabel.TextColor3 = themeColor(205, 215, 230)
 quickItemsLabel.TextXAlignment = Enum.TextXAlignment.Left
-quickItemsLabel.Text = " " .. quickItemsText
+quickItemsLabel.TextYAlignment = Enum.TextYAlignment.Top
+quickItemsLabel.TextWrapped = true
+quickItemsLabel.Text = " " .. table.concat(quickItemNames, ", ")
 quickItemsLabel.Font = Enum.Font.Gotham
 quickItemsLabel.TextSize = 12
 quickItemsLabel.BorderSizePixel = 0
-quickItemsLabel.Parent = root
+quickItemsLabel.Parent = generalPage
 
 local quickItemsCorner = Instance.new("UICorner")
 quickItemsCorner.CornerRadius = UDim.new(0, 6)
 quickItemsCorner.Parent = quickItemsLabel
 
-local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -20, 0, 24)
-statusLabel.Position = UDim2.fromOffset(10, 380)
-statusLabel.BackgroundTransparency = 1
-statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-statusLabel.TextColor3 = themeColor(145, 220, 145)
-statusLabel.Text = "Ready"
-statusLabel.Font = Enum.Font.Gotham
-statusLabel.TextSize = 12
-statusLabel.Parent = root
+createLabel(weaponsPage, "Target Player", 6)
+local weaponTargetBox = createTextBox(weaponsPage, "me", 10, 28, 400)
+weaponTargetBox.Text = "me"
+
+createLabel(weaponsPage, "Weapon Item", 68)
+local weaponItemBox = createTextBox(weaponsPage, "knife / sword / bat / pipe / pistol", 10, 90, 250)
+weaponItemBox.Text = "knife"
+local weaponSpawnButton = createButton(weaponsPage, "Spawn", 270, 90, 65, themeColor(58, 119, 208))
+local weaponInspectButton = createButton(weaponsPage, "Inspect", 340, 90, 70, themeColor(81, 115, 176))
+
+createLabel(weaponsPage, "Durability", 130)
+local durabilityBox = createTextBox(weaponsPage, "0-max", 10, 152, 90)
+durabilityBox.Text = "50"
+local setDurabilityButton = createButton(weaponsPage, "Set Durability", 110, 152, 125, themeColor(183, 130, 52))
+local fullDurabilityButton = createButton(weaponsPage, "Max", 240, 152, 46, themeColor(53, 146, 101))
+
+createLabel(weaponsPage, "Economy", 192)
+local repairButton = createButton(weaponsPage, "Repair", 10, 214, 95, themeColor(53, 146, 101))
+local sellButton = createButton(weaponsPage, "Sell Weapon", 110, 214, 110, themeColor(164, 96, 60))
+
+local weaponHelp = Instance.new("TextLabel")
+weaponHelp.Size = UDim2.new(1, -20, 0, 92)
+weaponHelp.Position = UDim2.fromOffset(10, 254)
+weaponHelp.BackgroundColor3 = themeColor(35, 42, 53)
+weaponHelp.TextColor3 = themeColor(205, 215, 230)
+weaponHelp.TextXAlignment = Enum.TextXAlignment.Left
+weaponHelp.TextYAlignment = Enum.TextYAlignment.Top
+weaponHelp.TextWrapped = true
+weaponHelp.Text = " Weapon test tab\n - Spawn: drops weapon near target\n - Inspect: current durability and value\n - Set Durability: force durability for testing\n - Repair/Sell: same actions as players, from panel\n - Pistol uses pistolammo when fired"
+weaponHelp.Font = Enum.Font.Gotham
+weaponHelp.TextSize = 12
+weaponHelp.BorderSizePixel = 0
+weaponHelp.Parent = weaponsPage
+
+local weaponHelpCorner = Instance.new("UICorner")
+weaponHelpCorner.CornerRadius = UDim.new(0, 6)
+weaponHelpCorner.Parent = weaponHelp
 
 local function parseAmount(text, fallback)
 	local value = tonumber(text)
@@ -193,8 +263,20 @@ local function parseAmount(text, fallback)
 	return value
 end
 
-local function getTargetName()
-	local text = string.gsub(targetBox.Text, "^%s+", "")
+local function parseNonNegative(text, fallback)
+	local value = tonumber(text)
+	if value == nil then
+		return fallback
+	end
+	value = math.floor(value)
+	if value < 0 then
+		return fallback
+	end
+	return value
+end
+
+local function getTargetName(box)
+	local text = string.gsub(box.Text, "^%s+", "")
 	text = string.gsub(text, "%s+$", "")
 	if text == "" then
 		return "me"
@@ -222,14 +304,14 @@ spawnItemButton.MouseButton1Click:Connect(function()
 		local cashAmount = parseAmount(moneyAmountBox.Text, 100)
 		sendMoneyAction({
 			action = "DebugSpawnCash",
-			targetName = getTargetName(),
+			targetName = getTargetName(targetBox),
 			amount = cashAmount,
 		})
 	else
 		local amount = parseAmount(itemAmountBox.Text, 1)
 		sendAction({
 			action = "DebugGrant",
-			targetName = getTargetName(),
+			targetName = getTargetName(targetBox),
 			itemId = itemId,
 			amount = amount,
 		})
@@ -240,7 +322,7 @@ addMoneyButton.MouseButton1Click:Connect(function()
 	local amount = parseAmount(moneyAmountBox.Text, 100)
 	sendMoneyAction({
 		action = "DebugGainMoney",
-		targetName = getTargetName(),
+		targetName = getTargetName(targetBox),
 		amount = amount,
 	})
 end)
@@ -249,7 +331,7 @@ local function bindStateButton(button, stateName)
 	button.MouseButton1Click:Connect(function()
 		sendAction({
 			action = "DebugSetState",
-			targetName = getTargetName(),
+			targetName = getTargetName(targetBox),
 			stateName = stateName,
 		})
 	end)
@@ -260,6 +342,94 @@ bindStateButton(injuredButton, "injured")
 bindStateButton(downedButton, "downed")
 bindStateButton(frozenButton, "frozen")
 bindStateButton(killButton, "kill")
+
+local function normalizeWeaponItemId()
+	return string.lower(string.gsub(weaponItemBox.Text, "%s+", ""))
+end
+
+weaponSpawnButton.MouseButton1Click:Connect(function()
+	local itemId = normalizeWeaponItemId()
+	if not InventoryConfig.isValidItem(itemId) or not InventoryConfig.isWeaponItem(itemId) then
+		statusLabel.Text = "Invalid weapon item id"
+		return
+	end
+	sendAction({
+		action = "DebugGrant",
+		targetName = getTargetName(weaponTargetBox),
+		itemId = itemId,
+		amount = 1,
+	})
+end)
+
+weaponInspectButton.MouseButton1Click:Connect(function()
+	local itemId = normalizeWeaponItemId()
+	if not InventoryConfig.isValidItem(itemId) or not InventoryConfig.isWeaponItem(itemId) then
+		statusLabel.Text = "Invalid weapon item id"
+		return
+	end
+	sendAction({
+		action = "DebugInspectWeapon",
+		targetName = getTargetName(weaponTargetBox),
+		itemId = itemId,
+	})
+end)
+
+setDurabilityButton.MouseButton1Click:Connect(function()
+	local itemId = normalizeWeaponItemId()
+	if not InventoryConfig.isValidItem(itemId) or not InventoryConfig.isWeaponItem(itemId) then
+		statusLabel.Text = "Invalid weapon item id"
+		return
+	end
+	local durability = parseNonNegative(durabilityBox.Text, 0)
+	sendAction({
+		action = "DebugSetWeaponDurability",
+		targetName = getTargetName(weaponTargetBox),
+		itemId = itemId,
+		durability = durability,
+	})
+end)
+
+fullDurabilityButton.MouseButton1Click:Connect(function()
+	local itemId = normalizeWeaponItemId()
+	if not InventoryConfig.isValidItem(itemId) or not InventoryConfig.isWeaponItem(itemId) then
+		statusLabel.Text = "Invalid weapon item id"
+		return
+	end
+	local maxDurability = InventoryConfig.getWeaponMaxDurability(itemId)
+	durabilityBox.Text = tostring(maxDurability)
+	sendAction({
+		action = "DebugSetWeaponDurability",
+		targetName = getTargetName(weaponTargetBox),
+		itemId = itemId,
+		durability = maxDurability,
+	})
+end)
+
+repairButton.MouseButton1Click:Connect(function()
+	local itemId = normalizeWeaponItemId()
+	if not InventoryConfig.isValidItem(itemId) or not InventoryConfig.isWeaponItem(itemId) then
+		statusLabel.Text = "Invalid weapon item id"
+		return
+	end
+	sendAction({
+		action = "RepairWeapon",
+			targetName = getTargetName(weaponTargetBox),
+		itemId = itemId,
+	})
+end)
+
+sellButton.MouseButton1Click:Connect(function()
+	local itemId = normalizeWeaponItemId()
+	if not InventoryConfig.isValidItem(itemId) or not InventoryConfig.isWeaponItem(itemId) then
+		statusLabel.Text = "Invalid weapon item id"
+		return
+	end
+	sendAction({
+		action = "SellWeapon",
+			targetName = getTargetName(weaponTargetBox),
+		itemId = itemId,
+	})
+end)
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then

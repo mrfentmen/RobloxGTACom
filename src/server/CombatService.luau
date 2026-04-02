@@ -1,0 +1,1078 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local Debris = game:GetService("Debris")
+
+local CombatRemotes = require(ReplicatedStorage.Shared.CombatRemotes)
+local InventoryConfig = require(ReplicatedStorage.Shared.InventoryConfig)
+local InventoryService = require(script.Parent.InventoryService)
+
+local CombatService = {}
+
+local WEAPON_PROFILES = {
+	fist = { damage = 14, range = 6.5, cooldown = 0.22, coneDot = 0.25, lunge = 14, knockback = 36, knockUp = 10 },
+	knife = { damage = 24, range = 7, cooldown = 0.28, coneDot = 0.2, lunge = 16, knockback = 44, knockUp = 12 },
+	sword = { damage = 32, range = 9, cooldown = 0.34, coneDot = 0.1, lunge = 18, knockback = 54, knockUp = 16 },
+	blunt = { damage = 30, range = 8, cooldown = 0.31, coneDot = 0.15, lunge = 15, knockback = 58, knockUp = 18 },
+	pistol = { damage = 24, range = 240, cooldown = 0.2, ammoItemId = "pistolammo", knockback = 10, knockUp = 3 },
+	shotgun = { damage = 11, pellets = 8, spread = 0.14, range = 80, cooldown = 0.75, ammoItemId = "shotgunammo", knockback = 22, knockUp = 6 },
+	ar = { damage = 18, range = 300, cooldown = 0.09, ammoItemId = "arammo", knockback = 8, knockUp = 2 },
+	sniper = { damage = 90, range = 800, cooldown = 1.6, ammoItemId = "sniperAmmo", knockback = 40, knockUp = 8 },
+	grenade = { maxDamage = 85, radius = 22, cooldown = 1.2, throwSpeed = 88, fuseSeconds = 1.7 },
+}
+
+local HEADSHOT_MULTIPLIER_WEAPON = 1.6
+local HEADSHOT_MULTIPLIER_BULLET = 2.0
+
+local TARGET_HIT_COOLDOWN = 0.12
+
+local lastAttackAt = {}
+local lastHitAt = {}
+local toolConnections = {}
+local remotes: any = {}
+local consumeWeaponDurability
+
+local function emitFeedback(payload)
+	if not remotes.feedback then
+		return
+	end
+	remotes.feedback:FireAllClients(payload)
+end
+
+local function getCharacterParts(player)
+	local character = player.Character
+	if not character then
+		return nil, nil, nil
+	end
+
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not humanoid or not root then
+		return nil, nil, nil
+	end
+
+	return character, humanoid, root
+end
+
+local function isAliveAndActive(player)
+	local _, humanoid = getCharacterParts(player)
+	if not humanoid then
+		return false
+	end
+	if humanoid.Health <= 0 then
+		return false
+	end
+	if player:GetAttribute("IsDowned") == true then
+		return false
+	end
+	return true
+end
+
+local function isHeadPart(hitPart)
+	if not hitPart or not hitPart:IsA("BasePart") then
+		return false
+	end
+	return string.lower(hitPart.Name) == "head"
+end
+
+local function calculateDamage(baseDamage, damageClass, hitPart)
+	local damage = math.max(1, math.floor(baseDamage))
+	local isHeadshot = isHeadPart(hitPart)
+
+	if isHeadshot then
+		if damageClass == "bullet" then
+			damage = math.max(1, math.floor((baseDamage * HEADSHOT_MULTIPLIER_BULLET) + 0.5))
+		elseif damageClass == "weapon" then
+			damage = math.max(1, math.floor((baseDamage * HEADSHOT_MULTIPLIER_WEAPON) + 0.5))
+		end
+	end
+
+	return damage, isHeadshot
+end
+
+local function inferWeaponCategoryFromTool(tool)
+	local attrCategory = tool:GetAttribute("WeaponCategory")
+	if typeof(attrCategory) == "string" then
+		local lowered = string.lower(attrCategory)
+		if WEAPON_PROFILES[lowered] then
+			return lowered
+		end
+	end
+
+	local attrItemId = tool:GetAttribute("ItemId")
+	if typeof(attrItemId) ~= "string" then
+		attrItemId = tool:GetAttribute("InventoryItemId")
+	end
+
+	local nameSource = typeof(attrItemId) == "string" and attrItemId or tool.Name
+	local lowered = string.lower(nameSource)
+
+	if string.find(lowered, "knife", 1, true) then
+		return "knife"
+	end
+	if string.find(lowered, "sword", 1, true) or string.find(lowered, "katana", 1, true) then
+		return "sword"
+	end
+	if string.find(lowered, "bat", 1, true)
+		or string.find(lowered, "club", 1, true)
+		or string.find(lowered, "pipe", 1, true)
+		or string.find(lowered, "crowbar", 1, true)
+		or string.find(lowered, "hammer", 1, true)
+		or string.find(lowered, "wrench", 1, true) then
+		return "blunt"
+	end
+	if string.find(lowered, "pistol", 1, true)
+		or string.find(lowered, "handgun", 1, true)
+		or string.find(lowered, "sidearm", 1, true) then
+		return "pistol"
+	end
+	if string.find(lowered, "shotgun", 1, true) then
+		return "shotgun"
+	end
+	if string.find(lowered, "sniper", 1, true) then
+		return "sniper"
+	end
+	if lowered == "ar"
+		or string.find(lowered, "assault", 1, true)
+		or string.find(lowered, "rifle", 1, true) then
+		return "ar"
+	end
+	if string.find(lowered, "grenade", 1, true) then
+		return "grenade"
+	end
+
+	return nil
+end
+
+local function resolveToolItemId(tool)
+	if not tool or not tool:IsA("Tool") then
+		return nil
+	end
+
+	local itemId = tool:GetAttribute("ItemId")
+	if typeof(itemId) ~= "string" then
+		itemId = tool:GetAttribute("InventoryItemId")
+	end
+	if typeof(itemId) ~= "string" then
+		itemId = string.lower(tool.Name)
+	end
+	return itemId
+end
+
+local function getEquippedWeaponTool(player)
+	local character = player.Character
+	if not character then
+		return nil
+	end
+
+	for _, child in ipairs(character:GetChildren()) do
+		if child:IsA("Tool") then
+			return child
+		end
+	end
+
+	return nil
+end
+
+local function getToolMuzzlePosition(tool, root)
+	if tool then
+		local handle = tool:FindFirstChild("Handle")
+		if handle and handle:IsA("BasePart") then
+			local muzzleAttachment = handle:FindFirstChild("MuzzleAttachment")
+			if muzzleAttachment and muzzleAttachment:IsA("Attachment") then
+				return muzzleAttachment.WorldPosition
+			end
+			return handle.Position + (handle.CFrame.LookVector * ((handle.Size.Z * 0.5) + 0.35))
+		end
+	end
+	return root.Position + (root.CFrame.LookVector * 2)
+end
+
+local function performPistolShot(attacker, tool, itemId, aimPosition)
+	local profile = WEAPON_PROFILES.pistol
+	if not isAliveAndActive(attacker) then
+		return
+	end
+
+	local now = os.clock()
+	if now < (lastAttackAt[attacker.UserId] or 0) then
+		return
+	end
+
+	local ammoItemId = profile.ammoItemId
+	if typeof(ammoItemId) == "string" and not InventoryService.TryConsumeCarried(attacker, ammoItemId, 1) then
+		emitFeedback({
+			eventType = "weaponEmpty",
+			category = "pistol",
+			attackerUserId = attacker.UserId,
+		})
+		return
+	end
+
+	if not consumeWeaponDurability(attacker, tool, itemId or "") then
+		return
+	end
+
+	lastAttackAt[attacker.UserId] = now + profile.cooldown
+
+	local attackerCharacter, _, attackerRoot = getCharacterParts(attacker)
+	if not attackerCharacter or not attackerRoot then
+		return
+	end
+
+	local origin = getToolMuzzlePosition(tool, attackerRoot)
+	local shootDirection = attackerRoot.CFrame.LookVector
+	if typeof(aimPosition) == "Vector3" then
+		local desired = aimPosition - origin
+		if desired.Magnitude > 0.01 then
+			shootDirection = desired.Unit
+		end
+	end
+
+	local flatFacing = attackerRoot.CFrame.LookVector
+	if flatFacing:Dot(shootDirection) < -0.2 then
+		shootDirection = flatFacing
+	end
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = { attackerCharacter }
+
+	local rayResult = Workspace:Raycast(origin, shootDirection * profile.range, rayParams)
+	local endPosition = origin + (shootDirection * profile.range)
+	if rayResult then
+		endPosition = rayResult.Position
+	end
+
+	emitFeedback({
+		eventType = "attack",
+		category = "pistol",
+		attackerUserId = attacker.UserId,
+		origin = origin,
+		direction = shootDirection,
+		endPosition = endPosition,
+	})
+
+	if not rayResult then
+		return
+	end
+
+	local hitInstance = rayResult.Instance
+	local targetCharacter = hitInstance and hitInstance:FindFirstAncestorOfClass("Model")
+	local targetHumanoid = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
+	if not targetHumanoid then
+		return
+	end
+	if targetCharacter == attackerCharacter then
+		return
+	end
+
+	local dealtDamage, wasHeadshot = CombatService.ApplyDamage(attacker, targetHumanoid, profile.damage, hitInstance, "bullet")
+	if dealtDamage <= 0 then
+		return
+	end
+
+	local targetRoot = targetCharacter:FindFirstChild("HumanoidRootPart")
+	if not targetRoot or not targetRoot:IsA("BasePart") then
+		return
+	end
+
+	local knockDirection = (targetRoot.Position - attackerRoot.Position)
+	if knockDirection.Magnitude > 0.001 then
+		knockDirection = knockDirection.Unit
+	else
+		knockDirection = shootDirection
+	end
+	local knockScale = wasHeadshot and 1.15 or 1
+	targetRoot.AssemblyLinearVelocity += Vector3.new(knockDirection.X, 0, knockDirection.Z) * ((profile.knockback or 0) * knockScale)
+	targetRoot.AssemblyLinearVelocity += Vector3.new(0, (profile.knockUp or 0) * knockScale, 0)
+end
+
+local function performShotgunShot(attacker, tool, itemId, aimPosition)
+	local profile = WEAPON_PROFILES.shotgun
+	if not isAliveAndActive(attacker) then
+		return
+	end
+
+	local now = os.clock()
+	if now < (lastAttackAt[attacker.UserId] or 0) then
+		return
+	end
+
+	local ammoItemId = profile.ammoItemId
+	if typeof(ammoItemId) == "string" and not InventoryService.TryConsumeCarried(attacker, ammoItemId, 1) then
+		emitFeedback({
+			eventType = "weaponEmpty",
+			category = "shotgun",
+			attackerUserId = attacker.UserId,
+		})
+		return
+	end
+
+	if not consumeWeaponDurability(attacker, tool, itemId or "") then
+		return
+	end
+
+	lastAttackAt[attacker.UserId] = now + profile.cooldown
+
+	local attackerCharacter, _, attackerRoot = getCharacterParts(attacker)
+	if not attackerCharacter or not attackerRoot then
+		return
+	end
+
+	local origin = getToolMuzzlePosition(tool, attackerRoot)
+	local baseDirection = attackerRoot.CFrame.LookVector
+	if typeof(aimPosition) == "Vector3" then
+		local desired = aimPosition - origin
+		if desired.Magnitude > 0.01 then
+			baseDirection = desired.Unit
+		end
+	end
+	if attackerRoot.CFrame.LookVector:Dot(baseDirection) < -0.2 then
+		baseDirection = attackerRoot.CFrame.LookVector
+	end
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = { attackerCharacter }
+
+	local spreadAngle = profile.spread or 0.14
+	local pellets = profile.pellets or 8
+	local rightVec = attackerRoot.CFrame.RightVector
+	local upVec = attackerRoot.CFrame.UpVector
+
+	local hitDamageByChar = {}
+	local hitPartByChar = {}
+
+	emitFeedback({
+		eventType = "attack",
+		category = "shotgun",
+		attackerUserId = attacker.UserId,
+		origin = origin,
+		direction = baseDirection,
+		pellets = pellets,
+		spread = spreadAngle,
+	})
+
+	for _ = 1, pellets do
+		local offsetX = (math.random() * 2 - 1) * spreadAngle
+		local offsetY = (math.random() * 2 - 1) * spreadAngle
+		local shootDirection = (baseDirection + rightVec * offsetX + upVec * offsetY)
+		if shootDirection.Magnitude > 0.001 then
+			shootDirection = shootDirection.Unit
+		end
+
+		local rayResult = Workspace:Raycast(origin, shootDirection * profile.range, rayParams)
+		if rayResult then
+			local hitInstance = rayResult.Instance
+			local targetCharacter = hitInstance and hitInstance:FindFirstAncestorOfClass("Model")
+			local targetHumanoid = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
+			if targetHumanoid and targetCharacter ~= attackerCharacter then
+				if not hitDamageByChar[targetCharacter] then
+					hitDamageByChar[targetCharacter] = { humanoid = targetHumanoid, pellets = 0, hitPart = hitInstance }
+					hitPartByChar[targetCharacter] = hitInstance
+				end
+				hitDamageByChar[targetCharacter].pellets += 1
+			end
+		end
+	end
+
+	for targetCharacter, data in pairs(hitDamageByChar) do
+		local targetPlayer = Players:GetPlayerFromCharacter(targetCharacter)
+		if targetPlayer and not isAliveAndActive(targetPlayer) then
+			continue
+		end
+
+		local totalDamage = profile.damage * data.pellets
+		local dealtDamage, wasHeadshot = CombatService.ApplyDamage(attacker, data.humanoid, totalDamage, data.hitPart, "bullet")
+		if dealtDamage <= 0 then
+			continue
+		end
+
+		local targetRoot = targetCharacter:FindFirstChild("HumanoidRootPart")
+		if targetRoot and targetRoot:IsA("BasePart") then
+			local knockDir = (targetRoot.Position - attackerRoot.Position)
+			if knockDir.Magnitude > 0.001 then
+				knockDir = knockDir.Unit
+			else
+				knockDir = baseDirection
+			end
+			local knockScale = wasHeadshot and 1.15 or 1
+			targetRoot.AssemblyLinearVelocity += Vector3.new(knockDir.X, 0, knockDir.Z) * ((profile.knockback or 0) * knockScale)
+			targetRoot.AssemblyLinearVelocity += Vector3.new(0, (profile.knockUp or 0) * knockScale, 0)
+		end
+	end
+end
+
+local function performHitscanShot(attacker, tool, itemId, aimPosition, category)
+	local profile = WEAPON_PROFILES[category]
+	if not profile or not isAliveAndActive(attacker) then
+		return
+	end
+
+	local now = os.clock()
+	if now < (lastAttackAt[attacker.UserId] or 0) then
+		return
+	end
+
+	local ammoItemId = profile.ammoItemId
+	if typeof(ammoItemId) == "string" and not InventoryService.TryConsumeCarried(attacker, ammoItemId, 1) then
+		emitFeedback({
+			eventType = "weaponEmpty",
+			category = category,
+			attackerUserId = attacker.UserId,
+		})
+		return
+	end
+
+	if not consumeWeaponDurability(attacker, tool, itemId or "") then
+		return
+	end
+
+	lastAttackAt[attacker.UserId] = now + profile.cooldown
+
+	local attackerCharacter, _, attackerRoot = getCharacterParts(attacker)
+	if not attackerCharacter or not attackerRoot then
+		return
+	end
+
+	local origin = getToolMuzzlePosition(tool, attackerRoot)
+	local shootDirection = attackerRoot.CFrame.LookVector
+	if typeof(aimPosition) == "Vector3" then
+		local desired = aimPosition - origin
+		if desired.Magnitude > 0.01 then
+			shootDirection = desired.Unit
+		end
+	end
+	if attackerRoot.CFrame.LookVector:Dot(shootDirection) < -0.2 then
+		shootDirection = attackerRoot.CFrame.LookVector
+	end
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = { attackerCharacter }
+
+	local rayResult = Workspace:Raycast(origin, shootDirection * profile.range, rayParams)
+	local endPosition = origin + (shootDirection * profile.range)
+	if rayResult then
+		endPosition = rayResult.Position
+	end
+
+	emitFeedback({
+		eventType = "attack",
+		category = category,
+		attackerUserId = attacker.UserId,
+		origin = origin,
+		direction = shootDirection,
+		endPosition = endPosition,
+	})
+
+	if not rayResult then
+		return
+	end
+
+	local hitInstance = rayResult.Instance
+	local targetCharacter = hitInstance and hitInstance:FindFirstAncestorOfClass("Model")
+	local targetHumanoid = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
+	if not targetHumanoid or targetCharacter == attackerCharacter then
+		return
+	end
+
+	local dealtDamage, wasHeadshot = CombatService.ApplyDamage(attacker, targetHumanoid, profile.damage, hitInstance, "bullet")
+	if dealtDamage <= 0 then
+		return
+	end
+
+	local targetRoot = targetCharacter:FindFirstChild("HumanoidRootPart")
+	if targetRoot and targetRoot:IsA("BasePart") then
+		local knockDir = (targetRoot.Position - attackerRoot.Position)
+		if knockDir.Magnitude > 0.001 then
+			knockDir = knockDir.Unit
+		else
+			knockDir = shootDirection
+		end
+		local knockScale = wasHeadshot and 1.15 or 1
+		targetRoot.AssemblyLinearVelocity += Vector3.new(knockDir.X, 0, knockDir.Z) * ((profile.knockback or 0) * knockScale)
+		targetRoot.AssemblyLinearVelocity += Vector3.new(0, (profile.knockUp or 0) * knockScale, 0)
+	end
+end
+
+local function performARShot(attacker, tool, itemId, aimPosition)
+	performHitscanShot(attacker, tool, itemId, aimPosition, "ar")
+end
+
+local function performSniperShot(attacker, tool, itemId, aimPosition)
+	performHitscanShot(attacker, tool, itemId, aimPosition, "sniper")
+end
+
+local function performGrenadeThrow(attacker, tool, itemId, aimPosition)
+	local profile = WEAPON_PROFILES.grenade
+	if not profile or not isAliveAndActive(attacker) then
+		return
+	end
+
+	local now = os.clock()
+	if now < (lastAttackAt[attacker.UserId] or 0) then
+		return
+	end
+
+	if not InventoryService.TryConsumeCarried(attacker, "grenade", 1) then
+		emitFeedback({
+			eventType = "weaponEmpty",
+			category = "grenade",
+			attackerUserId = attacker.UserId,
+		})
+		return
+	end
+
+	lastAttackAt[attacker.UserId] = now + profile.cooldown
+
+	local attackerCharacter, _, attackerRoot = getCharacterParts(attacker)
+	if not attackerCharacter or not attackerRoot then
+		return
+	end
+
+	local origin = getToolMuzzlePosition(tool, attackerRoot)
+	local throwDirection = attackerRoot.CFrame.LookVector
+	if typeof(aimPosition) == "Vector3" then
+		local desired = aimPosition - origin
+		if desired.Magnitude > 0.05 then
+			throwDirection = desired.Unit
+		end
+	end
+	if attackerRoot.CFrame.LookVector:Dot(throwDirection) < -0.25 then
+		throwDirection = attackerRoot.CFrame.LookVector
+	end
+
+	emitFeedback({
+		eventType = "attack",
+		category = "grenade",
+		attackerUserId = attacker.UserId,
+		origin = origin,
+		direction = throwDirection,
+	})
+
+	local grenadePart = Instance.new("Part")
+	grenadePart.Name = "ThrownGrenade"
+	grenadePart.Shape = Enum.PartType.Ball
+	grenadePart.Size = Vector3.new(0.9, 0.9, 0.9)
+	grenadePart.Material = Enum.Material.Metal
+	grenadePart.Color = Color3.fromRGB(76, 118, 74)
+	grenadePart.Position = origin
+	grenadePart.CanCollide = true
+	grenadePart.CanTouch = true
+	grenadePart.CanQuery = true
+	grenadePart.TopSurface = Enum.SurfaceType.Smooth
+	grenadePart.BottomSurface = Enum.SurfaceType.Smooth
+	grenadePart:SetNetworkOwner(nil)
+	grenadePart.Parent = Workspace
+
+	grenadePart.AssemblyLinearVelocity = (throwDirection * profile.throwSpeed) + Vector3.new(0, 18, 0)
+	grenadePart.AssemblyAngularVelocity = Vector3.new(
+		(math.random() * 8) - 4,
+		(math.random() * 8) - 4,
+		(math.random() * 8) - 4
+	)
+
+	Debris:AddItem(grenadePart, profile.fuseSeconds + 3)
+
+	task.delay(profile.fuseSeconds, function()
+		if not grenadePart or not grenadePart.Parent then
+			return
+		end
+
+		local explosionPos = grenadePart.Position
+		grenadePart:Destroy()
+
+		emitFeedback({
+			eventType = "explosion",
+			category = "grenade",
+			attackerUserId = attacker.UserId,
+			position = explosionPos,
+			radius = profile.radius,
+		})
+
+		for _, targetPlayer in ipairs(Players:GetPlayers()) do
+			if targetPlayer ~= attacker and isAliveAndActive(targetPlayer) then
+				local targetCharacter, targetHumanoid, targetRoot = getCharacterParts(targetPlayer)
+				if targetCharacter and targetHumanoid and targetRoot then
+					local offset = targetRoot.Position - explosionPos
+					local distance = offset.Magnitude
+					if distance <= profile.radius then
+						local falloff = 1 - math.clamp(distance / profile.radius, 0, 1)
+						local damage = math.max(1, math.floor(profile.maxDamage * falloff))
+						local dealtDamage = CombatService.ApplyDamage(attacker, targetHumanoid, damage, targetRoot, "explosion")
+						if dealtDamage and dealtDamage > 0 then
+							local pushDir = offset.Magnitude > 0.001 and offset.Unit or Vector3.new(0, 1, 0)
+							targetRoot.AssemblyLinearVelocity += Vector3.new(pushDir.X, 0, pushDir.Z) * (58 * falloff)
+							targetRoot.AssemblyLinearVelocity += Vector3.new(0, 30 * falloff, 0)
+						end
+					end
+				end
+			end
+		end
+	end)
+end
+
+local function getToolDurabilityState(tool, itemId)
+	if not tool or not InventoryConfig.isWeaponItem(itemId) then
+		return nil
+	end
+
+	local maxDurability = tool:GetAttribute("MaxDurability")
+	if typeof(maxDurability) ~= "number" or maxDurability <= 0 then
+		maxDurability = InventoryConfig.getWeaponMaxDurability(itemId)
+	end
+	maxDurability = math.max(1, math.floor(maxDurability))
+
+	local durability = tool:GetAttribute("Durability")
+	if typeof(durability) ~= "number" then
+		durability = maxDurability
+	end
+	durability = math.clamp(math.floor(durability), 0, maxDurability)
+
+	return durability, maxDurability
+end
+
+local function applyToolDurability(tool, itemId, durability, maxDurability)
+	if not tool or not InventoryConfig.isWeaponItem(itemId) then
+		return
+	end
+
+	local maxDur = math.max(1, math.floor(maxDurability))
+	local currentDur = math.clamp(math.floor(durability), 0, maxDur)
+	tool:SetAttribute("MaxDurability", maxDur)
+	tool:SetAttribute("Durability", currentDur)
+	tool:SetAttribute("BaseValue", InventoryConfig.getWeaponBaseValue(itemId))
+	tool:SetAttribute("CurrentValue", InventoryConfig.getWeaponValueForDurability(itemId, currentDur, maxDur))
+	tool:SetAttribute("Broken", currentDur <= 0)
+end
+
+consumeWeaponDurability = function(player, tool, itemId)
+	if not tool then
+		return true
+	end
+
+	local durability, maxDurability = getToolDurabilityState(tool, itemId)
+	if not durability then
+		return true
+	end
+
+	if durability <= 0 then
+		emitFeedback({
+			eventType = "weaponBroken",
+			attackerUserId = player.UserId,
+			category = inferWeaponCategoryFromTool(tool),
+		})
+		return false
+	end
+
+	local nextDurability = math.max(0, durability - 1)
+	applyToolDurability(tool, itemId, nextDurability, maxDurability)
+	if nextDurability <= 0 then
+		emitFeedback({
+			eventType = "weaponBroken",
+			attackerUserId = player.UserId,
+			category = inferWeaponCategoryFromTool(tool),
+		})
+	end
+
+	return true
+end
+
+local function canHitCandidate(attackerCharacter, attackerRoot, targetPlayer, profile)
+	if not isAliveAndActive(targetPlayer) then
+		return false, math.huge, nil
+	end
+
+	local targetCharacter, _, targetRoot = getCharacterParts(targetPlayer)
+	if not targetCharacter or not targetRoot then
+		return false, math.huge, nil
+	end
+
+	local offset = targetRoot.Position - attackerRoot.Position
+	local distance = offset.Magnitude
+	if distance <= 0 or distance > profile.range then
+		return false, math.huge, nil
+	end
+
+	local direction = offset.Unit
+	local facingDot = attackerRoot.CFrame.LookVector:Dot(direction)
+	if facingDot < profile.coneDot then
+		return false, math.huge, nil
+	end
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = { attackerCharacter }
+
+	local result = Workspace:Raycast(attackerRoot.Position, direction * distance, rayParams)
+	if result and not result.Instance:IsDescendantOf(targetCharacter) then
+		return false, math.huge, nil
+	end
+
+	local hitPart = result and result.Instance or targetRoot
+
+	-- Try a separate raycast toward the target's head to enable melee headshots.
+	-- The root-to-root ray almost never hits the Head part, so without this
+	-- check headshots are impossible in melee.
+	local targetHead = targetCharacter:FindFirstChild("Head")
+	if targetHead and targetHead:IsA("BasePart") then
+		local headOffset = targetHead.Position - attackerRoot.Position
+		if headOffset.Magnitude <= (profile.range * 1.2) then
+			local headResult = Workspace:Raycast(attackerRoot.Position, headOffset, rayParams)
+			if headResult and headResult.Instance == targetHead then
+				hitPart = targetHead
+			end
+		end
+	end
+
+	return true, distance, hitPart
+end
+
+local function findTargetPlayer(attacker, profile)
+	local attackerCharacter, _, attackerRoot = getCharacterParts(attacker)
+	if not attackerCharacter or not attackerRoot then
+		return nil
+	end
+
+	local bestTarget = nil
+	local bestDistance = math.huge
+	local bestHitPart = nil
+	for _, candidate in ipairs(Players:GetPlayers()) do
+		if candidate ~= attacker then
+			local ok, distance, hitPart = canHitCandidate(attackerCharacter, attackerRoot, candidate, profile)
+			if ok and distance < bestDistance then
+				bestTarget = candidate
+				bestDistance = distance
+				bestHitPart = hitPart
+			end
+		end
+	end
+
+	return bestTarget, bestHitPart
+end
+
+function CombatService.ApplyDamage(attacker, targetHumanoid, baseDamage, hitPart, damageClass)
+	if not targetHumanoid or not targetHumanoid:IsA("Humanoid") then
+		return 0, false
+	end
+	if targetHumanoid.Health <= 0 then
+		return 0, false
+	end
+
+	local targetCharacter = targetHumanoid.Parent
+	local targetPlayer = targetCharacter and Players:GetPlayerFromCharacter(targetCharacter)
+	if targetPlayer and not isAliveAndActive(targetPlayer) then
+		return 0, false
+	end
+
+	local finalDamage, isHeadshot = calculateDamage(baseDamage, damageClass, hitPart)
+	targetHumanoid:TakeDamage(finalDamage)
+
+	if targetPlayer then
+		emitFeedback({
+			eventType = "hit",
+			category = damageClass == "bullet" and "bullet" or "weapon",
+			attackerUserId = attacker and attacker.UserId or 0,
+			targetUserId = targetPlayer.UserId,
+			hitPosition = hitPart and hitPart.Position or targetCharacter:GetPivot().Position,
+			damage = finalDamage,
+			isHeadshot = isHeadshot,
+		})
+	end
+
+	return finalDamage, isHeadshot
+end
+
+local function performAttack(attacker, category, tool, itemId)
+	if not WEAPON_PROFILES[category] then
+		return
+	end
+	if not isAliveAndActive(attacker) then
+		return
+	end
+
+	local now = os.clock()
+	local profile = WEAPON_PROFILES[category]
+	if now < (lastAttackAt[attacker.UserId] or 0) then
+		return
+	end
+	lastAttackAt[attacker.UserId] = now + profile.cooldown
+
+	if category ~= "fist" then
+		if not consumeWeaponDurability(attacker, tool, itemId or "") then
+			return
+		end
+	end
+
+	local attackerCharacter, _, attackerRoot = getCharacterParts(attacker)
+	if not attackerCharacter or not attackerRoot then
+		return
+	end
+
+	local attackDirection = attackerRoot.CFrame.LookVector
+	if profile.lunge and profile.lunge > 0 then
+		attackerRoot.AssemblyLinearVelocity += Vector3.new(attackDirection.X, 0, attackDirection.Z) * profile.lunge
+	end
+
+	emitFeedback({
+		eventType = "attack",
+		category = category,
+		attackerUserId = attacker.UserId,
+		origin = attackerRoot.Position,
+		direction = attackDirection,
+	})
+
+	local targetPlayer, hitPart = findTargetPlayer(attacker, profile)
+	if not targetPlayer then
+		return
+	end
+
+	local pairKey = string.format("%d:%d", attacker.UserId, targetPlayer.UserId)
+	if now < (lastHitAt[pairKey] or 0) then
+		return
+	end
+	lastHitAt[pairKey] = now + TARGET_HIT_COOLDOWN
+
+	local _, targetHumanoid, targetRoot = getCharacterParts(targetPlayer)
+	if not targetHumanoid or not targetRoot then
+		return
+	end
+
+	local damageClass = category == "fist" and "fist" or "weapon"
+	local dealtDamage, wasHeadshot = CombatService.ApplyDamage(attacker, targetHumanoid, profile.damage, hitPart, damageClass)
+	if dealtDamage <= 0 then
+		return
+	end
+
+	local knockDirection = targetRoot.Position - attackerRoot.Position
+	if knockDirection.Magnitude > 0.001 then
+		knockDirection = knockDirection.Unit
+	else
+		knockDirection = attackDirection
+	end
+	local knockbackScale = wasHeadshot and 1.2 or 1
+	targetRoot.AssemblyLinearVelocity += Vector3.new(knockDirection.X, 0, knockDirection.Z) * ((profile.knockback or 0) * knockbackScale)
+	targetRoot.AssemblyLinearVelocity += Vector3.new(0, (profile.knockUp or 0) * knockbackScale, 0)
+end
+
+local function bindTool(player, tool)
+	if not tool or not tool:IsA("Tool") then
+		return
+	end
+
+	local playerConnections = toolConnections[player.UserId]
+	if not playerConnections then
+		playerConnections = {}
+		toolConnections[player.UserId] = playerConnections
+	end
+	if playerConnections[tool] then
+		return
+	end
+
+	playerConnections[tool] = tool.Activated:Connect(function()
+		local category = inferWeaponCategoryFromTool(tool)
+		if not category then
+			return
+		end
+		local itemId = resolveToolItemId(tool)
+		if category == "pistol" then
+			return
+		end
+		if category == "shotgun" then
+			return
+		end
+		if category == "ar" then
+			return
+		end
+		if category == "sniper" then
+			return
+		end
+		if category == "grenade" then
+			return
+		end
+		performAttack(player, category, tool, itemId)
+	end)
+
+	tool.Destroying:Connect(function()
+		local conn = playerConnections[tool]
+		if conn then
+			conn:Disconnect()
+			playerConnections[tool] = nil
+		end
+	end)
+end
+
+local function bindCharacter(player, character)
+	for _, child in ipairs(character:GetChildren()) do
+		if child:IsA("Tool") then
+			bindTool(player, child)
+		end
+	end
+
+	character.ChildAdded:Connect(function(child)
+		if child:IsA("Tool") then
+			bindTool(player, child)
+		end
+	end)
+end
+
+local function clearPlayer(player)
+	local playerConnections = toolConnections[player.UserId]
+	if playerConnections then
+		for tool, conn in pairs(playerConnections) do
+			if conn then
+				conn:Disconnect()
+			end
+			playerConnections[tool] = nil
+		end
+		toolConnections[player.UserId] = nil
+	end
+	lastAttackAt[player.UserId] = nil
+end
+
+local function handleAction(player, payload)
+	if typeof(payload) ~= "table" then
+		return
+	end
+	if payload.action == "Punch" then
+		local _, _, root = getCharacterParts(player)
+		if not root then
+			return
+		end
+		if player.Character and player.Character:FindFirstChildOfClass("Tool") then
+			return
+		end
+
+		performAttack(player, "fist", nil, nil)
+		return
+	end
+
+	if payload.action == "ShootPistol" then
+		local tool = getEquippedWeaponTool(player)
+		if not tool then
+			return
+		end
+		if inferWeaponCategoryFromTool(tool) ~= "pistol" then
+			return
+		end
+		performPistolShot(player, tool, resolveToolItemId(tool), payload.aimPosition)
+		return
+	end
+
+	if payload.action == "ShootShotgun" then
+		local tool = getEquippedWeaponTool(player)
+		if not tool then
+			return
+		end
+		if inferWeaponCategoryFromTool(tool) ~= "shotgun" then
+			return
+		end
+		performShotgunShot(player, tool, resolveToolItemId(tool), payload.aimPosition)
+		return
+	end
+
+	if payload.action == "ShootAR" then
+		local tool = getEquippedWeaponTool(player)
+		if not tool then
+			return
+		end
+		if inferWeaponCategoryFromTool(tool) ~= "ar" then
+			return
+		end
+		performARShot(player, tool, resolveToolItemId(tool), payload.aimPosition)
+		return
+	end
+
+	if payload.action == "ShootSniper" then
+		local tool = getEquippedWeaponTool(player)
+		if not tool then
+			return
+		end
+		if inferWeaponCategoryFromTool(tool) ~= "sniper" then
+			return
+		end
+		performSniperShot(player, tool, resolveToolItemId(tool), payload.aimPosition)
+		return
+	end
+
+	if payload.action == "ThrowGrenade" then
+		local tool = getEquippedWeaponTool(player)
+		if not tool then
+			return
+		end
+		if inferWeaponCategoryFromTool(tool) ~= "grenade" then
+			return
+		end
+		performGrenadeThrow(player, tool, resolveToolItemId(tool), payload.aimPosition)
+		return
+	end
+end
+
+local function createRemotes()
+	local folder = ReplicatedStorage:FindFirstChild(CombatRemotes.FolderName)
+	if folder and not folder:IsA("Folder") then
+		folder:Destroy()
+		folder = nil
+	end
+	if not folder then
+		folder = Instance.new("Folder")
+		folder.Name = CombatRemotes.FolderName
+		folder.Parent = ReplicatedStorage
+	end
+
+	local actionRemote = folder:FindFirstChild(CombatRemotes.Action)
+	if actionRemote and not actionRemote:IsA("RemoteEvent") then
+		actionRemote:Destroy()
+		actionRemote = nil
+	end
+	if not actionRemote then
+		actionRemote = Instance.new("RemoteEvent")
+		actionRemote.Name = CombatRemotes.Action
+		actionRemote.Parent = folder
+	end
+
+	local feedbackRemote = folder:FindFirstChild(CombatRemotes.Feedback)
+	if feedbackRemote and not feedbackRemote:IsA("RemoteEvent") then
+		feedbackRemote:Destroy()
+		feedbackRemote = nil
+	end
+	if not feedbackRemote then
+		feedbackRemote = Instance.new("RemoteEvent")
+		feedbackRemote.Name = CombatRemotes.Feedback
+		feedbackRemote.Parent = folder
+	end
+
+	remotes.action = actionRemote
+	remotes.feedback = feedbackRemote
+	remotes.action.OnServerEvent:Connect(handleAction)
+end
+
+function CombatService.Init()
+	createRemotes()
+
+	Players.PlayerAdded:Connect(function(player)
+		player.CharacterAdded:Connect(function(character)
+			bindCharacter(player, character)
+		end)
+		if player.Character then
+			bindCharacter(player, player.Character)
+		end
+	end)
+
+	Players.PlayerRemoving:Connect(function(player)
+		clearPlayer(player)
+	end)
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		player.CharacterAdded:Connect(function(character)
+			bindCharacter(player, character)
+		end)
+		if player.Character then
+			bindCharacter(player, player.Character)
+		end
+	end
+end
+
+return CombatService

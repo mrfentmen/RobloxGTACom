@@ -1,5 +1,6 @@
 local Players = game:GetService("Players")
 local DataStoreService = game:GetService("DataStoreService")
+local MarketplaceService = game:GetService("MarketplaceService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
 local RunService = game:GetService("RunService")
@@ -9,17 +10,20 @@ local InventoryConfig = require(ReplicatedStorage.Shared.InventoryConfig)
 local InventoryRemotes = require(ReplicatedStorage.Shared.InventoryRemotes)
 local AdminConfig = require(ReplicatedStorage.Shared.AdminConfig)
 local DownedService = require(script.Parent.DownedService)
+local MoneyService = require(script.Parent.MoneyService)
 
 local InventoryService = {}
 
 local DATASTORE_NAME = "PlayerInventory_v1"
 local AUTOSAVE_SECONDS = 60
-local PICKUP_HOLD_SECONDS = 0.15
+local PICKUP_TOUCH_COOLDOWN_SECONDS = 0.15
 local BANDAGE_HEAL_AMOUNT = 50
 local BANDAGE_ITEM_ID = "bandage"
 local MAX_DROP_STACK = 10
 local SAFE_TAG = "Safe"
 local SAFE_ACCESS_SECONDS = 120
+local WEAPON_VENDOR_TAG = "WeaponVendor"
+local VENDOR_ACCESS_SECONDS = 120
 
 local inventoryStore = DataStoreService:GetDataStore(DATASTORE_NAME)
 local playerData = {}
@@ -29,7 +33,11 @@ local safeAccessUntil = {}
 local safeAccessTarget = {}
 local safeOwnerByInstance = {}
 local safePromptConnections = {}
+local vendorAccessUntil = {}
+local vendorAccessTarget = {}
+local vendorPromptConnections = {}
 local runtimeToolTemplatesByItemId = {}
+local caseIdByProductId = {}
 local remotes: any = {}
 
 local function shallowCopyMap(source)
@@ -40,10 +48,20 @@ local function shallowCopyMap(source)
 	return result
 end
 
-local function totalCount(map)
+local function _totalCount(map)
 	local total = 0
 	for _, amount in pairs(map) do
 		total += amount
+	end
+	return total
+end
+
+local function occupiedSlotCount(map)
+	local total = 0
+	for _, amount in pairs(map) do
+		if typeof(amount) == "number" and amount > 0 then
+			total += 1
+		end
 	end
 	return total
 end
@@ -101,7 +119,47 @@ local function defaultData()
 	return {
 		carried = {},
 		safe = {},
+		weaponMeta = {},
 	}
+end
+
+local function sanitizeWeaponMeta(rawMeta)
+	local output = {}
+	if typeof(rawMeta) ~= "table" then
+		return output
+	end
+
+	local function clampLocal(itemId, durability, maxDurability)
+		local maxDur = maxDurability
+		if typeof(maxDur) ~= "number" or maxDur <= 0 then
+			maxDur = InventoryConfig.getWeaponMaxDurability(itemId)
+		end
+		local value = durability
+		if typeof(value) ~= "number" then
+			value = maxDur
+		end
+		value = math.floor(value)
+		if value < 0 then
+			return 0
+		end
+		if value > maxDur then
+			return maxDur
+		end
+		return value
+	end
+
+	for itemId, meta in pairs(rawMeta) do
+		if typeof(itemId) == "string" and InventoryConfig.isWeaponItem(itemId) and typeof(meta) == "table" then
+			local maxDurability = clampLocal(itemId, meta.maxDurability, InventoryConfig.getWeaponMaxDurability(itemId))
+			local durability = clampLocal(itemId, meta.durability, maxDurability)
+			output[itemId] = {
+				maxDurability = maxDurability,
+				durability = durability,
+			}
+		end
+	end
+
+	return output
 end
 
 local function sanitizeData(rawData)
@@ -112,6 +170,7 @@ local function sanitizeData(rawData)
 	local data = defaultData()
 	data.carried = sanitizeInventoryMap(rawData.carried)
 	data.safe = sanitizeInventoryMap(rawData.safe)
+	data.weaponMeta = sanitizeWeaponMeta(rawData.weaponMeta)
 	return data
 end
 
@@ -170,6 +229,87 @@ local function getToolContainers(player)
 	return containers
 end
 
+local function clampWeaponDurability(itemId, durability, maxDurability)
+	local maxDur = maxDurability
+	if typeof(maxDur) ~= "number" or maxDur <= 0 then
+		maxDur = InventoryConfig.getWeaponMaxDurability(itemId)
+	end
+
+	local value = durability
+	if typeof(value) ~= "number" then
+		value = maxDur
+	end
+	value = math.floor(value)
+	if value < 0 then
+		return 0
+	end
+	if value > maxDur then
+		return maxDur
+	end
+	return value
+end
+
+local function applyWeaponStatsToTool(tool, itemId, durability, maxDurability)
+	if not InventoryConfig.isWeaponItem(itemId) then
+		return
+	end
+
+	local maxDur = maxDurability
+	if typeof(maxDur) ~= "number" or maxDur <= 0 then
+		maxDur = InventoryConfig.getWeaponMaxDurability(itemId)
+	end
+	local currentDur = clampWeaponDurability(itemId, durability, maxDur)
+	local currentValue = InventoryConfig.getWeaponValueForDurability(itemId, currentDur, maxDur)
+
+	tool:SetAttribute("MaxDurability", maxDur)
+	tool:SetAttribute("Durability", currentDur)
+	tool:SetAttribute("BaseValue", InventoryConfig.getWeaponBaseValue(itemId))
+	tool:SetAttribute("CurrentValue", currentValue)
+	tool:SetAttribute("Broken", currentDur <= 0)
+end
+
+local function getWeaponMetaFromTool(tool, itemId)
+	if not InventoryConfig.isWeaponItem(itemId) then
+		return nil
+	end
+
+	local maxDurability = clampWeaponDurability(itemId, tool:GetAttribute("MaxDurability"), InventoryConfig.getWeaponMaxDurability(itemId))
+	local durability = clampWeaponDurability(itemId, tool:GetAttribute("Durability"), maxDurability)
+	return {
+		maxDurability = maxDurability,
+		durability = durability,
+	}
+end
+
+local function serializeWeaponMetaFromPlayer(player)
+	local output = {}
+	for _, container in ipairs(getToolContainers(player)) do
+		for _, child in ipairs(container:GetChildren()) do
+			if child:IsA("Tool") then
+				local itemId = inferItemIdFromTool(child)
+				if itemId and InventoryConfig.isWeaponItem(itemId) then
+					local meta = getWeaponMetaFromTool(child, itemId)
+					if meta then
+						output[itemId] = meta
+					end
+				end
+			end
+		end
+	end
+	return output
+end
+
+local function findToolByItemId(player, itemId)
+	for _, container in ipairs(getToolContainers(player)) do
+		for _, child in ipairs(container:GetChildren()) do
+			if child:IsA("Tool") and inferItemIdFromTool(child) == itemId then
+				return child
+			end
+		end
+	end
+	return nil
+end
+
 local function playerHasToolItemId(player, requiredItemId)
 	local wanted = string.lower(requiredItemId)
 	for _, container in ipairs(getToolContainers(player)) do
@@ -219,7 +359,7 @@ local function getCombinedCarriedMap(player, state)
 
 	local toolsMap = getCarriedMapFromTools(player)
 	for itemId, amount in pairs(toolsMap) do
-		carried[itemId] = (carried[itemId] or 0) + amount
+		carried[itemId] = clampAmountForItem(itemId, (carried[itemId] or 0) + amount)
 	end
 
 	return carried
@@ -227,7 +367,34 @@ end
 
 local function availableCarrySpaceForPlayer(player, state)
 	local carried = getCombinedCarriedMap(player, state)
-	return math.max(0, InventoryConfig.MAX_CARRIED_TOTAL - totalCount(carried))
+	return math.max(0, InventoryConfig.MAX_CARRIED_TOTAL - occupiedSlotCount(carried))
+end
+
+local function availableCarryAmountForItem(player, state, itemId)
+	if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+		return 0
+	end
+
+	local carried = getCombinedCarriedMap(player, state)
+	local currentAmount = clampAmountForItem(itemId, carried[itemId] or 0)
+	local freeSlots = availableCarrySpaceForPlayer(player, state)
+	if InventoryConfig.requiresFreeSlotForAdd(itemId) and freeSlots <= 0 then
+		return 0
+	end
+	local remainingInStack = math.max(0, InventoryConfig.getMaxStack(itemId) - currentAmount)
+	if remainingInStack <= 0 then
+		return 0
+	end
+
+	if currentAmount > 0 then
+		return remainingInStack
+	end
+
+	if freeSlots <= 0 then
+		return 0
+	end
+
+	return remainingInStack
 end
 
 local function itemUsesToolRepresentation(itemId)
@@ -237,13 +404,338 @@ local function itemUsesToolRepresentation(itemId)
 	return resolveToolTemplate(itemId) ~= nil
 end
 
+local function buildPlaceholderToolTemplate(itemId)
+	if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+		return nil
+	end
+	if not InventoryConfig.usesTool(itemId) then
+		return nil
+	end
+
+	local tool = Instance.new("Tool")
+	tool.Name = InventoryConfig.getDisplayName(itemId)
+	tool.RequiresHandle = true
+	tool.CanBeDropped = true
+	tool:SetAttribute("ItemId", itemId)
+	tool:SetAttribute("InventoryItemId", itemId)
+
+	local handle = Instance.new("Part")
+	handle.Name = "Handle"
+	handle.Material = Enum.Material.SmoothPlastic
+	handle.Color = InventoryConfig.getDropColor(itemId)
+	handle.CanCollide = false
+	handle.CanTouch = false
+	handle.CanQuery = false
+	handle.Massless = true
+	handle.Parent = tool
+
+	if itemId == BANDAGE_ITEM_ID then
+		handle.Size = Vector3.new(1, 0.35, 1)
+		return tool
+	end
+
+	if itemId == "grenade" then
+		tool.GripForward = Vector3.new(0, 0, -1)
+		tool.GripRight = Vector3.new(1, 0, 0)
+		tool.GripUp = Vector3.new(0, 1, 0)
+		tool.GripPos = Vector3.new(0, -0.12, 0.05)
+		tool:SetAttribute("WeaponCategory", "grenade")
+
+		handle.Shape = Enum.PartType.Ball
+		handle.Material = Enum.Material.Metal
+		handle.Size = Vector3.new(0.85, 0.85, 0.85)
+
+		local pin = Instance.new("Part")
+		pin.Name = "Pin"
+		pin.Size = Vector3.new(0.08, 0.32, 0.08)
+		pin.Material = Enum.Material.Metal
+		pin.Color = Color3.fromRGB(220, 220, 220)
+		pin.CanCollide = false
+		pin.CanTouch = false
+		pin.CanQuery = false
+		pin.Massless = true
+		pin.CFrame = handle.CFrame * CFrame.new(0, 0.52, 0)
+		pin.Parent = tool
+
+		local ring = Instance.new("Part")
+		ring.Name = "Ring"
+		ring.Shape = Enum.PartType.Cylinder
+		ring.Size = Vector3.new(0.04, 0.28, 0.28)
+		ring.Material = Enum.Material.Metal
+		ring.Color = Color3.fromRGB(210, 210, 210)
+		ring.CanCollide = false
+		ring.CanTouch = false
+		ring.CanQuery = false
+		ring.Massless = true
+		ring.CFrame = handle.CFrame * CFrame.new(0.19, 0.52, 0) * CFrame.Angles(0, 0, math.rad(90))
+		ring.Parent = tool
+
+		for _, extraPart in ipairs({ pin, ring }) do
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0 = handle
+			weld.Part1 = extraPart
+			weld.Parent = handle
+		end
+
+		return tool
+	end
+
+	if itemId == "pistol" then
+		tool.GripForward = Vector3.new(0, 0, -1)
+		tool.GripRight = Vector3.new(1, 0, 0)
+		tool.GripUp = Vector3.new(0, 1, 0)
+		tool.GripPos = Vector3.new(0.1, -0.15, -0.2)
+		tool:SetAttribute("WeaponCategory", "pistol")
+		handle.Size = Vector3.new(1.2, 0.7, 1.8)
+
+		local barrel = Instance.new("Part")
+		barrel.Name = "Barrel"
+		barrel.Size = Vector3.new(0.35, 0.35, 1.2)
+		barrel.Material = Enum.Material.Metal
+		barrel.Color = Color3.fromRGB(34, 37, 46)
+		barrel.CanCollide = false
+		barrel.CanTouch = false
+		barrel.CanQuery = false
+		barrel.Massless = true
+		barrel.CFrame = handle.CFrame * CFrame.new(0, 0.15, -1.2)
+		barrel.Parent = tool
+
+		local grip = Instance.new("Part")
+		grip.Name = "Grip"
+		grip.Size = Vector3.new(0.45, 0.9, 0.45)
+		grip.Material = Enum.Material.SmoothPlastic
+		grip.Color = Color3.fromRGB(64, 49, 40)
+		grip.CanCollide = false
+		grip.CanTouch = false
+		grip.CanQuery = false
+		grip.Massless = true
+		grip.CFrame = handle.CFrame * CFrame.new(0, -0.55, 0.3) * CFrame.Angles(0, 0, math.rad(18))
+		grip.Parent = tool
+
+		local muzzle = Instance.new("Attachment")
+		muzzle.Name = "MuzzleAttachment"
+		muzzle.Position = Vector3.new(0, 0.15, -1.75)
+		muzzle.Parent = handle
+
+		for _, extraPart in ipairs({ barrel, grip }) do
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0 = handle
+			weld.Part1 = extraPart
+			weld.Parent = handle
+		end
+
+		return tool
+	end
+
+	if itemId == "shotgun" then
+		tool.GripForward = Vector3.new(0, 0, -1)
+		tool.GripRight = Vector3.new(1, 0, 0)
+		tool.GripUp = Vector3.new(0, 1, 0)
+		tool.GripPos = Vector3.new(0, -0.12, 0.4)
+		tool:SetAttribute("WeaponCategory", "shotgun")
+		handle.Size = Vector3.new(1.4, 0.7, 4.2)
+
+		local barrel = Instance.new("Part")
+		barrel.Name = "Barrel"
+		barrel.Size = Vector3.new(0.55, 0.55, 1.8)
+		barrel.Material = Enum.Material.Metal
+		barrel.Color = Color3.fromRGB(34, 37, 46)
+		barrel.CanCollide = false
+		barrel.CanTouch = false
+		barrel.CanQuery = false
+		barrel.Massless = true
+		barrel.CFrame = handle.CFrame * CFrame.new(0, 0.1, -2.8)
+		barrel.Parent = tool
+
+		local stock = Instance.new("Part")
+		stock.Name = "Stock"
+		stock.Size = Vector3.new(0.5, 1.0, 1.4)
+		stock.Material = Enum.Material.Wood
+		stock.Color = Color3.fromRGB(120, 80, 50)
+		stock.CanCollide = false
+		stock.CanTouch = false
+		stock.CanQuery = false
+		stock.Massless = true
+		stock.CFrame = handle.CFrame * CFrame.new(0, -0.1, 2.4) * CFrame.Angles(0, 0, math.rad(6))
+		stock.Parent = tool
+
+		local pistolGrip = Instance.new("Part")
+		pistolGrip.Name = "PistolGrip"
+		pistolGrip.Size = Vector3.new(0.5, 0.9, 0.5)
+		pistolGrip.Material = Enum.Material.SmoothPlastic
+		pistolGrip.Color = Color3.fromRGB(64, 49, 40)
+		pistolGrip.CanCollide = false
+		pistolGrip.CanTouch = false
+		pistolGrip.CanQuery = false
+		pistolGrip.Massless = true
+		pistolGrip.CFrame = handle.CFrame * CFrame.new(0, -0.6, 0.6) * CFrame.Angles(0, 0, math.rad(14))
+		pistolGrip.Parent = tool
+
+		local muzzle = Instance.new("Attachment")
+		muzzle.Name = "MuzzleAttachment"
+		muzzle.Position = Vector3.new(0, 0.1, -3.6)
+		muzzle.Parent = handle
+
+		for _, extraPart in ipairs({ barrel, stock, pistolGrip }) do
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0 = handle
+			weld.Part1 = extraPart
+			weld.Parent = handle
+		end
+
+		return tool
+	end
+
+	if itemId == "ar" then
+		tool.GripForward = Vector3.new(0, 0, -1)
+		tool.GripRight = Vector3.new(1, 0, 0)
+		tool.GripUp = Vector3.new(0, 1, 0)
+		tool.GripPos = Vector3.new(0, -0.1, 0.2)
+		tool:SetAttribute("WeaponCategory", "ar")
+		handle.Size = Vector3.new(1.3, 0.65, 3.6)
+
+		local barrel = Instance.new("Part")
+		barrel.Name = "Barrel"
+		barrel.Size = Vector3.new(0.42, 0.42, 1.4)
+		barrel.Material = Enum.Material.Metal
+		barrel.Color = Color3.fromRGB(34, 40, 34)
+		barrel.CanCollide = false ; barrel.CanTouch = false ; barrel.CanQuery = false ; barrel.Massless = true
+		barrel.CFrame = handle.CFrame * CFrame.new(0, 0.08, -2.4)
+		barrel.Parent = tool
+
+		local mag = Instance.new("Part")
+		mag.Name = "Magazine"
+		mag.Size = Vector3.new(0.55, 1.1, 0.55)
+		mag.Material = Enum.Material.SmoothPlastic
+		mag.Color = Color3.fromRGB(50, 60, 50)
+		mag.CanCollide = false ; mag.CanTouch = false ; mag.CanQuery = false ; mag.Massless = true
+		mag.CFrame = handle.CFrame * CFrame.new(0, -0.65, 0.3) * CFrame.Angles(0, 0, math.rad(4))
+		mag.Parent = tool
+
+		local stock = Instance.new("Part")
+		stock.Name = "Stock"
+		stock.Size = Vector3.new(0.45, 0.7, 1.0)
+		stock.Material = Enum.Material.SmoothPlastic
+		stock.Color = Color3.fromRGB(55, 65, 55)
+		stock.CanCollide = false ; stock.CanTouch = false ; stock.CanQuery = false ; stock.Massless = true
+		stock.CFrame = handle.CFrame * CFrame.new(0, -0.05, 2.1)
+		stock.Parent = tool
+
+		local muzzle = Instance.new("Attachment")
+		muzzle.Name = "MuzzleAttachment"
+		muzzle.Position = Vector3.new(0, 0.08, -3.1)
+		muzzle.Parent = handle
+
+		for _, extraPart in ipairs({ barrel, mag, stock }) do
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0 = handle
+			weld.Part1 = extraPart
+			weld.Parent = handle
+		end
+
+		return tool
+	end
+
+	if itemId == "sniper" then
+		tool.GripForward = Vector3.new(0, 0, -1)
+		tool.GripRight = Vector3.new(1, 0, 0)
+		tool.GripUp = Vector3.new(0, 1, 0)
+		tool.GripPos = Vector3.new(0, -0.08, 0.6)
+		tool:SetAttribute("WeaponCategory", "sniper")
+		handle.Size = Vector3.new(1.1, 0.6, 5.0)
+
+		local barrel = Instance.new("Part")
+		barrel.Name = "Barrel"
+		barrel.Size = Vector3.new(0.3, 0.3, 2.4)
+		barrel.Material = Enum.Material.Metal
+		barrel.Color = Color3.fromRGB(25, 28, 36)
+		barrel.CanCollide = false ; barrel.CanTouch = false ; barrel.CanQuery = false ; barrel.Massless = true
+		barrel.CFrame = handle.CFrame * CFrame.new(0, 0.06, -3.4)
+		barrel.Parent = tool
+
+		local scope = Instance.new("Part")
+		scope.Name = "Scope"
+		scope.Size = Vector3.new(0.38, 0.7, 1.5)
+		scope.Material = Enum.Material.SmoothPlastic
+		scope.Color = Color3.fromRGB(30, 30, 30)
+		scope.CanCollide = false ; scope.CanTouch = false ; scope.CanQuery = false ; scope.Massless = true
+		scope.CFrame = handle.CFrame * CFrame.new(0, 0.45, 0)
+		scope.Parent = tool
+
+		local stock = Instance.new("Part")
+		stock.Name = "Stock"
+		stock.Size = Vector3.new(0.5, 0.85, 1.6)
+		stock.Material = Enum.Material.Wood
+		stock.Color = Color3.fromRGB(100, 70, 45)
+		stock.CanCollide = false ; stock.CanTouch = false ; stock.CanQuery = false ; stock.Massless = true
+		stock.CFrame = handle.CFrame * CFrame.new(0, -0.05, 2.8)
+		stock.Parent = tool
+
+		local bipodL = Instance.new("Part")
+		bipodL.Name = "BipodL"
+		bipodL.Size = Vector3.new(0.12, 0.9, 0.12)
+		bipodL.Material = Enum.Material.Metal
+		bipodL.Color = Color3.fromRGB(40, 40, 40)
+		bipodL.CanCollide = false ; bipodL.CanTouch = false ; bipodL.CanQuery = false ; bipodL.Massless = true
+		bipodL.CFrame = handle.CFrame * CFrame.new(-0.3, -0.42, -1.6) * CFrame.Angles(0, 0, math.rad(16))
+		bipodL.Parent = tool
+
+		local bipodR = Instance.new("Part")
+		bipodR.Name = "BipodR"
+		bipodR.Size = Vector3.new(0.12, 0.9, 0.12)
+		bipodR.Material = Enum.Material.Metal
+		bipodR.Color = Color3.fromRGB(40, 40, 40)
+		bipodR.CanCollide = false ; bipodR.CanTouch = false ; bipodR.CanQuery = false ; bipodR.Massless = true
+		bipodR.CFrame = handle.CFrame * CFrame.new(0.3, -0.42, -1.6) * CFrame.Angles(0, 0, math.rad(-16))
+		bipodR.Parent = tool
+
+		local muzzle = Instance.new("Attachment")
+		muzzle.Name = "MuzzleAttachment"
+		muzzle.Position = Vector3.new(0, 0.06, -4.55)
+		muzzle.Parent = handle
+
+		for _, extraPart in ipairs({ barrel, scope, stock, bipodL, bipodR }) do
+			local weld = Instance.new("WeldConstraint")
+			weld.Part0 = handle
+			weld.Part1 = extraPart
+			weld.Parent = handle
+		end
+
+		return tool
+	end
+
+	if InventoryConfig.isWeaponItem(itemId) then
+		local lowered = string.lower(itemId)
+		if string.find(lowered, "knife", 1, true) then
+			tool:SetAttribute("WeaponCategory", "knife")
+			handle.Size = Vector3.new(0.25, 0.9, 2.1)
+		elseif string.find(lowered, "sword", 1, true) then
+			tool:SetAttribute("WeaponCategory", "sword")
+			handle.Size = Vector3.new(0.3, 1, 3.8)
+		else
+			tool:SetAttribute("WeaponCategory", "blunt")
+			handle.Size = Vector3.new(0.45, 1.1, 3)
+		end
+		return tool
+	end
+
+	handle.Size = Vector3.new(1, 1, 1)
+	return tool
+end
+
 local function addStateCarriedItems(state, itemId, amount)
 	local addAmount = clampAmountForItem(itemId, amount)
 	if addAmount <= 0 then
 		return 0
 	end
-	state.carried[itemId] = (state.carried[itemId] or 0) + addAmount
-	return addAmount
+	local currentAmount = clampAmountForItem(itemId, state.carried[itemId] or 0)
+	local nextAmount = clampAmountForItem(itemId, currentAmount + addAmount)
+	local granted = math.max(0, nextAmount - currentAmount)
+	if granted <= 0 then
+		return 0
+	end
+	state.carried[itemId] = nextAmount
+	return granted
 end
 
 local function removeStateCarriedItems(state, itemId, requestAmount)
@@ -306,6 +798,12 @@ resolveToolTemplate = function(itemId)
 		end
 	end
 
+	local placeholder = buildPlaceholderToolTemplate(itemId)
+	if placeholder then
+		runtimeToolTemplatesByItemId[itemId] = placeholder
+		return placeholder
+	end
+
 	return nil
 end
 
@@ -327,26 +825,55 @@ local function cacheToolTemplate(itemId, tool)
 	runtimeToolTemplatesByItemId[itemId] = cloned
 end
 
-local function giveToolItem(player, itemId, amount)
+local function giveToolItem(player, itemId, amount, weaponMeta)
 	local backpack = player:FindFirstChildOfClass("Backpack") or player:WaitForChild("Backpack", 10)
 	if not backpack then
 		return 0
 	end
 
-	local giveAmount = math.min(clampAmountForItem(itemId, amount), availableCarrySpaceForPlayer(player))
-	if giveAmount <= 0 then
+	local requestAmount = math.min(clampAmountForItem(itemId, amount), availableCarryAmountForItem(player, getState(player), itemId))
+	if requestAmount <= 0 then
 		return 0
+	end
+
+	local granted = 0
+	local maxStack = InventoryConfig.getMaxStack(itemId)
+	local existingTool = findToolByItemId(player, itemId)
+	if existingTool and maxStack > 1 and not InventoryConfig.isWeaponItem(itemId) then
+		local existingAmount = clampAmountForItem(itemId, existingTool:GetAttribute("Amount") or 1)
+		if existingAmount <= 0 then
+			existingAmount = 1
+		end
+		local canAdd = math.max(0, maxStack - existingAmount)
+		if canAdd > 0 then
+			local addToExisting = math.min(requestAmount, canAdd)
+			existingTool:SetAttribute("Amount", existingAmount + addToExisting)
+			granted += addToExisting
+		end
+		if granted >= requestAmount then
+			return granted
+		end
+	end
+
+	local giveAmount = requestAmount - granted
+	if giveAmount <= 0 then
+		return granted
 	end
 
 	local template = resolveToolTemplate(itemId)
 	if not template then
-		return 0
+		return granted
 	end
 
 	local tool = template:Clone()
 
 	tool:SetAttribute("ItemId", itemId)
 	tool:SetAttribute("Amount", giveAmount)
+	if InventoryConfig.isWeaponItem(itemId) then
+		local maxDurability = weaponMeta and weaponMeta.maxDurability or InventoryConfig.getWeaponMaxDurability(itemId)
+		local durability = weaponMeta and weaponMeta.durability or maxDurability
+		applyWeaponStatsToTool(tool, itemId, durability, maxDurability)
+	end
 	tool.Parent = backpack
 	if itemId == BANDAGE_ITEM_ID then
 		tool.Activated:Connect(function()
@@ -384,7 +911,7 @@ local function giveToolItem(player, itemId, amount)
 		end)
 	end
 
-	return giveAmount
+	return granted + giveAmount
 end
 
 local function addCarriedItem(player, itemId, amount)
@@ -393,13 +920,14 @@ local function addCarriedItem(player, itemId, amount)
 		return 0
 	end
 
-	local addAmount = math.min(clampAmountForItem(itemId, amount), availableCarrySpaceForPlayer(player, state))
+	local addAmount = math.min(clampAmountForItem(itemId, amount), availableCarryAmountForItem(player, state, itemId))
 	if addAmount <= 0 then
 		return 0
 	end
 
 	if itemUsesToolRepresentation(itemId) then
-		return giveToolItem(player, itemId, addAmount)
+		local stateMeta = state.weaponMeta and state.weaponMeta[itemId] or nil
+		return giveToolItem(player, itemId, addAmount, stateMeta)
 	end
 
 	local granted = addStateCarriedItems(state, itemId, addAmount)
@@ -414,6 +942,7 @@ local function removeToolItems(player, itemId, requestAmount)
 	if remaining <= 0 then
 		return 0
 	end
+	local state = getState(player)
 
 	local removed = 0
 	for _, container in ipairs(getToolContainers(player)) do
@@ -424,6 +953,13 @@ local function removeToolItems(player, itemId, requestAmount)
 			if child:IsA("Tool") then
 				local toolItemId = inferItemIdFromTool(child)
 				if toolItemId == itemId then
+					if state and InventoryConfig.isWeaponItem(itemId) then
+						local meta = getWeaponMetaFromTool(child, itemId)
+						if meta then
+							state.weaponMeta[itemId] = meta
+							markDirty(player)
+						end
+					end
 					cacheToolTemplate(itemId, child)
 					local toolAmount = clampAmountForItem(itemId, child:GetAttribute("Amount") or 1)
 					if toolAmount <= 0 then
@@ -476,9 +1012,15 @@ local function getSnapshot(player)
 	if not state then
 		return defaultData()
 	end
+	local weaponMeta = shallowCopyMap(state.weaponMeta)
+	for itemId, meta in pairs(serializeWeaponMetaFromPlayer(player)) do
+		weaponMeta[itemId] = meta
+	end
+	state.weaponMeta = weaponMeta
 	return {
 		carried = getCombinedCarriedMap(player, state),
 		safe = shallowCopyMap(state.safe),
+		weaponMeta = shallowCopyMap(weaponMeta),
 	}
 end
 
@@ -535,7 +1077,11 @@ local function savePlayer(player)
 	local payload = {
 		carried = getCombinedCarriedMap(player, state),
 		safe = shallowCopyMap(state.safe),
+		weaponMeta = sanitizeWeaponMeta(state.weaponMeta),
 	}
+	for itemId, meta in pairs(serializeWeaponMetaFromPlayer(player)) do
+		payload.weaponMeta[itemId] = meta
+	end
 
 	local key = keyForPlayer(player)
 	for attempt = 1, 3 do
@@ -575,7 +1121,7 @@ local function loadPlayer(player)
 	local restoredCarried = shallowCopyMap(playerData[player.UserId].carried)
 	for itemId, amount in pairs(restoredCarried) do
 		if itemUsesToolRepresentation(itemId) then
-			local granted = giveToolItem(player, itemId, amount)
+			local granted = giveToolItem(player, itemId, amount, playerData[player.UserId].weaponMeta[itemId])
 			local remaining = amount - granted
 			if remaining > 0 then
 				playerData[player.UserId].carried[itemId] = remaining
@@ -603,12 +1149,17 @@ local function getDropPosition(player)
 end
 
 local function _addToCarried(state, itemId, amount)
-	local space = InventoryConfig.MAX_CARRIED_TOTAL - totalCount(state.carried)
-	local addAmount = math.min(clampAmountForItem(itemId, amount), space)
+	local currentAmount = clampAmountForItem(itemId, state.carried[itemId] or 0)
+	local hasItemAlready = currentAmount > 0
+	local freeSlots = math.max(0, InventoryConfig.MAX_CARRIED_TOTAL - occupiedSlotCount(state.carried))
+	if not hasItemAlready and freeSlots <= 0 then
+		return 0
+	end
+	local addAmount = math.min(clampAmountForItem(itemId, amount), InventoryConfig.getMaxStack(itemId) - currentAmount)
 	if addAmount <= 0 then
 		return 0
 	end
-	state.carried[itemId] = (state.carried[itemId] or 0) + addAmount
+	state.carried[itemId] = currentAmount + addAmount
 	return addAmount
 end
 
@@ -621,6 +1172,217 @@ local function canUseCarriedItem(player, itemId)
 		end
 	end
 	return true
+end
+
+local function getWeaponCurrentValueFromTool(tool, itemId)
+	local maxDurability = clampWeaponDurability(itemId, tool:GetAttribute("MaxDurability"), InventoryConfig.getWeaponMaxDurability(itemId))
+	local durability = clampWeaponDurability(itemId, tool:GetAttribute("Durability"), maxDurability)
+	local value = InventoryConfig.getWeaponValueForDurability(itemId, durability, maxDurability)
+	return value, durability, maxDurability
+end
+
+local function getFreshWeaponMeta(itemId)
+	local maxDurability = InventoryConfig.getWeaponMaxDurability(itemId)
+	return {
+		maxDurability = maxDurability,
+		durability = maxDurability,
+	}
+end
+
+local function grantWeaponCaseReward(player, caseId)
+	local state = getState(player)
+	if not state then
+		return false, nil, nil, "Inventory state unavailable"
+	end
+
+	local rewardItemId = InventoryConfig.rollWeaponCaseReward(caseId, Random.new())
+	if typeof(rewardItemId) ~= "string" or not InventoryConfig.isValidItem(rewardItemId) then
+		return false, nil, nil, "Weapon case reward table is invalid"
+	end
+
+	local rewardMeta = nil
+	if InventoryConfig.isWeaponItem(rewardItemId) then
+		rewardMeta = getFreshWeaponMeta(rewardItemId)
+	end
+
+	local granted = 0
+	if rewardMeta then
+		granted = giveToolItem(player, rewardItemId, 1, rewardMeta)
+	else
+		granted = addCarriedItem(player, rewardItemId, 1)
+	end
+
+	if granted > 0 then
+		pushUpdate(player)
+		return true, rewardItemId, "inventory"
+	end
+
+	state.safe[rewardItemId] = (state.safe[rewardItemId] or 0) + 1
+	if rewardMeta then
+		state.weaponMeta[rewardItemId] = rewardMeta
+	end
+	markDirty(player)
+	pushUpdate(player)
+	return true, rewardItemId, "safe"
+end
+
+local function sendWeaponCaseRewardNotice(player, caseId, rewardItemId, destination, paidText)
+	local rewardName = InventoryConfig.getDisplayName(rewardItemId)
+	local caseName = InventoryConfig.getWeaponCaseDisplayName(caseId)
+	if destination == "safe" then
+		sendNotice(player, string.format("%s %s and rolled %s. Inventory full, reward sent to safe.", caseName, paidText, rewardName))
+		return
+	end
+	sendNotice(player, string.format("%s %s and rolled %s.", caseName, paidText, rewardName))
+end
+
+local function buyWeaponCaseWithWallet(player, caseId)
+	if not InventoryConfig.isWeaponCaseId(caseId) then
+		sendNotice(player, "Invalid weapon case")
+		return
+	end
+
+	local cost = InventoryConfig.getWeaponCaseWalletPrice(caseId)
+	if cost <= 0 then
+		sendNotice(player, "That case is not priced yet")
+		return
+	end
+
+	local spent = MoneyService.TrySpendMoney(player, cost)
+	if typeof(spent) ~= "number" or spent < cost then
+		local walletMoney = 0
+		if MoneyService.GetMoney then
+			walletMoney = select(1, MoneyService.GetMoney(player)) or 0
+		end
+		local shortfall = math.max(0, cost - walletMoney)
+		sendNotice(player, string.format("%s costs $%d. Wallet: $%d. Need $%d more.", InventoryConfig.getWeaponCaseDisplayName(caseId), cost, walletMoney, shortfall))
+		return
+	end
+
+	local success, rewardItemId, destination, errorMessage = grantWeaponCaseReward(player, caseId)
+	if not success then
+		MoneyService.AddMoney(player, spent)
+		sendNotice(player, errorMessage or "Weapon case purchase failed")
+		return
+	end
+
+	sendWeaponCaseRewardNotice(player, caseId, rewardItemId, destination, string.format("opened for $%d", cost))
+end
+
+local function rebuildWeaponCaseProductMap()
+	caseIdByProductId = {}
+	for _, caseId in ipairs(InventoryConfig.getWeaponCaseIds()) do
+		local productId = InventoryConfig.getWeaponCaseDeveloperProductId(caseId)
+		if productId then
+			caseIdByProductId[productId] = caseId
+		end
+	end
+	return caseIdByProductId
+end
+
+local function processWeaponCaseReceipt(receiptInfo)
+	local caseId = caseIdByProductId[receiptInfo.ProductId]
+	if not caseId then
+		warn("Unhandled developer product receipt", receiptInfo.ProductId)
+		return Enum.ProductPurchaseDecision.NotProcessedYet
+	end
+
+	local player = Players:GetPlayerByUserId(receiptInfo.PlayerId)
+	if not player then
+		return Enum.ProductPurchaseDecision.NotProcessedYet
+	end
+
+	local success, rewardItemId, destination, errorMessage = grantWeaponCaseReward(player, caseId)
+	if not success then
+		warn("Weapon case receipt grant failed", receiptInfo.ProductId, errorMessage)
+		return Enum.ProductPurchaseDecision.NotProcessedYet
+	end
+
+	sendWeaponCaseRewardNotice(player, caseId, rewardItemId, destination, "opened through Robux")
+	return Enum.ProductPurchaseDecision.PurchaseGranted
+end
+
+local function repairWeaponTool(player, itemId)
+	if not InventoryConfig.isWeaponItem(itemId) then
+		sendNotice(player, "That item is not repairable")
+		return
+	end
+
+	local tool = findToolByItemId(player, itemId)
+	if not tool then
+		sendNotice(player, "Weapon must be in your inventory to repair")
+		return
+	end
+
+	local maxDurability = clampWeaponDurability(itemId, tool:GetAttribute("MaxDurability"), InventoryConfig.getWeaponMaxDurability(itemId))
+	local durability = clampWeaponDurability(itemId, tool:GetAttribute("Durability"), maxDurability)
+	if durability >= maxDurability then
+		sendNotice(player, "Weapon is already fully repaired")
+		return
+	end
+
+	local missing = maxDurability - durability
+	local cost = missing * InventoryConfig.getWeaponRepairCostPerDurability(itemId)
+	if cost <= 0 then
+		cost = 1
+	end
+
+	local spent = MoneyService.TrySpendMoney(player, cost)
+	if typeof(spent) ~= "number" or spent < cost then
+		local walletMoney = 0
+		if MoneyService.GetMoney then
+			walletMoney = select(1, MoneyService.GetMoney(player)) or 0
+		end
+		local shortfall = math.max(0, cost - walletMoney)
+		sendNotice(player, string.format("Repair costs $%d. Wallet: $%d. Need $%d more.", cost, walletMoney, shortfall))
+		return
+	end
+
+	applyWeaponStatsToTool(tool, itemId, maxDurability, maxDurability)
+	local state = getState(player)
+	if state then
+		state.weaponMeta[itemId] = {
+			maxDurability = maxDurability,
+			durability = maxDurability,
+		}
+	end
+	markDirty(player)
+	pushUpdate(player)
+	sendNotice(player, string.format("Repaired %s for $%d", InventoryConfig.getDisplayName(itemId), cost))
+end
+
+local function sellWeaponTool(player, itemId)
+	if not InventoryConfig.isWeaponItem(itemId) then
+		sendNotice(player, "That item is not a weapon")
+		return
+	end
+
+	local tool = findToolByItemId(player, itemId)
+	if not tool then
+		sendNotice(player, "Weapon must be in your inventory to sell")
+		return
+	end
+
+	local value = getWeaponCurrentValueFromTool(tool, itemId)
+	if value <= 0 then
+		sendNotice(player, "This weapon is broken and has no sale value")
+		return
+	end
+
+	local removed = removeCarriedItems(player, itemId, 1)
+	if removed <= 0 then
+		sendNotice(player, "Failed to sell weapon")
+		return
+	end
+
+	if getState(player) and getState(player).weaponMeta then
+		getState(player).weaponMeta[itemId] = nil
+	end
+
+	MoneyService.AddMoney(player, value)
+	markDirty(player)
+	pushUpdate(player)
+	sendNotice(player, string.format("Sold %s for $%d", InventoryConfig.getDisplayName(itemId), value))
 end
 
 local function resolveSafePromptPart(safeInstance)
@@ -774,7 +1536,147 @@ local function releaseOwnedSafes(player)
 	revokeSafeAccess(player)
 end
 
-local function createDropPart(itemId, amount, basePosition)
+local function resolveVendorPromptPart(vendorInstance)
+	if vendorInstance:IsA("BasePart") then
+		return vendorInstance
+	end
+
+	if vendorInstance:IsA("Model") then
+		if vendorInstance.PrimaryPart then
+			return vendorInstance.PrimaryPart
+		end
+		return vendorInstance:FindFirstChildWhichIsA("BasePart", true)
+	end
+
+	return nil
+end
+
+local function grantVendorAccess(player, vendorInstance)
+	vendorAccessUntil[player.UserId] = os.clock() + VENDOR_ACCESS_SECONDS
+	vendorAccessTarget[player.UserId] = vendorInstance
+end
+
+local function revokeVendorAccess(player)
+	vendorAccessUntil[player.UserId] = nil
+	vendorAccessTarget[player.UserId] = nil
+end
+
+local function _hasVendorAccess(player)
+	local expiresAt = vendorAccessUntil[player.UserId]
+	if not expiresAt or os.clock() > expiresAt then
+		return false
+	end
+
+	local vendorInstance = vendorAccessTarget[player.UserId]
+	if not vendorInstance then
+		return false
+	end
+
+	if not vendorInstance:IsDescendantOf(workspace) then
+		return false
+	end
+
+	return true
+end
+
+local function ensureVendorPrompt(vendorInstance)
+	local promptPart = resolveVendorPromptPart(vendorInstance)
+	if not promptPart then
+		return
+	end
+
+	local prompt = promptPart:FindFirstChild("WeaponVendorPrompt")
+	if prompt and not prompt:IsA("ProximityPrompt") then
+		prompt:Destroy()
+		prompt = nil
+	end
+	if not prompt then
+		prompt = Instance.new("ProximityPrompt")
+		prompt.Name = "WeaponVendorPrompt"
+		prompt.ActionText = "Open Vendor"
+		prompt.ObjectText = "Weapon Vendor"
+		prompt.HoldDuration = 0
+		prompt.MaxActivationDistance = 10
+		prompt.RequiresLineOfSight = false
+		prompt.Parent = promptPart
+	end
+
+	if vendorPromptConnections[vendorInstance] then
+		return
+	end
+
+	vendorPromptConnections[vendorInstance] = prompt.Triggered:Connect(function(player)
+		grantVendorAccess(player, vendorInstance)
+		pushUpdate(player)
+		if remotes.vendorOpened then
+			remotes.vendorOpened:FireClient(player, vendorInstance.Name)
+		end
+	end)
+end
+
+local function ensureWeaponVendors()
+	for _, vendorInstance in ipairs(CollectionService:GetTagged(WEAPON_VENDOR_TAG)) do
+		ensureVendorPrompt(vendorInstance)
+	end
+
+	CollectionService:GetInstanceAddedSignal(WEAPON_VENDOR_TAG):Connect(function(vendorInstance)
+		ensureVendorPrompt(vendorInstance)
+	end)
+end
+
+local function tryPickupDrop(player, part)
+	if not getState(player) then
+		return
+	end
+
+	local nextPickupAt = part:GetAttribute("NextPickupAt")
+	if typeof(nextPickupAt) == "number" and os.clock() < nextPickupAt then
+		return
+	end
+
+	if part:GetAttribute("Claimed") then
+		return
+	end
+	part:SetAttribute("Claimed", true)
+
+	local storedItemId = part:GetAttribute("ItemId")
+	local storedAmount = typeof(storedItemId) == "string"
+		and clampAmountForItem(storedItemId, part:GetAttribute("Amount"))
+		or 0
+	if typeof(storedItemId) ~= "string" or storedAmount <= 0 then
+		part:Destroy()
+		return
+	end
+
+	local added = addCarriedItem(player, storedItemId, storedAmount)
+	if added > 0 then
+		if InventoryConfig.isWeaponItem(storedItemId) then
+			local tool = findToolByItemId(player, storedItemId)
+			if tool then
+				applyWeaponStatsToTool(
+					tool,
+					storedItemId,
+					part:GetAttribute("Durability"),
+					part:GetAttribute("MaxDurability")
+				)
+			end
+		end
+		if added == storedAmount then
+			part:Destroy()
+		else
+			local remaining = storedAmount - added
+			part:SetAttribute("Amount", remaining)
+			part:SetAttribute("Claimed", false)
+			part:SetAttribute("NextPickupAt", os.clock() + PICKUP_TOUCH_COOLDOWN_SECONDS)
+		end
+		pushUpdate(player)
+	else
+		part:SetAttribute("Claimed", false)
+		part:SetAttribute("NextPickupAt", os.clock() + PICKUP_TOUCH_COOLDOWN_SECONDS)
+	end
+end
+
+local function createDropPart(itemId, amount, basePosition, weaponMeta)
 	local part = nil
 
 	-- Try to use the tool's Handle for any item that has a tool template
@@ -805,49 +1707,28 @@ local function createDropPart(itemId, amount, basePosition)
 	part.Parent = workspace
 	part:SetAttribute("ItemId", itemId)
 	part:SetAttribute("Amount", amount)
-
-	local prompt = Instance.new("ProximityPrompt")
-	prompt.ActionText = "Pick up"
-	prompt.ObjectText = string.format("%s x%d", InventoryConfig.getDisplayName(itemId), amount)
-	prompt.HoldDuration = PICKUP_HOLD_SECONDS
-	prompt.MaxActivationDistance = 12
-	prompt.RequiresLineOfSight = false
-	prompt.Parent = part
-
-	prompt.Triggered:Connect(function(player)
-		if not getState(player) then
-			return
-		end
-		if part:GetAttribute("Claimed") then
-			return
-		end
-		part:SetAttribute("Claimed", true)
-
-		local storedItemId = part:GetAttribute("ItemId")
-		local storedAmount = clampAmount(part:GetAttribute("Amount"))
-		if typeof(storedItemId) ~= "string" or storedAmount <= 0 then
-			part:Destroy()
+	if weaponMeta and InventoryConfig.isWeaponItem(itemId) then
+		local maxDurability = clampWeaponDurability(itemId, weaponMeta.maxDurability, InventoryConfig.getWeaponMaxDurability(itemId))
+		local durability = clampWeaponDurability(itemId, weaponMeta.durability, maxDurability)
+		part:SetAttribute("MaxDurability", maxDurability)
+		part:SetAttribute("Durability", durability)
+	end
+	part.Touched:Connect(function(hit)
+		local character = hit:FindFirstAncestorOfClass("Model")
+		if not character then
 			return
 		end
 
-		local added = addCarriedItem(player, storedItemId, storedAmount)
-		if added > 0 then
-			if added == storedAmount then
-				part:Destroy()
-			else
-				local remaining = storedAmount - added
-				part:SetAttribute("Amount", remaining)
-				prompt.ObjectText = string.format("%s x%d", InventoryConfig.getDisplayName(storedItemId), remaining)
-				part:SetAttribute("Claimed", false)
-			end
-			pushUpdate(player)
-		else
-			part:SetAttribute("Claimed", false)
+		local player = Players:GetPlayerFromCharacter(character)
+		if not player then
+			return
 		end
+
+		tryPickupDrop(player, part)
 	end)
 end
 
-local function dropItemStacks(player, itemId, amount)
+local function dropItemStacks(player, itemId, amount, weaponMeta)
 	local basePosition = getDropPosition(player)
 	if not basePosition then
 		return
@@ -856,7 +1737,7 @@ local function dropItemStacks(player, itemId, amount)
 	local remaining = clampAmount(amount)
 	while remaining > 0 do
 		local stack = math.min(remaining, MAX_DROP_STACK)
-		createDropPart(itemId, stack, basePosition)
+		createDropPart(itemId, stack, basePosition, weaponMeta)
 		remaining -= stack
 	end
 end
@@ -871,7 +1752,15 @@ local function dropCarriedItem(player, itemId, amount)
 
 	local removed = removeCarriedItems(player, itemId, amount)
 	if removed > 0 then
-		dropItemStacks(player, itemId, removed)
+		local weaponMeta = nil
+		local state = getState(player)
+		if state and state.weaponMeta then
+			weaponMeta = state.weaponMeta[itemId]
+		end
+		dropItemStacks(player, itemId, removed, weaponMeta)
+		if weaponMeta and state and state.weaponMeta then
+			state.weaponMeta[itemId] = nil
+		end
 		pushUpdate(player)
 	end
 	return removed
@@ -891,7 +1780,10 @@ local function dropAllCarried(player)
 	local hadDrops = false
 	for itemId, amount in pairs(carried) do
 		if amount > 0 then
-			dropItemStacks(player, itemId, amount)
+			dropItemStacks(player, itemId, amount, state.weaponMeta[itemId])
+			if state.weaponMeta[itemId] then
+				state.weaponMeta[itemId] = nil
+			end
 			hadDrops = true
 		end
 	end
@@ -1050,7 +1942,7 @@ local function handleAction(player, payload)
 			return
 		end
 		amount = clampAmountForItem(itemId, payload.amount or 1)
-		local moved = transferBetweenMaps(state.safe, {}, itemId, amount, availableCarrySpaceForPlayer(player, state))
+		local moved = transferBetweenMaps(state.safe, {}, itemId, amount, availableCarryAmountForItem(player, state, itemId))
 		if moved > 0 then
 			local granted = addCarriedItem(player, itemId, moved)
 			if granted < moved then
@@ -1079,6 +1971,11 @@ local function handleAction(player, payload)
 		return
 	end
 
+	if action == "CloseVendor" then
+		revokeVendorAccess(player)
+		return
+	end
+
 	if action == "DropItem" then
 		if typeof(itemId) ~= "string" then
 			return
@@ -1104,6 +2001,52 @@ local function handleAction(player, payload)
 		if removed > 0 then
 			pushUpdate(player)
 		end
+		return
+	end
+
+	if action == "RepairWeapon" then
+		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+			sendNotice(player, "Invalid item")
+			return
+		end
+		local targetPlayer = player
+		if RunService:IsStudio() or AdminConfig.isAdmin(player.UserId) then
+			targetPlayer = resolveTargetPlayer(player, payload)
+		elseif not _hasVendorAccess(player) then
+			sendNotice(player, "Use a weapon vendor first")
+			return
+		end
+		repairWeaponTool(targetPlayer, itemId)
+		return
+	end
+
+	if action == "SellWeapon" then
+		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+			sendNotice(player, "Invalid item")
+			return
+		end
+		local targetPlayer = player
+		if RunService:IsStudio() or AdminConfig.isAdmin(player.UserId) then
+			targetPlayer = resolveTargetPlayer(player, payload)
+		elseif not _hasVendorAccess(player) then
+			sendNotice(player, "Use a weapon vendor first")
+			return
+		end
+		sellWeaponTool(targetPlayer, itemId)
+		return
+	end
+
+	if action == "BuyWeaponCase" then
+		local caseId = payload.caseId
+		if typeof(caseId) ~= "string" or not InventoryConfig.isWeaponCaseId(caseId) then
+			sendNotice(player, "Invalid weapon case")
+			return
+		end
+		if not (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) and not _hasVendorAccess(player) then
+			sendNotice(player, "Use a weapon vendor first")
+			return
+		end
+		buyWeaponCaseWithWallet(player, caseId)
 		return
 	end
 
@@ -1146,6 +2089,59 @@ local function handleAction(player, payload)
 		if applyPlayerState(targetPlayer, payload.stateName) then
 			pushUpdate(targetPlayer)
 		end
+		return
+	end
+
+	if action == "DebugSetWeaponDurability" and (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) then
+		local targetPlayer = resolveTargetPlayer(player, payload)
+		local targetState = getState(targetPlayer)
+		if not targetState then
+			return
+		end
+		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) or not InventoryConfig.isWeaponItem(itemId) then
+			sendNotice(player, "Invalid weapon item")
+			return
+		end
+
+		local tool = findToolByItemId(targetPlayer, itemId)
+		if not tool then
+			sendNotice(player, "Target does not have that weapon equipped/in inventory")
+			return
+		end
+
+		local maxDurability = clampWeaponDurability(itemId, tool:GetAttribute("MaxDurability"), InventoryConfig.getWeaponMaxDurability(itemId))
+		local desiredDurability = payload.durability
+		if typeof(desiredDurability) ~= "number" then
+			desiredDurability = maxDurability
+		end
+		desiredDurability = clampWeaponDurability(itemId, desiredDurability, maxDurability)
+
+		applyWeaponStatsToTool(tool, itemId, desiredDurability, maxDurability)
+		targetState.weaponMeta[itemId] = {
+			maxDurability = maxDurability,
+			durability = desiredDurability,
+		}
+		markDirty(targetPlayer)
+		pushUpdate(targetPlayer)
+		sendNotice(player, string.format("Set %s durability to %d/%d for %s", InventoryConfig.getDisplayName(itemId), desiredDurability, maxDurability, targetPlayer.Name))
+		return
+	end
+
+	if action == "DebugInspectWeapon" and (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) then
+		local targetPlayer = resolveTargetPlayer(player, payload)
+		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) or not InventoryConfig.isWeaponItem(itemId) then
+			sendNotice(player, "Invalid weapon item")
+			return
+		end
+
+		local tool = findToolByItemId(targetPlayer, itemId)
+		if not tool then
+			sendNotice(player, "Target does not have that weapon equipped/in inventory")
+			return
+		end
+
+		local value, durability, maxDurability = getWeaponCurrentValueFromTool(tool, itemId)
+		sendNotice(player, string.format("%s (%s): durability %d/%d, value $%d", InventoryConfig.getDisplayName(itemId), targetPlayer.Name, durability, maxDurability, value))
 		return
 	end
 end
@@ -1228,6 +2224,17 @@ local function createRemotes()
 		safeOpenedRemote.Parent = folder
 	end
 
+	local vendorOpenedRemote = folder:FindFirstChild(InventoryRemotes.VendorOpened)
+	if vendorOpenedRemote and not vendorOpenedRemote:IsA("RemoteEvent") then
+		vendorOpenedRemote:Destroy()
+		vendorOpenedRemote = nil
+	end
+	if not vendorOpenedRemote then
+		vendorOpenedRemote = Instance.new("RemoteEvent")
+		vendorOpenedRemote.Name = InventoryRemotes.VendorOpened
+		vendorOpenedRemote.Parent = folder
+	end
+
 	local noticeRemote = folder:FindFirstChild(InventoryRemotes.Notice)
 	if noticeRemote and not noticeRemote:IsA("RemoteEvent") then
 		noticeRemote:Destroy()
@@ -1243,6 +2250,7 @@ local function createRemotes()
 	remotes.action = actionRemote
 	remotes.updated = updatedRemote
 	remotes.safeOpened = safeOpenedRemote
+	remotes.vendorOpened = vendorOpenedRemote
 	remotes.notice = noticeRemote
 
 	getSnapshotRemote.OnServerInvoke = function(player)
@@ -1301,8 +2309,11 @@ function InventoryService.TryConsumeCarried(player, itemId, amount)
 end
 
 function InventoryService.Init()
+	rebuildWeaponCaseProductMap()
+	MarketplaceService.ProcessReceipt = processWeaponCaseReceipt
 	createRemotes()
 	ensureSafes()
+	ensureWeaponVendors()
 
 	Players.PlayerAdded:Connect(function(player)
 		loadPlayer(player)
@@ -1312,6 +2323,7 @@ function InventoryService.Init()
 	Players.PlayerRemoving:Connect(function(player)
 		savePlayer(player)
 		releaseOwnedSafes(player)
+		revokeVendorAccess(player)
 		if deathConnections[player.UserId] then
 			deathConnections[player.UserId]:Disconnect()
 			deathConnections[player.UserId] = nil

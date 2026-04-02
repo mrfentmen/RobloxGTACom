@@ -46,6 +46,8 @@ local function showHelp()
 	print("!withdraw <itemId> <amount> (use Safe prompt first)")
 	print("!drop <itemId> <amount>")
 	print("!dropall")
+	print("!repair <weaponItemId>")
+	print("!sellweapon <weaponItemId>")
 	print("!grant <itemId> <amount> (Studio only)")
 	print("!earn <amount> (Studio only)")
 	print("!spend <amount>")
@@ -74,7 +76,7 @@ localPlayer.Chatted:Connect(function(message)
 		return
 	end
 
-	if command == "!deposit" or command == "!withdraw" or command == "!drop" or command == "!grant" then
+	if command == "!deposit" or command == "!withdraw" or command == "!drop" or command == "!grant" or command == "!repair" or command == "!sellweapon" then
 		local itemId = args[2]
 		local amount = tonumber(args[3]) or 1
 		if not itemId then
@@ -94,6 +96,16 @@ localPlayer.Chatted:Connect(function(message)
 
 		if command == "!drop" then
 			actionRemote:FireServer({ action = "DropItem", itemId = itemId, amount = amount })
+			return
+		end
+
+		if command == "!repair" then
+			actionRemote:FireServer({ action = "RepairWeapon", itemId = itemId })
+			return
+		end
+
+		if command == "!sellweapon" then
+			actionRemote:FireServer({ action = "SellWeapon", itemId = itemId })
 			return
 		end
 

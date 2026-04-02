@@ -746,7 +746,16 @@ local function trySpendMoney(player, amount)
 		return 0
 	end
 
-	local spent = removeWalletMoney(state, amount)
+	local requested = clampMoney(amount)
+	if requested <= 0 then
+		return 0
+	end
+
+	if state.walletMoney < requested then
+		return 0
+	end
+
+	local spent = removeWalletMoney(state, requested)
 	if spent > 0 then
 		markDirty(player)
 		pushUpdate(player)

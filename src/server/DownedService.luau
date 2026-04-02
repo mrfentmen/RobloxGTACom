@@ -468,7 +468,7 @@ local function createPrompts(targetPlayer, root)
 	setPromptState(targetPlayer)
 end
 
-local function triggerOfficialDeath(player)
+local function triggerOfficialDeath(player, instantFinish)
 	local state = getState(player)
 	if state.hasOfficialDeath then
 		return
@@ -503,7 +503,8 @@ local function triggerOfficialDeath(player)
 		root.AssemblyAngularVelocity = Vector3.zero
 	end
 
-	task.delay(OFFICIAL_DEATH_ANIMATION_SECONDS, function()
+	local finishDelay = instantFinish and 0 or OFFICIAL_DEATH_ANIMATION_SECONDS
+	task.delay(finishDelay, function()
 		local currentState = getState(player)
 		if not currentState.hasOfficialDeath then
 			return
@@ -594,7 +595,7 @@ tryStomp = function(actor, targetPlayer)
 	end)
 
 	targetPlayer:SetAttribute(ATTR_FORCE_OFFICIAL_DEATH, true)
-	triggerOfficialDeath(targetPlayer)
+	triggerOfficialDeath(targetPlayer, true)
 end
 
 local function handleAction(player, payload)
@@ -612,6 +613,9 @@ local function handleAction(player, payload)
 
 	local targetPlayer = Players:GetPlayerByUserId(payload.targetUserId)
 	if not targetPlayer then
+		return
+	end
+	if targetPlayer == player then
 		return
 	end
 
@@ -777,7 +781,14 @@ local function onCharacter(player, character)
 
 	local diedConn = humanoid.Died:Connect(function()
 		local currentState = getState(player)
-		if not currentState.hasOfficialDeath and player:GetAttribute(ATTR_FORCE_OFFICIAL_DEATH) ~= true then
+		if currentState.hasOfficialDeath or player:GetAttribute(ATTR_FORCE_OFFICIAL_DEATH) == true then
+			triggerOfficialDeath(player)
+			return
+		end
+
+		if not currentState.isDowned then
+			enterDowned(player)
+		else
 			humanoid.Health = math.max(humanoid.Health, 1)
 		end
 	end)

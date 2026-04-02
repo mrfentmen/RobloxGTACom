@@ -4,5 +4,6 @@ return {
 	Action = "InventoryAction",
 	Updated = "InventoryUpdated",
 	SafeOpened = "SafeOpened",
+	VendorOpened = "VendorOpened",
 	Notice = "InventoryNotice",
 }
