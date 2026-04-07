@@ -54,7 +54,7 @@ local bleedoutLabel = Instance.new("TextLabel")
 bleedoutLabel.Size = UDim2.new(1, -16, 0, 24)
 bleedoutLabel.Position = UDim2.fromOffset(8, 54)
 bleedoutLabel.BackgroundTransparency = 1
-bleedoutLabel.Text = "Official Death: --"
+bleedoutLabel.Text = "Official Death: stomp only"
 bleedoutLabel.TextColor3 = Color3.fromRGB(255, 175, 175)
 bleedoutLabel.TextXAlignment = Enum.TextXAlignment.Left
 bleedoutLabel.Font = Enum.Font.Gotham
@@ -79,7 +79,11 @@ local function applySnapshot(snapshot)
 
 	root.Visible = true
 	autoReviveLabel.Text = "Auto Revive: " .. secondsText(snapshot.autoReviveRemaining)
-	bleedoutLabel.Text = "Official Death: " .. secondsText(snapshot.officialDeathRemaining)
+	if snapshot.officialDeathRemaining ~= nil and snapshot.officialDeathRemaining >= 0 then
+		bleedoutLabel.Text = "Official Death: " .. secondsText(snapshot.officialDeathRemaining)
+	else
+		bleedoutLabel.Text = "Official Death: stomp only"
+	end
 end
 
 updatedRemote.OnClientEvent:Connect(applySnapshot)

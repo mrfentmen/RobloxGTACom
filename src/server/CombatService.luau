@@ -10,25 +10,45 @@ local InventoryService = require(script.Parent.InventoryService)
 local CombatService = {}
 
 local WEAPON_PROFILES = {
-	fist = { damage = 14, range = 6.5, cooldown = 0.22, coneDot = 0.25, lunge = 14, knockback = 36, knockUp = 10 },
-	knife = { damage = 24, range = 7, cooldown = 0.28, coneDot = 0.2, lunge = 16, knockback = 44, knockUp = 12 },
+	fist = { damage = 10, range = 6.5, cooldown = 0.22, coneDot = 0.25, lunge = 14, knockback = 36, knockUp = 10 },
+	knife = { damage = 20, range = 7, cooldown = 0.28, coneDot = 0.2, lunge = 16, knockback = 44, knockUp = 12 },
 	sword = { damage = 32, range = 9, cooldown = 0.34, coneDot = 0.1, lunge = 18, knockback = 54, knockUp = 16 },
-	blunt = { damage = 30, range = 8, cooldown = 0.31, coneDot = 0.15, lunge = 15, knockback = 58, knockUp = 18 },
-	pistol = { damage = 24, range = 240, cooldown = 0.2, ammoItemId = "pistolammo", knockback = 10, knockUp = 3 },
-	shotgun = { damage = 11, pellets = 8, spread = 0.14, range = 80, cooldown = 0.75, ammoItemId = "shotgunammo", knockback = 22, knockUp = 6 },
+	blunt = { damage = 20, range = 8, cooldown = 0.31, coneDot = 0.15, lunge = 15, knockback = 58, knockUp = 18 },
+	sandal = { damage = 12, range = 6.5, cooldown = 0.25, coneDot = 0.25, lunge = 12, knockback = 30, knockUp = 8 },
+	pistol = { damage = 18, range = 240, cooldown = 0.2, ammoItemId = "pistolammo", knockback = 10, knockUp = 3 },
+	glock = { damage = 18, range = 240, cooldown = 0.2, ammoItemId = "pistolammo", knockback = 10, knockUp = 3 },
+	deserteagle = { damage = 40, range = 240, cooldown = 0.35, ammoItemId = "pistolammo", knockback = 20, knockUp = 5 },
+	revolver = { damage = 35, range = 240, cooldown = 0.3, ammoItemId = "pistolammo", knockback = 18, knockUp = 5 },
+	m1911 = { damage = 25, range = 240, cooldown = 0.22, ammoItemId = "pistolammo", knockback = 12, knockUp = 3 },
+	silencedpistol = { damage = 20, range = 220, cooldown = 0.25, ammoItemId = "pistolammo", knockback = 8, knockUp = 2 },
+	uzi = { damage = 12, range = 200, cooldown = 0.12, ammoItemId = "smgammo", knockback = 6, knockUp = 2 },
+	mp5 = { damage = 15, range = 220, cooldown = 0.12, ammoItemId = "smgammo", knockback = 7, knockUp = 2 },
+	tec9 = { damage = 14, range = 210, cooldown = 0.13, ammoItemId = "smgammo", knockback = 6, knockUp = 2 },
+	pump = { damage = 50, range = 90, cooldown = 0.9, ammoItemId = "shotgunammo", knockback = 28, knockUp = 8 },
+	tactical = { damage = 35, pellets = 8, spread = 0.14, range = 90, cooldown = 0.75, ammoItemId = "shotgunammo", knockback = 22, knockUp = 6 },
+	doublebarrel = { damage = 50, pellets = 2, spread = 0.2, range = 85, cooldown = 1.0, ammoItemId = "shotgunammo", knockback = 30, knockUp = 8 },
+	m4a1 = { damage = 18, range = 300, cooldown = 0.09, ammoItemId = "rifleammo", knockback = 8, knockUp = 2 },
+	ak47 = { damage = 20, range = 310, cooldown = 0.1, ammoItemId = "rifleammo", knockback = 9, knockUp = 2 },
+	scarl = { damage = 25, range = 320, cooldown = 0.11, ammoItemId = "rifleammo", knockback = 11, knockUp = 3 },
 	ar = { damage = 18, range = 300, cooldown = 0.09, ammoItemId = "arammo", knockback = 8, knockUp = 2 },
 	sniper = { damage = 90, range = 800, cooldown = 1.6, ammoItemId = "sniperAmmo", knockback = 40, knockUp = 8 },
-	grenade = { maxDamage = 85, radius = 22, cooldown = 1.2, throwSpeed = 88, fuseSeconds = 1.7 },
+	grenade = { maxDamage = 100, radius = 22, cooldown = 1.2, throwSpeed = 88, fuseSeconds = 1.7 },
+	molotov = { damagePerSecond = 10, duration = 7, radius = 20, cooldown = 1.8, throwSpeed = 85, fuseSeconds = 0.5 },
+	brick = { maxDamage = 30, radius = 15, cooldown = 0.8, throwSpeed = 80, fuseSeconds = 0 },
+	rpg = { maxDamage = 100, splashDamage = 70, radius = 25, cooldown = 2.0, throwSpeed = 95, fuseSeconds = 0 },
 }
 
 local HEADSHOT_MULTIPLIER_WEAPON = 1.6
-local HEADSHOT_MULTIPLIER_BULLET = 2.0
+local HEADSHOT_MULTIPLIER_BULLET = 1.5
 
 local TARGET_HIT_COOLDOWN = 0.12
+local BLOCK_MAX_HITS = 4
+local BLOCK_COOLDOWN_SECONDS = 5
 
 local lastAttackAt = {}
 local lastHitAt = {}
 local toolConnections = {}
+local blockStateByUserId = {}
 local remotes: any = {}
 local consumeWeaponDurability
 
@@ -65,6 +85,100 @@ local function isAliveAndActive(player)
 	if player:GetAttribute("IsDowned") == true then
 		return false
 	end
+	return true
+end
+
+local function getBlockState(player)
+	local state = blockStateByUserId[player.UserId]
+	if not state then
+		state = {
+			isBlocking = false,
+			hitsRemaining = BLOCK_MAX_HITS,
+			cooldownUntil = 0,
+		}
+		blockStateByUserId[player.UserId] = state
+	end
+	return state
+end
+
+local function syncBlockAttributes(player, state)
+	local now = os.clock()
+	player:SetAttribute("IsBlocking", state.isBlocking == true)
+	player:SetAttribute("BlockHitsRemaining", state.hitsRemaining)
+	player:SetAttribute("BlockCooldownRemaining", math.max(0, state.cooldownUntil - now))
+end
+
+local function stopBlocking(player)
+	local state = getBlockState(player)
+	state.isBlocking = false
+	syncBlockAttributes(player, state)
+end
+
+local function setBlocking(player, enabled)
+	local state = getBlockState(player)
+	local now = os.clock()
+
+	if now >= state.cooldownUntil and state.hitsRemaining <= 0 then
+		state.hitsRemaining = BLOCK_MAX_HITS
+	end
+
+	if not enabled then
+		state.isBlocking = false
+		syncBlockAttributes(player, state)
+		return
+	end
+
+	if not isAliveAndActive(player) then
+		state.isBlocking = false
+		syncBlockAttributes(player, state)
+		return
+	end
+
+	if now < state.cooldownUntil then
+		state.isBlocking = false
+		syncBlockAttributes(player, state)
+		return
+	end
+
+	if state.hitsRemaining <= 0 then
+		state.cooldownUntil = now + BLOCK_COOLDOWN_SECONDS
+		state.isBlocking = false
+		syncBlockAttributes(player, state)
+		return
+	end
+
+	state.isBlocking = true
+	syncBlockAttributes(player, state)
+end
+
+local function consumeBlockHit(targetPlayer)
+	local state = getBlockState(targetPlayer)
+	local now = os.clock()
+
+	if not state.isBlocking then
+		return false
+	end
+
+	if now < state.cooldownUntil then
+		state.isBlocking = false
+		syncBlockAttributes(targetPlayer, state)
+		return false
+	end
+
+	if state.hitsRemaining <= 0 then
+		state.cooldownUntil = now + BLOCK_COOLDOWN_SECONDS
+		state.isBlocking = false
+		syncBlockAttributes(targetPlayer, state)
+		return false
+	end
+
+	state.hitsRemaining = math.max(0, state.hitsRemaining - 1)
+	if state.hitsRemaining <= 0 then
+		state.isBlocking = false
+		state.cooldownUntil = now + BLOCK_COOLDOWN_SECONDS
+	end
+
+	syncBlockAttributes(targetPlayer, state)
 	return true
 end
 
@@ -113,6 +227,9 @@ local function inferWeaponCategoryFromTool(tool)
 	if string.find(lowered, "sword", 1, true) or string.find(lowered, "katana", 1, true) then
 		return "sword"
 	end
+	if string.find(lowered, "sandal", 1, true) then
+		return "sandal"
+	end
 	if string.find(lowered, "bat", 1, true)
 		or string.find(lowered, "club", 1, true)
 		or string.find(lowered, "pipe", 1, true)
@@ -121,21 +238,69 @@ local function inferWeaponCategoryFromTool(tool)
 		or string.find(lowered, "wrench", 1, true) then
 		return "blunt"
 	end
+	if string.find(lowered, "glock", 1, true) then
+		return "glock"
+	end
+	if string.find(lowered, "deserteagle", 1, true) or string.find(lowered, "desert eagle", 1, true) then
+		return "deserteagle"
+	end
+	if string.find(lowered, "revolver", 1, true) then
+		return "revolver"
+	end
+	if string.find(lowered, "m1911", 1, true) or string.find(lowered, "1911", 1, true) then
+		return "m1911"
+	end
+	if string.find(lowered, "silenced", 1, true) and string.find(lowered, "pistol", 1, true) then
+		return "silencedpistol"
+	end
+	if string.find(lowered, "uzi", 1, true) then
+		return "uzi"
+	end
+	if string.find(lowered, "mp5", 1, true) then
+		return "mp5"
+	end
+	if string.find(lowered, "tec-9", 1, true) or string.find(lowered, "tec9", 1, true) then
+		return "tec9"
+	end
 	if string.find(lowered, "pistol", 1, true)
 		or string.find(lowered, "handgun", 1, true)
 		or string.find(lowered, "sidearm", 1, true) then
 		return "pistol"
 	end
-	if string.find(lowered, "shotgun", 1, true) then
-		return "shotgun"
+	if string.find(lowered, "pump", 1, true) and string.find(lowered, "shotgun", 1, true) then
+		return "pump"
 	end
-	if string.find(lowered, "sniper", 1, true) then
-		return "sniper"
+	if string.find(lowered, "tactical", 1, true) and string.find(lowered, "shotgun", 1, true) then
+		return "tactical"
+	end
+	if (string.find(lowered, "double", 1, true) and string.find(lowered, "barrel", 1, true)) or string.find(lowered, "doublebarrel", 1, true) then
+		return "doublebarrel"
+	end
+	if string.find(lowered, "shotgun", 1, true) then
+		return "tactical"
+	end
+	if string.find(lowered, "m4a1", 1, true) or string.find(lowered, "m4", 1, true) then
+		return "m4a1"
+	end
+	if string.find(lowered, "ak47", 1, true) or string.find(lowered, "ak-47", 1, true) then
+		return "ak47"
+	end
+	if string.find(lowered, "scar-l", 1, true) or string.find(lowered, "scarl", 1, true) or string.find(lowered, "scar", 1, true) then
+		return "scarl"
 	end
 	if lowered == "ar"
 		or string.find(lowered, "assault", 1, true)
 		or string.find(lowered, "rifle", 1, true) then
 		return "ar"
+	end
+	if string.find(lowered, "molotov", 1, true) or string.find(lowered, "cocktail", 1, true) then
+		return "molotov"
+	end
+	if string.find(lowered, "brick", 1, true) then
+		return "brick"
+	end
+	if string.find(lowered, "rpg", 1, true) or string.find(lowered, "launcher", 1, true) then
+		return "rpg"
 	end
 	if string.find(lowered, "grenade", 1, true) then
 		return "grenade"
@@ -289,7 +454,11 @@ local function performPistolShot(attacker, tool, itemId, aimPosition)
 end
 
 local function performShotgunShot(attacker, tool, itemId, aimPosition)
-	local profile = WEAPON_PROFILES.shotgun
+	local weaponType = inferWeaponCategoryFromTool(tool)
+	if not weaponType or not WEAPON_PROFILES[weaponType] then
+		return
+	end
+	local profile = WEAPON_PROFILES[weaponType]
 	if not isAliveAndActive(attacker) then
 		return
 	end
@@ -730,6 +899,14 @@ local function canHitCandidate(attackerCharacter, attackerRoot, targetPlayer, pr
 	return true, distance, hitPart
 end
 
+local function hitAnyObject(attackerCharacter, attackerRoot, profile)
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = { attackerCharacter }
+	local result = Workspace:Raycast(attackerRoot.Position, attackerRoot.CFrame.LookVector * profile.range, rayParams)
+	return result ~= nil
+end
+
 local function findTargetPlayer(attacker, profile)
 	local attackerCharacter, _, attackerRoot = getCharacterParts(attacker)
 	if not attackerCharacter or not attackerRoot then
@@ -764,6 +941,16 @@ function CombatService.ApplyDamage(attacker, targetHumanoid, baseDamage, hitPart
 	local targetCharacter = targetHumanoid.Parent
 	local targetPlayer = targetCharacter and Players:GetPlayerFromCharacter(targetCharacter)
 	if targetPlayer and not isAliveAndActive(targetPlayer) then
+		stopBlocking(targetPlayer)
+		return 0, false
+	end
+	if targetPlayer and damageClass == "fist" and consumeBlockHit(targetPlayer) then
+		emitFeedback({
+			eventType = "block",
+			attackerUserId = attacker and attacker.UserId or 0,
+			targetUserId = targetPlayer.UserId,
+			hitPosition = hitPart and hitPart.Position or targetCharacter:GetPivot().Position,
+		})
 		return 0, false
 	end
 
@@ -800,12 +987,6 @@ local function performAttack(attacker, category, tool, itemId)
 	end
 	lastAttackAt[attacker.UserId] = now + profile.cooldown
 
-	if category ~= "fist" then
-		if not consumeWeaponDurability(attacker, tool, itemId or "") then
-			return
-		end
-	end
-
 	local attackerCharacter, _, attackerRoot = getCharacterParts(attacker)
 	if not attackerCharacter or not attackerRoot then
 		return
@@ -826,6 +1007,10 @@ local function performAttack(attacker, category, tool, itemId)
 
 	local targetPlayer, hitPart = findTargetPlayer(attacker, profile)
 	if not targetPlayer then
+		-- Still consume durability if the swing hit any world object
+		if category ~= "fist" and hitAnyObject(attackerCharacter, attackerRoot, profile) then
+			consumeWeaponDurability(attacker, tool, itemId or "")
+		end
 		return
 	end
 
@@ -834,6 +1019,12 @@ local function performAttack(attacker, category, tool, itemId)
 		return
 	end
 	lastHitAt[pairKey] = now + TARGET_HIT_COOLDOWN
+
+	if category ~= "fist" then
+		if not consumeWeaponDurability(attacker, tool, itemId or "") then
+			return
+		end
+	end
 
 	local _, targetHumanoid, targetRoot = getCharacterParts(targetPlayer)
 	if not targetHumanoid or not targetRoot then
@@ -880,10 +1071,10 @@ local function bindTool(player, tool)
 		if category == "pistol" then
 			return
 		end
-		if category == "shotgun" then
+		if category == "pump" or category == "tactical" or category == "doublebarrel" then
 			return
 		end
-		if category == "ar" then
+		if category == "ar" or category == "m4a1" or category == "ak47" or category == "scarl" then
 			return
 		end
 		if category == "sniper" then
@@ -930,6 +1121,7 @@ local function clearPlayer(player)
 		toolConnections[player.UserId] = nil
 	end
 	lastAttackAt[player.UserId] = nil
+	blockStateByUserId[player.UserId] = nil
 end
 
 local function handleAction(player, payload)
@@ -937,6 +1129,9 @@ local function handleAction(player, payload)
 		return
 	end
 	if payload.action == "Punch" then
+		if player:GetAttribute("IsBlocking") == true then
+			return
+		end
 		local _, _, root = getCharacterParts(player)
 		if not root then
 			return
@@ -950,6 +1145,9 @@ local function handleAction(player, payload)
 	end
 
 	if payload.action == "ShootPistol" then
+		if player:GetAttribute("IsBlocking") == true then
+			return
+		end
 		local tool = getEquippedWeaponTool(player)
 		if not tool then
 			return
@@ -962,11 +1160,15 @@ local function handleAction(player, payload)
 	end
 
 	if payload.action == "ShootShotgun" then
+		if player:GetAttribute("IsBlocking") == true then
+			return
+		end
 		local tool = getEquippedWeaponTool(player)
 		if not tool then
 			return
 		end
-		if inferWeaponCategoryFromTool(tool) ~= "shotgun" then
+		local weaponType = inferWeaponCategoryFromTool(tool)
+		if weaponType ~= "pump" and weaponType ~= "tactical" and weaponType ~= "doublebarrel" then
 			return
 		end
 		performShotgunShot(player, tool, resolveToolItemId(tool), payload.aimPosition)
@@ -974,6 +1176,9 @@ local function handleAction(player, payload)
 	end
 
 	if payload.action == "ShootAR" then
+		if player:GetAttribute("IsBlocking") == true then
+			return
+		end
 		local tool = getEquippedWeaponTool(player)
 		if not tool then
 			return
@@ -986,6 +1191,9 @@ local function handleAction(player, payload)
 	end
 
 	if payload.action == "ShootSniper" then
+		if player:GetAttribute("IsBlocking") == true then
+			return
+		end
 		local tool = getEquippedWeaponTool(player)
 		if not tool then
 			return
@@ -998,6 +1206,9 @@ local function handleAction(player, payload)
 	end
 
 	if payload.action == "ThrowGrenade" then
+		if player:GetAttribute("IsBlocking") == true then
+			return
+		end
 		local tool = getEquippedWeaponTool(player)
 		if not tool then
 			return
@@ -1006,6 +1217,16 @@ local function handleAction(player, payload)
 			return
 		end
 		performGrenadeThrow(player, tool, resolveToolItemId(tool), payload.aimPosition)
+		return
+	end
+
+	if payload.action == "BlockStart" then
+		setBlocking(player, true)
+		return
+	end
+
+	if payload.action == "BlockStop" then
+		setBlocking(player, false)
 		return
 	end
 end
@@ -1053,7 +1274,15 @@ function CombatService.Init()
 	createRemotes()
 
 	Players.PlayerAdded:Connect(function(player)
+		local state = getBlockState(player)
+		syncBlockAttributes(player, state)
 		player.CharacterAdded:Connect(function(character)
+			local charState = getBlockState(player)
+			charState.isBlocking = false
+			if os.clock() >= charState.cooldownUntil and charState.hitsRemaining <= 0 then
+				charState.hitsRemaining = BLOCK_MAX_HITS
+			end
+			syncBlockAttributes(player, charState)
 			bindCharacter(player, character)
 		end)
 		if player.Character then
@@ -1066,7 +1295,15 @@ function CombatService.Init()
 	end)
 
 	for _, player in ipairs(Players:GetPlayers()) do
+		local state = getBlockState(player)
+		syncBlockAttributes(player, state)
 		player.CharacterAdded:Connect(function(character)
+			local charState = getBlockState(player)
+			charState.isBlocking = false
+			if os.clock() >= charState.cooldownUntil and charState.hitsRemaining <= 0 then
+				charState.hitsRemaining = BLOCK_MAX_HITS
+			end
+			syncBlockAttributes(player, charState)
 			bindCharacter(player, character)
 		end)
 		if player.Character then

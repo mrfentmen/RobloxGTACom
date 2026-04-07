@@ -9,7 +9,7 @@ local InventoryRemotes = require(ReplicatedStorage.Shared.InventoryRemotes)
 local localPlayer = Players.LocalPlayer
 
 -- These are never shown to the owning player
-local ALWAYS_HIDDEN = { CarryPrompt = true, StompPrompt = true }
+local ALWAYS_HIDDEN = { CarryPrompt = true, StompPrompt = true, RevivePrompt = true }
 
 local currentInventory = {} -- { [itemId] = amount }
 
@@ -47,22 +47,28 @@ local function watchRevivePrompt(prompt)
 	evaluateRevivePrompt(prompt)
 end
 
+local function watchHiddenPrompt(prompt)
+	-- Force-hide whenever server re-enables it
+	prompt:GetPropertyChangedSignal("Enabled"):Connect(function()
+		if prompt.Enabled then
+			prompt.Enabled = false
+		end
+	end)
+	prompt.Enabled = false
+end
+
 local function filterPromptsOnCharacter(character)
 	character.DescendantAdded:Connect(function(descendant)
 		if not descendant:IsA("ProximityPrompt") then return end
 		if ALWAYS_HIDDEN[descendant.Name] then
-			descendant.Enabled = false
-		elseif descendant.Name == "RevivePrompt" then
-			watchRevivePrompt(descendant)
+			watchHiddenPrompt(descendant)
 		end
 	end)
 
 	for _, descendant in ipairs(character:GetDescendants()) do
 		if descendant:IsA("ProximityPrompt") then
 			if ALWAYS_HIDDEN[descendant.Name] then
-				descendant.Enabled = false
-			elseif descendant.Name == "RevivePrompt" then
-				watchRevivePrompt(descendant)
+				watchHiddenPrompt(descendant)
 			end
 		end
 	end

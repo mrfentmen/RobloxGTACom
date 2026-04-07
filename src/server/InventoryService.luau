@@ -24,6 +24,8 @@ local SAFE_TAG = "Safe"
 local SAFE_ACCESS_SECONDS = 120
 local WEAPON_VENDOR_TAG = "WeaponVendor"
 local VENDOR_ACCESS_SECONDS = 120
+local REPAIR_TABLE_TAG = "RepairTable"
+local REPAIR_ACCESS_SECONDS = 120
 
 local inventoryStore = DataStoreService:GetDataStore(DATASTORE_NAME)
 local playerData = {}
@@ -36,6 +38,9 @@ local safePromptConnections = {}
 local vendorAccessUntil = {}
 local vendorAccessTarget = {}
 local vendorPromptConnections = {}
+local repairAccessUntil = {}
+local repairAccessTarget = {}
+local repairPromptConnections = {}
 local runtimeToolTemplatesByItemId = {}
 local caseIdByProductId = {}
 local remotes: any = {}
@@ -887,13 +892,15 @@ local function giveToolItem(player, itemId, amount, weaponMeta)
 			local isDowned = player:GetAttribute("IsDowned") == true
 
 			if isDowned then
-				local amt = math.floor(tool:GetAttribute("Amount") or 1)
-				if amt <= 1 then
-					tool:Destroy()
-				else
-					tool:SetAttribute("Amount", amt - 1)
+				local revived = DownedService.reviveSelf(player)
+				if revived then
+					local amt = math.floor(tool:GetAttribute("Amount") or 1)
+					if amt <= 1 then
+						tool:Destroy()
+					else
+						tool:SetAttribute("Amount", amt - 1)
+					end
 				end
-				DownedService.reviveSelf(player)
 			else
 				local humanoid = characterRef and characterRef:FindFirstChildOfClass("Humanoid")
 				if not humanoid or humanoid.Health <= 0 then return end
@@ -1321,8 +1328,7 @@ local function repairWeaponTool(player, itemId)
 		return
 	end
 
-	local missing = maxDurability - durability
-	local cost = missing * InventoryConfig.getWeaponRepairCostPerDurability(itemId)
+	local cost = InventoryConfig.getWeaponRepairCost(itemId)
 	if cost <= 0 then
 		cost = 1
 	end
@@ -1382,7 +1388,7 @@ local function sellWeaponTool(player, itemId)
 	MoneyService.AddMoney(player, value)
 	markDirty(player)
 	pushUpdate(player)
-	sendNotice(player, string.format("Sold %s for $%d", InventoryConfig.getDisplayName(itemId), value))
+	sendNotice(player, string.format("Pawned %s for $%d", InventoryConfig.getDisplayName(itemId), value))
 end
 
 local function resolveSafePromptPart(safeInstance)
@@ -1624,6 +1630,94 @@ local function ensureWeaponVendors()
 	end)
 end
 
+local function resolveRepairPromptPart(repairInstance)
+	if repairInstance:IsA("BasePart") then
+		return repairInstance
+	end
+
+	if repairInstance:IsA("Model") then
+		if repairInstance.PrimaryPart then
+			return repairInstance.PrimaryPart
+		end
+		return repairInstance:FindFirstChildWhichIsA("BasePart", true)
+	end
+
+	return nil
+end
+
+local function grantRepairAccess(player, repairInstance)
+	repairAccessUntil[player.UserId] = os.clock() + REPAIR_ACCESS_SECONDS
+	repairAccessTarget[player.UserId] = repairInstance
+end
+
+local function revokeRepairAccess(player)
+	repairAccessUntil[player.UserId] = nil
+	repairAccessTarget[player.UserId] = nil
+end
+
+local function _hasRepairAccess(player)
+	local expiresAt = repairAccessUntil[player.UserId]
+	if not expiresAt or os.clock() > expiresAt then
+		return false
+	end
+
+	local repairInstance = repairAccessTarget[player.UserId]
+	if not repairInstance then
+		return false
+	end
+
+	if not repairInstance:IsDescendantOf(workspace) then
+		return false
+	end
+
+	return true
+end
+
+local function ensureRepairPrompt(repairInstance)
+	local promptPart = resolveRepairPromptPart(repairInstance)
+	if not promptPart then
+		return
+	end
+
+	local prompt = promptPart:FindFirstChild("RepairTablePrompt")
+	if prompt and not prompt:IsA("ProximityPrompt") then
+		prompt:Destroy()
+		prompt = nil
+	end
+	if not prompt then
+		prompt = Instance.new("ProximityPrompt")
+		prompt.Name = "RepairTablePrompt"
+		prompt.ActionText = "Open Repair Table"
+		prompt.ObjectText = "Repair Table"
+		prompt.HoldDuration = 0
+		prompt.MaxActivationDistance = 10
+		prompt.RequiresLineOfSight = false
+		prompt.Parent = promptPart
+	end
+
+	if repairPromptConnections[repairInstance] then
+		return
+	end
+
+	repairPromptConnections[repairInstance] = prompt.Triggered:Connect(function(player)
+		grantRepairAccess(player, repairInstance)
+		pushUpdate(player)
+		if remotes.repairOpened then
+			remotes.repairOpened:FireClient(player, repairInstance.Name)
+		end
+	end)
+end
+
+local function ensureRepairTables()
+	for _, repairInstance in ipairs(CollectionService:GetTagged(REPAIR_TABLE_TAG)) do
+		ensureRepairPrompt(repairInstance)
+	end
+
+	CollectionService:GetInstanceAddedSignal(REPAIR_TABLE_TAG):Connect(function(repairInstance)
+		ensureRepairPrompt(repairInstance)
+	end)
+end
+
 local function tryPickupDrop(player, part)
 	if not getState(player) then
 		return
@@ -1703,7 +1797,22 @@ local function createDropPart(itemId, amount, basePosition, weaponMeta)
 		part.BottomSurface = Enum.SurfaceType.Smooth
 	end
 
-	part.Position = basePosition + Vector3.new(math.random(-5, 5), 3, math.random(-5, 5))
+	local lateralOffset = Vector3.new(math.random(-5, 5), 0, math.random(-5, 5))
+	local targetPos = basePosition + lateralOffset
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	local rayOrigin = targetPos + Vector3.new(0, 50, 0)
+	local rayDirection = Vector3.new(0, -150, 0)
+	local hit = workspace:Raycast(rayOrigin, rayDirection, rayParams)
+
+	if hit then
+		part.Position = Vector3.new(targetPos.X, hit.Position.Y + (part.Size.Y * 0.5) + 0.35, targetPos.Z)
+	else
+		part.Position = targetPos + Vector3.new(0, 3, 0)
+	end
+
+	part.Anchored = false
 	part.Parent = workspace
 	part:SetAttribute("ItemId", itemId)
 	part:SetAttribute("Amount", amount)
@@ -1793,6 +1902,36 @@ local function dropAllCarried(player)
 			removeCarriedItems(player, itemId, amount)
 		end
 		pushUpdate(player)
+	end
+end
+
+local function forfeitAllCarriedOnDownedLeave(player)
+	local state = getState(player)
+	if not state then
+		return
+	end
+
+	-- Try normal death-drop behavior first.
+	dropAllCarried(player)
+
+	-- If dropping failed (no character/root during disconnect), purge inventory anyway.
+	local carried = getCombinedCarriedMap(player, state)
+	local removedAny = false
+	for itemId, amount in pairs(carried) do
+		if amount > 0 then
+			local removed = removeCarriedItems(player, itemId, amount)
+			if removed > 0 then
+				removedAny = true
+			end
+		end
+	end
+
+	for itemId in pairs(state.weaponMeta) do
+		state.weaponMeta[itemId] = nil
+	end
+
+	if removedAny then
+		markDirty(player)
 	end
 end
 
@@ -1976,6 +2115,11 @@ local function handleAction(player, payload)
 		return
 	end
 
+	if action == "CloseRepair" then
+		revokeRepairAccess(player)
+		return
+	end
+
 	if action == "DropItem" then
 		if typeof(itemId) ~= "string" then
 			return
@@ -2012,8 +2156,8 @@ local function handleAction(player, payload)
 		local targetPlayer = player
 		if RunService:IsStudio() or AdminConfig.isAdmin(player.UserId) then
 			targetPlayer = resolveTargetPlayer(player, payload)
-		elseif not _hasVendorAccess(player) then
-			sendNotice(player, "Use a weapon vendor first")
+		elseif not _hasRepairAccess(player) then
+			sendNotice(player, "Use a repair table first")
 			return
 		end
 		repairWeaponTool(targetPlayer, itemId)
@@ -2028,8 +2172,8 @@ local function handleAction(player, payload)
 		local targetPlayer = player
 		if RunService:IsStudio() or AdminConfig.isAdmin(player.UserId) then
 			targetPlayer = resolveTargetPlayer(player, payload)
-		elseif not _hasVendorAccess(player) then
-			sendNotice(player, "Use a weapon vendor first")
+		elseif not _hasRepairAccess(player) then
+			sendNotice(player, "Use a repair table first")
 			return
 		end
 		sellWeaponTool(targetPlayer, itemId)
@@ -2235,6 +2379,17 @@ local function createRemotes()
 		vendorOpenedRemote.Parent = folder
 	end
 
+	local repairOpenedRemote = folder:FindFirstChild(InventoryRemotes.RepairOpened)
+	if repairOpenedRemote and not repairOpenedRemote:IsA("RemoteEvent") then
+		repairOpenedRemote:Destroy()
+		repairOpenedRemote = nil
+	end
+	if not repairOpenedRemote then
+		repairOpenedRemote = Instance.new("RemoteEvent")
+		repairOpenedRemote.Name = InventoryRemotes.RepairOpened
+		repairOpenedRemote.Parent = folder
+	end
+
 	local noticeRemote = folder:FindFirstChild(InventoryRemotes.Notice)
 	if noticeRemote and not noticeRemote:IsA("RemoteEvent") then
 		noticeRemote:Destroy()
@@ -2251,6 +2406,7 @@ local function createRemotes()
 	remotes.updated = updatedRemote
 	remotes.safeOpened = safeOpenedRemote
 	remotes.vendorOpened = vendorOpenedRemote
+	remotes.repairOpened = repairOpenedRemote
 	remotes.notice = noticeRemote
 
 	getSnapshotRemote.OnServerInvoke = function(player)
@@ -2314,6 +2470,7 @@ function InventoryService.Init()
 	createRemotes()
 	ensureSafes()
 	ensureWeaponVendors()
+	ensureRepairTables()
 
 	Players.PlayerAdded:Connect(function(player)
 		loadPlayer(player)
@@ -2321,9 +2478,13 @@ function InventoryService.Init()
 	end)
 
 	Players.PlayerRemoving:Connect(function(player)
+		if player:GetAttribute("IsDowned") == true then
+			forfeitAllCarriedOnDownedLeave(player)
+		end
 		savePlayer(player)
 		releaseOwnedSafes(player)
 		revokeVendorAccess(player)
+		revokeRepairAccess(player)
 		if deathConnections[player.UserId] then
 			deathConnections[player.UserId]:Disconnect()
 			deathConnections[player.UserId] = nil

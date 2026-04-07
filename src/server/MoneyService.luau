@@ -14,6 +14,7 @@ local DATASTORE_NAME = "PlayerMoney_v1"
 local AUTOSAVE_SECONDS = 60
 local MAX_MONEY_AMOUNT = 1_000_000_000
 local MAX_MONEY_DROP_STACK = 250
+local DEATH_WALLET_LOSS_FRACTION = 0.5
 local ATM_ACCESS_SECONDS = 8
 local ATM_PROXIMITY_DISTANCE = 12
 local CASH_TAG = "Cash"
@@ -536,7 +537,7 @@ local function dropMoneyStacks(player, amount)
 	end
 end
 
-local function dropAllWalletMoney(player)
+local function applyDeathWalletPenalty(player, shouldDrop)
 	local state = getState(player)
 	if not state then
 		return
@@ -547,10 +548,22 @@ local function dropAllWalletMoney(player)
 		return
 	end
 
-	dropMoneyStacks(player, walletMoney)
-	state.walletMoney = 0
+	local moneyToLose = clampMoney(math.floor(walletMoney * DEATH_WALLET_LOSS_FRACTION))
+	if moneyToLose <= 0 then
+		return
+	end
+
+	if shouldDrop == true then
+		dropMoneyStacks(player, moneyToLose)
+	end
+
+	state.walletMoney = clampMoney(walletMoney - moneyToLose)
 	markDirty(player)
 	pushUpdate(player)
+end
+
+local function dropAllWalletMoney(player)
+	applyDeathWalletPenalty(player, true)
 end
 
 local function savePlayer(player)
@@ -1022,6 +1035,10 @@ function MoneyService.Init()
 	end)
 
 	Players.PlayerRemoving:Connect(function(player)
+		if player:GetAttribute("IsDowned") == true then
+			-- Penalize combat log while downed, even if character/root is gone.
+			applyDeathWalletPenalty(player, false)
+		end
 		savePlayer(player)
 		if deathConnections[player.UserId] then
 			deathConnections[player.UserId]:Disconnect()

@@ -6,21 +6,21 @@ local DownedRemotes = require(ReplicatedStorage.Shared.DownedRemotes)
 
 local DownedService = {}
 
-local CRAWL_WALK_SPEED = 6
 local NORMAL_WALK_SPEED = 16
 local NORMAL_JUMP_POWER = 50
 local REVIVE_HEALTH = 40
 local AUTO_REVIVE_ENABLED = true
 local AUTO_REVIVE_SECONDS = 20
-local OFFICIAL_DEATH_SECONDS = 45
 local OFFICIAL_DEATH_ANIMATION_SECONDS = 1.5
 local REVIVE_HOLD_SECONDS = 4
 local CARRY_HOLD_SECONDS = 0.4
-local STOMP_MAX_DISTANCE = 4
+local STOMP_MAX_DISTANCE = 8
 local STOMP_ALIGN_DISTANCE = 4
 local STOMP_ANIMATION_SECONDS = 0.7
 local STOMP_REQUEST_COOLDOWN = 0.2
-local SELF_REVIVE_ITEM = "bandage"
+local DOWNED_GROUND_BUFFER = 2.8
+local DOWNED_HARD_FALLBACK_Y = -120
+local LIMB_GROUND_MARGIN = 0.12
 
 local ATTR_IS_DOWNED = "IsDowned"
 local ATTR_ANIMATION_STATE = "DownedAnimationState"
@@ -43,34 +43,7 @@ local stompRequestUntil = {}
 local remotes: any = {}
 local getState
 local tryStomp = nil
-
--- Finds and removes one of itemId from the player's Backpack or equipped Character tools.
--- Returns true if an item was consumed.
-local function consumeItemFromPlayer(player, itemId)
-	local containers = {}
-	local backpack = player:FindFirstChildOfClass("Backpack")
-	if backpack then table.insert(containers, backpack) end
-	if player.Character then table.insert(containers, player.Character) end
-
-	for _, container in ipairs(containers) do
-		for _, child in ipairs(container:GetChildren()) do
-			if child:IsA("Tool") then
-				local attrId = child:GetAttribute("ItemId") or child:GetAttribute("InventoryItemId")
-				local nameId = string.lower(child.Name)
-				if attrId == itemId or nameId == itemId then
-					local amount = math.floor(child:GetAttribute("Amount") or 1)
-					if amount <= 1 then
-						child:Destroy()
-					else
-						child:SetAttribute("Amount", amount - 1)
-					end
-					return true
-				end
-			end
-		end
-	end
-	return false
-end
+local maintainDownedStability = nil
 
 local function getSnapshot(player)
 	local state = getState(player)
@@ -87,12 +60,11 @@ local function getSnapshot(player)
 	if AUTO_REVIVE_ENABLED then
 		autoRemaining = math.max(0, AUTO_REVIVE_SECONDS - elapsed)
 	end
-	local deathRemaining = math.max(0, OFFICIAL_DEATH_SECONDS - elapsed)
 
 	return {
 		isDowned = true,
 		autoReviveRemaining = autoRemaining,
-		officialDeathRemaining = deathRemaining,
+		officialDeathRemaining = -1,
 	}
 end
 
@@ -109,6 +81,9 @@ local function runTimerBroadcast(player, token)
 			local state = getState(player)
 			if not state.isDowned then
 				break
+			end
+			if maintainDownedStability then
+				maintainDownedStability(player)
 			end
 			pushSnapshot(player)
 			task.wait(0.25)
@@ -215,6 +190,124 @@ local function setMovement(humanoid, walkSpeed, jumpPower)
 	humanoid.JumpPower = jumpPower
 end
 
+local RAGDOLL_TAG_PREFIX = "DownedRagdoll_"
+
+local function clearRagdollRuntime(character)
+	if not character then
+		return
+	end
+
+	for _, descendant in ipairs(character:GetDescendants()) do
+		if descendant:IsA("BallSocketConstraint") and string.sub(descendant.Name, 1, #RAGDOLL_TAG_PREFIX) == RAGDOLL_TAG_PREFIX then
+			descendant:Destroy()
+		elseif descendant:IsA("Attachment") and string.sub(descendant.Name, 1, #RAGDOLL_TAG_PREFIX) == RAGDOLL_TAG_PREFIX then
+			descendant:Destroy()
+		end
+	end
+end
+
+local function enforceRagdollCollisions(character)
+	if not character then
+		return
+	end
+
+	for _, descendant in ipairs(character:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			if descendant.Name == "HumanoidRootPart" then
+				descendant.CanCollide = false
+			else
+				descendant.CanCollide = true
+			end
+		end
+	end
+end
+
+local function enableRagdollConstraints(character, player)
+	if not character then
+		return
+	end
+
+	clearRagdollRuntime(character)
+
+	for _, descendant in ipairs(character:GetDescendants()) do
+		if descendant:IsA("Motor6D") then
+			local part0 = descendant.Part0
+			local part1 = descendant.Part1
+			if part0 and part1 then
+				local attachment0 = Instance.new("Attachment")
+				attachment0.Name = RAGDOLL_TAG_PREFIX .. descendant.Name .. "_A0"
+				attachment0.CFrame = descendant.C0
+				attachment0.Parent = part0
+
+				local attachment1 = Instance.new("Attachment")
+				attachment1.Name = RAGDOLL_TAG_PREFIX .. descendant.Name .. "_A1"
+				attachment1.CFrame = descendant.C1
+				attachment1.Parent = part1
+
+				local socket = Instance.new("BallSocketConstraint")
+				socket.Name = RAGDOLL_TAG_PREFIX .. descendant.Name
+				socket.Attachment0 = attachment0
+				socket.Attachment1 = attachment1
+				socket.LimitsEnabled = true
+				socket.TwistLimitsEnabled = true
+				socket.Parent = descendant.Parent
+			end
+
+			descendant.Enabled = false
+		end
+	end
+
+	enforceRagdollCollisions(character)
+	-- Roblox can briefly reset character collisions during state transitions;
+	-- enforce again to keep limbs from clipping through the floor.
+	task.defer(function()
+		if character.Parent then
+			enforceRagdollCollisions(character)
+		end
+	end)
+	task.delay(0.15, function()
+		if character.Parent then
+			enforceRagdollCollisions(character)
+		end
+	end)
+end
+
+local function disableRagdollConstraints(player)
+	local character = player.Character
+	if character then
+		clearRagdollRuntime(character)
+
+		for _, motor in ipairs(character:GetDescendants()) do
+			if motor:IsA("Motor6D") then
+				motor.Enabled = true
+			end
+		end
+	end
+end
+
+local function setRagdollState(player, enabled)
+	local character, humanoid = getCharacterParts(player)
+	if not humanoid then
+		return
+	end
+	humanoid.BreakJointsOnDeath = false
+	humanoid.RequiresNeck = true
+
+	if enabled then
+		humanoid.AutoRotate = false
+		humanoid.PlatformStand = true
+		humanoid:SetStateEnabled(Enum.HumanoidStateType.GettingUp, false)
+		humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+		enableRagdollConstraints(character, player)
+	else
+		disableRagdollConstraints(player)
+		humanoid:SetStateEnabled(Enum.HumanoidStateType.GettingUp, true)
+		humanoid.PlatformStand = false
+		humanoid.AutoRotate = true
+		humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+	end
+end
+
 local function findHospitalSpawnPart()
 	local fallbackSpawnLocation = nil
 	for _, instance in ipairs(Workspace:GetDescendants()) do
@@ -255,12 +348,185 @@ local function moveCharacterToHospital(character)
 	root.CFrame = hospitalSpawn.CFrame + Vector3.new(0, 4, 0)
 end
 
+local function isSpaceOccupied(character, centerCFrame)
+	local overlapParams = OverlapParams.new()
+	overlapParams.FilterType = Enum.RaycastFilterType.Exclude
+	overlapParams.FilterDescendantsInstances = { character }
+	overlapParams.MaxParts = 20
+
+	local probeSize = Vector3.new(4, 6, 4)
+	local parts = Workspace:GetPartBoundsInBox(centerCFrame, probeSize, overlapParams)
+	for _, part in ipairs(parts) do
+		if part and part:IsA("BasePart") and part.CanCollide then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function unstuckCharacterAfterRevive(character)
+	if not character then
+		return
+	end
+
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not root or not root:IsA("BasePart") then
+		return
+	end
+
+	local base = root.CFrame
+	local offsets = {
+		Vector3.new(0, 0, 0),
+		Vector3.new(0, 2.5, 0),
+		Vector3.new(0, 5, 0),
+		Vector3.new(3, 2.5, 0),
+		Vector3.new(-3, 2.5, 0),
+		Vector3.new(0, 2.5, 3),
+		Vector3.new(0, 2.5, -3),
+		Vector3.new(5, 4, 0),
+		Vector3.new(-5, 4, 0),
+		Vector3.new(0, 4, 5),
+		Vector3.new(0, 4, -5),
+	}
+
+	for _, offset in ipairs(offsets) do
+		local candidate = base + offset
+		if not isSpaceOccupied(character, candidate) then
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			root.CFrame = candidate
+			return
+		end
+	end
+
+	moveCharacterToHospital(character)
+end
+
+local function tryMoveToNearestFreeSpot(character, baseCFrame)
+	if not character then
+		return false
+	end
+
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not root or not root:IsA("BasePart") then
+		return false
+	end
+
+	local offsets = {
+		Vector3.new(0, 0, 0),
+		Vector3.new(0, 2.5, 0),
+		Vector3.new(0, 5, 0),
+		Vector3.new(0, 8, 0),
+		Vector3.new(3, 2.5, 0),
+		Vector3.new(-3, 2.5, 0),
+		Vector3.new(0, 2.5, 3),
+		Vector3.new(0, 2.5, -3),
+		Vector3.new(6, 3.5, 0),
+		Vector3.new(-6, 3.5, 0),
+		Vector3.new(0, 3.5, 6),
+		Vector3.new(0, 3.5, -6),
+		Vector3.new(8, 5, 8),
+		Vector3.new(-8, 5, 8),
+		Vector3.new(8, 5, -8),
+		Vector3.new(-8, 5, -8),
+	}
+
+	for _, offset in ipairs(offsets) do
+		local candidate = baseCFrame + offset
+		if not isSpaceOccupied(character, candidate) then
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			root.CFrame = candidate
+			return true
+		end
+	end
+
+	return false
+end
+
+local function maintainLimbGroundClearance(character, root)
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = { character }
+
+	local neededLift = 0
+	for _, descendant in ipairs(character:GetDescendants()) do
+		if descendant:IsA("BasePart") and descendant.Name ~= "HumanoidRootPart" then
+			local rayOrigin = descendant.Position + Vector3.new(0, 2, 0)
+			local groundHit = Workspace:Raycast(rayOrigin, Vector3.new(0, -12, 0), rayParams)
+			if groundHit then
+				local partBottomY = descendant.Position.Y - (descendant.Size.Y * 0.5)
+				local targetBottomY = groundHit.Position.Y + LIMB_GROUND_MARGIN
+				if partBottomY < targetBottomY then
+					neededLift = math.max(neededLift, targetBottomY - partBottomY)
+				end
+			end
+		end
+	end
+
+	if neededLift > 0 then
+		local orientation = root.CFrame - root.Position
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+		root.CFrame = CFrame.new(root.Position.X, root.Position.Y + neededLift, root.Position.Z) * orientation
+	end
+end
+
+maintainDownedStability = function(player)
+	local state = getState(player)
+	if not state or not state.isDowned then
+		return
+	end
+
+	local character, humanoid, root = getCharacterParts(player)
+	if not character or not humanoid or not root then
+		return
+	end
+
+	enforceRagdollCollisions(character)
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = { character }
+
+	local rayOrigin = root.Position + Vector3.new(0, 8, 0)
+	local groundHit = Workspace:Raycast(rayOrigin, Vector3.new(0, -48, 0), rayParams)
+	if groundHit then
+		local minAllowedY = groundHit.Position.Y + DOWNED_GROUND_BUFFER
+		if root.Position.Y < minAllowedY then
+			local orientation = root.CFrame - root.Position
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+			root.CFrame = CFrame.new(root.Position.X, minAllowedY, root.Position.Z) * orientation
+		end
+	elseif root.Position.Y < DOWNED_HARD_FALLBACK_Y then
+		-- Keep downed players near their current location instead of teleporting to spawn.
+		local orientation = root.CFrame - root.Position
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+		root.CFrame = CFrame.new(root.Position.X, DOWNED_HARD_FALLBACK_Y + 16, root.Position.Z) * orientation
+	end
+
+	maintainLimbGroundClearance(character, root)
+
+	if isSpaceOccupied(character, root.CFrame) then
+		local moved = tryMoveToNearestFreeSpot(character, root.CFrame)
+		if not moved then
+			-- If no nearby free spot is found, keep the player in-place while downed.
+			return
+		end
+	end
+end
+
 local function dropCarriedTarget(targetPlayer)
 	local targetUserId = targetPlayer.UserId
 	local carrierUserId = carryByTarget[targetUserId]
 	if not carrierUserId then
 		return
 	end
+
+	local targetState = getState(targetPlayer)
 
 	local carrier = Players:GetPlayerByUserId(carrierUserId)
 	carryByTarget[targetUserId] = nil
@@ -272,12 +538,15 @@ local function dropCarriedTarget(targetPlayer)
 		weld:Destroy()
 	end
 
-	local _, targetHumanoid, targetRoot = getCharacterParts(targetPlayer)
-	if targetHumanoid then
-		targetHumanoid.PlatformStand = false
-	end
+	local _, _, targetRoot = getCharacterParts(targetPlayer)
 	if targetRoot then
 		targetRoot:SetAttribute("CarriedBy", 0)
+	end
+
+	if targetState.hasOfficialDeath or targetState.isDowned then
+		setRagdollState(targetPlayer, true)
+	else
+		setRagdollState(targetPlayer, false)
 	end
 
 	if carrier then
@@ -287,7 +556,6 @@ local function dropCarriedTarget(targetPlayer)
 		end
 	end
 
-	local targetState = getState(targetPlayer)
 	if targetState.hasOfficialDeath then
 		setAnimationState(targetPlayer, ANIMATION_STATE_OFFICIAL_DEAD)
 	elseif targetState.isDowned then
@@ -368,14 +636,9 @@ local function createPrompts(targetPlayer, root)
 	revivePrompt.Triggered:Connect(function(actor)
 		local actorState = getState(actor)
 		if actor == targetPlayer then
-			if not actorState or actorState.hasOfficialDeath or not actorState.isDowned then
-				return
-			end
-			-- Self-revive allowed only if the player has the required item
-			if not consumeItemFromPlayer(actor, SELF_REVIVE_ITEM) then
-				return
-			end
-		elseif actorState and (actorState.isDowned or actorState.hasOfficialDeath) then
+			return
+		end
+		if actorState and (actorState.isDowned or actorState.hasOfficialDeath) then
 			return
 		end
 
@@ -396,9 +659,10 @@ local function createPrompts(targetPlayer, root)
 		activeToken[targetPlayer.UserId] = (activeToken[targetPlayer.UserId] or 0) + 1
 		targetPlayer:SetAttribute(ATTR_IS_DOWNED, false)
 		setAnimationState(targetPlayer, ANIMATION_STATE_NORMAL)
-		targetHumanoid.PlatformStand = false
+		setRagdollState(targetPlayer, false)
 		targetHumanoid.Health = math.min(targetHumanoid.MaxHealth, REVIVE_HEALTH)
 		setMovement(targetHumanoid, NORMAL_WALK_SPEED, NORMAL_JUMP_POWER)
+		unstuckCharacterAfterRevive(targetPlayer.Character)
 		setPromptState(targetPlayer)
 		pushSnapshot(targetPlayer)
 	end)
@@ -496,8 +760,7 @@ local function triggerOfficialDeath(player, instantFinish)
 	end
 
 	setMovement(humanoid, 0, 0)
-	humanoid.AutoRotate = false
-	humanoid.PlatformStand = true
+	setRagdollState(player, true)
 	if root then
 		root.AssemblyLinearVelocity = Vector3.zero
 		root.AssemblyAngularVelocity = Vector3.zero
@@ -518,11 +781,10 @@ local function triggerOfficialDeath(player, instantFinish)
 			return
 		end
 
-		finalHumanoid.PlatformStand = false
-		finalHumanoid.AutoRotate = true
+		-- Re-enable Dead state so humanoid.Died fires, money penalty triggers,
+		-- and Roblox auto-respawn kicks in (CharacterAdded -> hospital teleport).
 		finalHumanoid:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
 		finalHumanoid.Health = 0
-		finalHumanoid:ChangeState(Enum.HumanoidStateType.Dead)
 	end)
 
 	setPromptState(player)
@@ -641,8 +903,10 @@ local function reviveSelfFromDowned(player)
 	end
 
 	humanoid.PlatformStand = false
+	setRagdollState(player, false)
 	humanoid.Health = math.min(humanoid.MaxHealth, REVIVE_HEALTH)
 	setMovement(humanoid, NORMAL_WALK_SPEED, NORMAL_JUMP_POWER)
+	unstuckCharacterAfterRevive(player.Character)
 	setPromptState(player)
 	pushSnapshot(player)
 end
@@ -666,8 +930,8 @@ local function enterDowned(player)
 	player:SetAttribute(ATTR_IS_DOWNED, true)
 	setAnimationState(player, ANIMATION_STATE_DOWNED)
 	humanoid.Health = math.max(1, humanoid.Health)
-	humanoid.PlatformStand = false
-	setMovement(humanoid, CRAWL_WALK_SPEED, 0)
+	setRagdollState(player, true)
+	setMovement(humanoid, 0, 0)
 
 	createPrompts(player, root)
 	setPromptState(player)
@@ -684,13 +948,6 @@ local function enterDowned(player)
 			reviveSelfFromDowned(player)
 		end)
 	end
-
-	task.delay(OFFICIAL_DEATH_SECONDS, function()
-		if activeToken[player.UserId] ~= token then
-			return
-		end
-		triggerOfficialDeath(player)
-	end)
 end
 
 local function clearState(player)
@@ -744,9 +1001,23 @@ local function onCharacter(player, character)
 	end
 
 	humanoid:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+	humanoid:SetStateEnabled(Enum.HumanoidStateType.GettingUp, true)
 	humanoid.BreakJointsOnDeath = false
+	humanoid.RequiresNeck = true
 	humanoid.AutoRotate = true
+	humanoid.PlatformStand = false
 	setMovement(humanoid, NORMAL_WALK_SPEED, NORMAL_JUMP_POWER)
+
+	-- Ensure all body parts have collision enabled and Motor6Ds are enabled
+	for _, part in ipairs(character:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.CanCollide = part.Name ~= "HumanoidRootPart"
+		elseif part:IsA("Motor6D") then
+			part.Enabled = true
+		end
+	end
+	clearRagdollRuntime(character)
+
 	pushSnapshot(player)
 
 	if pendingHospitalRespawn[player.UserId] then
@@ -847,7 +1118,7 @@ function DownedService.Init()
 end
 
 function DownedService.reviveSelf(player)
-	reviveSelfFromDowned(player)
+	return false
 end
 
 return DownedService

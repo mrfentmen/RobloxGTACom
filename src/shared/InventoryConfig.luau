@@ -4,39 +4,63 @@ InventoryConfig.MAX_STACK = 99
 InventoryConfig.MAX_CARRIED_TOTAL = 50
 
 InventoryConfig.WeaponCases = {
-	common = {
-		displayName = "Common Weapon Case",
+	streetcase = {
+		displayName = "Street Case",
 		rarity = "Common",
-		walletPrice = 250,
+		walletPrice = 625,
 		developerProductId = nil,
 		rewards = {
-			{ itemId = "bat", weight = 55 },
-			{ itemId = "pipe", weight = 45 },
+			{ itemId = "fist", weight = 40 },
+			{ itemId = "knife", weight = 35 },
+			{ itemId = "pistol", weight = 25 },
 		},
 	},
-	rare = {
-		displayName = "Rare Weapon Case",
-		rarity = "Rare",
-		walletPrice = 700,
+	gangcase = {
+		displayName = "Gang Case",
+		rarity = "Uncommon",
+		walletPrice = 1875,
 		developerProductId = nil,
 		rewards = {
-			{ itemId = "knife", weight = 35 },
-			{ itemId = "pipe", weight = 20 },
-			{ itemId = "pistol", weight = 30 },
+			{ itemId = "blunt", weight = 35 },
+			{ itemId = "knife", weight = 30 },
+			{ itemId = "pistol", weight = 20 },
 			{ itemId = "ar", weight = 15 },
 		},
 	},
-	legendary = {
-		displayName = "Legendary Weapon Case",
-		rarity = "Legendary",
-		walletPrice = 1800,
+	tacticalcase = {
+		displayName = "Tactical Case",
+		rarity = "Rare",
+		walletPrice = 5000,
 		developerProductId = nil,
 		rewards = {
-			{ itemId = "sniper", weight = 25 },
-			{ itemId = "ar", weight = 25 },
+			{ itemId = "ar", weight = 35 },
+			{ itemId = "shotgun", weight = 25 },
 			{ itemId = "sword", weight = 20 },
-			{ itemId = "shotgun", weight = 20 },
-			{ itemId = "knife", weight = 10 },
+			{ itemId = "pistol", weight = 20 },
+		},
+	},
+	crimeordcase = {
+		displayName = "Crime Lord Case",
+		rarity = "Epic",
+		walletPrice = 12500,
+		developerProductId = nil,
+		rewards = {
+			{ itemId = "ar", weight = 30 },
+			{ itemId = "sniper", weight = 25 },
+			{ itemId = "shotgun", weight = 25 },
+			{ itemId = "sword", weight = 20 },
+		},
+	},
+	viparsenacase = {
+		displayName = "VIP Arsenal Case",
+		rarity = "Legendary",
+		walletPrice = 31250,
+		developerProductId = nil,
+		rewards = {
+			{ itemId = "sniper", weight = 35 },
+			{ itemId = "shotgun", weight = 25 },
+			{ itemId = "ar", weight = 25 },
+			{ itemId = "sword", weight = 15 },
 		},
 	},
 }
@@ -57,53 +81,82 @@ InventoryConfig.Items = {
 		maxStack = 20,
 		useRule = "heal_or_self_revive",
 	},
-	grenade = {
-		displayName = "Grenade",
-		dropColor = Color3.fromRGB(76, 118, 74),
-		itemType = "tool",
-		category = "misc",
-		maxStack = 6,
-		requireFreeSlotForAdd = true,
-	},
 	pistolammo = {
-		displayName = "Pistol Ammo",
+		displayName = "9mm Ammo",
 		dropColor = Color3.fromRGB(255, 176, 60),
 		itemType = "tool",
 		category = "ammo",
-		maxStack = 200,
+		maxStack = 30,
 		requireFreeSlotForAdd = true,
 		useRule = "requires_equipped_weapon",
 		requiredWeaponItemId = "pistol",
+		baseValue = 450,
 	},
 	shotgunammo = {
-		displayName = "Shotgun Shells",
+		displayName = "12 Gauge Shells",
 		dropColor = Color3.fromRGB(220, 80, 40),
 		itemType = "tool",
 		category = "ammo",
-		maxStack = 60,
+		maxStack = 8,
 		requireFreeSlotForAdd = true,
 		useRule = "requires_equipped_weapon",
 		requiredWeaponItemId = "shotgun",
+		baseValue = 600,
 	},
 	arammo = {
-		displayName = "AR Ammo",
+		displayName = "5.56mm Ammo",
 		dropColor = Color3.fromRGB(100, 180, 80),
 		itemType = "tool",
 		category = "ammo",
-		maxStack = 180,
+		maxStack = 30,
 		requireFreeSlotForAdd = true,
 		useRule = "requires_equipped_weapon",
 		requiredWeaponItemId = "ar",
+		baseValue = 750,
+	},
+	smgammo = {
+		displayName = "SMG Ammo",
+		dropColor = Color3.fromRGB(180, 150, 60),
+		itemType = "tool",
+		category = "ammo",
+		maxStack = 30,
+		requireFreeSlotForAdd = true,
+		useRule = "requires_equipped_weapon",
+		requiredWeaponItemIds = {"uzi", "mp5", "tec9"},
+		baseValue = 450,
+	},
+	rifleammo = {
+		displayName = "Rifle Ammo",
+		dropColor = Color3.fromRGB(100, 180, 80),
+		itemType = "tool",
+		category = "ammo",
+		maxStack = 30,
+		requireFreeSlotForAdd = true,
+		useRule = "requires_equipped_weapon",
+		requiredWeaponItemIds = {"m4a1", "ak47", "scarl"},
+		baseValue = 750,
+	},
+	explosiveammo = {
+		displayName = "RPG Rocket",
+		dropColor = Color3.fromRGB(200, 100, 50),
+		itemType = "tool",
+		category = "ammo",
+		maxStack = 1,
+		requireFreeSlotForAdd = true,
+		useRule = "requires_equipped_weapon",
+		requiredWeaponItemIds = {"grenade", "molotov", "brick", "rpg"},
+		baseValue = 3000,
 	},
 	sniperAmmo = {
 		displayName = "Sniper Rounds",
 		dropColor = Color3.fromRGB(140, 200, 230),
 		itemType = "tool",
 		category = "ammo",
-		maxStack = 30,
+		maxStack = 5,
 		requireFreeSlotForAdd = true,
 		useRule = "requires_equipped_weapon",
 		requiredWeaponItemId = "sniper",
+		baseValue = 900,
 	},
 	pistol = {
 		displayName = "Pistol",
@@ -115,14 +168,144 @@ InventoryConfig.Items = {
 		baseValue = 650,
 		repairCostPerDurability = 2,
 	},
-	shotgun = {
-		displayName = "Shotgun",
+	glock = {
+		displayName = "Glock",
+		dropColor = Color3.fromRGB(70, 80, 95),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 200,
+		baseValue = 600,
+		repairCostPerDurability = 2,
+	},
+	deserteagle = {
+		displayName = "Desert Eagle",
+		dropColor = Color3.fromRGB(220, 150, 60),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 250,
+		baseValue = 1200,
+		repairCostPerDurability = 3,
+	},
+	revolver = {
+		displayName = "Revolver",
+		dropColor = Color3.fromRGB(100, 100, 130),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 240,
+		baseValue = 1000,
+		repairCostPerDurability = 3,
+	},
+	m1911 = {
+		displayName = "M1911",
+		dropColor = Color3.fromRGB(139, 90, 43),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 220,
+		baseValue = 800,
+		repairCostPerDurability = 2,
+	},
+	silencedpistol = {
+		displayName = "Silenced Pistol",
+		dropColor = Color3.fromRGB(60, 60, 60),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 210,
+		baseValue = 700,
+		repairCostPerDurability = 2,
+	},
+	uzi = {
+		displayName = "Uzi",
+		dropColor = Color3.fromRGB(150, 150, 150),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 200,
+		baseValue = 720,
+		repairCostPerDurability = 2,
+	},
+	mp5 = {
+		displayName = "MP5",
+		dropColor = Color3.fromRGB(120, 120, 150),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 220,
+		baseValue = 880,
+		repairCostPerDurability = 2,
+	},
+	tec9 = {
+		displayName = "TEC-9",
+		dropColor = Color3.fromRGB(100, 140, 180),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 210,
+		baseValue = 840,
+		repairCostPerDurability = 2,
+	},
+	pump = {
+		displayName = "Pump Shotgun",
 		dropColor = Color3.fromRGB(160, 100, 60),
 		itemType = "tool",
 		category = "weapon",
 		maxStack = 1,
-		maxDurability = 180,
-		baseValue = 900,
+		maxDurability = 200,
+		baseValue = 1000,
+		repairCostPerDurability = 3,
+	},
+	tactical = {
+		displayName = "Tactical Shotgun",
+		dropColor = Color3.fromRGB(100, 140, 100),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 210,
+		baseValue = 1100,
+		repairCostPerDurability = 3,
+	},
+	doublebarrel = {
+		displayName = "Double Barrel Shotgun",
+		dropColor = Color3.fromRGB(140, 80, 80),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 190,
+		baseValue = 1050,
+		repairCostPerDurability = 3,
+	},
+	m4a1 = {
+		displayName = "M4A1",
+		dropColor = Color3.fromRGB(80, 110, 70),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 300,
+		baseValue = 1200,
+		repairCostPerDurability = 3,
+	},
+	ak47 = {
+		displayName = "AK-47",
+		dropColor = Color3.fromRGB(120, 80, 60),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 320,
+		baseValue = 1300,
+		repairCostPerDurability = 3,
+	},
+	scarl = {
+		displayName = "SCAR-L",
+		dropColor = Color3.fromRGB(100, 120, 90),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 350,
+		baseValue = 1400,
 		repairCostPerDurability = 3,
 	},
 	ar = {
@@ -144,6 +327,46 @@ InventoryConfig.Items = {
 		maxDurability = 150,
 		baseValue = 1800,
 		repairCostPerDurability = 5,
+	},
+	grenade = {
+		displayName = "Grenade",
+		dropColor = Color3.fromRGB(100, 120, 80),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 6,
+		maxDurability = 100,
+		baseValue = 200,
+		repairCostPerDurability = 0,
+	},
+	molotov = {
+		displayName = "Molotov Cocktail",
+		dropColor = Color3.fromRGB(220, 80, 20),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 6,
+		maxDurability = 120,
+		baseValue = 250,
+		repairCostPerDurability = 1,
+	},
+	brick = {
+		displayName = "Brick",
+		dropColor = Color3.fromRGB(180, 100, 60),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 8,
+		maxDurability = 80,
+		baseValue = 75,
+		repairCostPerDurability = 0,
+	},
+	rpg = {
+		displayName = "RPG",
+		dropColor = Color3.fromRGB(160, 60, 40),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 200,
+		baseValue = 2000,
+		repairCostPerDurability = 3,
 	},
 	bat = {
 		displayName = "Baseball Bat",
@@ -175,6 +398,16 @@ InventoryConfig.Items = {
 		baseValue = 520,
 		repairCostPerDurability = 2,
 	},
+	sandal = {
+		displayName = "Sandal",
+		dropColor = Color3.fromRGB(200, 150, 100),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 120,
+		baseValue = 150,
+		repairCostPerDurability = 1,
+	},
 	pipe = {
 		displayName = "Metal Pipe",
 		dropColor = Color3.fromRGB(121, 126, 134),
@@ -185,6 +418,41 @@ InventoryConfig.Items = {
 		baseValue = 360,
 		repairCostPerDurability = 1,
 	},
+	streetcase = {
+		displayName = "Street Case",
+		dropColor = Color3.fromRGB(200, 150, 100),
+		itemType = "resource",
+		category = "case",
+		maxStack = 10,
+	},
+	gangcase = {
+		displayName = "Gang Case",
+		dropColor = Color3.fromRGB(180, 80, 80),
+		itemType = "resource",
+		category = "case",
+		maxStack = 10,
+	},
+	tacticalcase = {
+		displayName = "Tactical Case",
+		dropColor = Color3.fromRGB(100, 180, 80),
+		itemType = "resource",
+		category = "case",
+		maxStack = 10,
+	},
+	crimeordcase = {
+		displayName = "Crime Lord Case",
+		dropColor = Color3.fromRGB(220, 180, 50),
+		itemType = "resource",
+		category = "case",
+		maxStack = 10,
+	},
+	viparsenacase = {
+		displayName = "VIP Arsenal Case",
+		dropColor = Color3.fromRGB(255, 215, 0),
+		itemType = "resource",
+		category = "case",
+		maxStack = 10,
+	},
 }
 
 local CATEGORY_SORT_ORDER = {
@@ -192,7 +460,8 @@ local CATEGORY_SORT_ORDER = {
 	medical = 2,
 	ammo = 3,
 	weapon = 4,
-	misc = 5,
+	case = 5,
+	misc = 6,
 }
 
 function InventoryConfig.isValidItem(itemId)
@@ -335,6 +604,49 @@ function InventoryConfig.getWeaponBaseValue(itemId)
 	return value
 end
 
+function InventoryConfig.getWeaponPrimaryCasePrice(itemId)
+	if not InventoryConfig.isWeaponItem(itemId) then
+		return 0
+	end
+
+	local lowestPrice = nil
+	for _, definition in pairs(InventoryConfig.WeaponCases) do
+		if typeof(definition) == "table" and typeof(definition.walletPrice) == "number" and definition.walletPrice > 0 then
+			local rewards = definition.rewards
+			if typeof(rewards) == "table" then
+				for _, reward in ipairs(rewards) do
+					if typeof(reward) == "table" and reward.itemId == itemId then
+						local price = math.max(0, math.floor(definition.walletPrice))
+						if not lowestPrice or price < lowestPrice then
+							lowestPrice = price
+						end
+						break
+					end
+				end
+			end
+		end
+	end
+
+	if not lowestPrice then
+		return 0
+	end
+
+	return lowestPrice
+end
+
+function InventoryConfig.getWeaponRepairCost(itemId)
+	local casePrice = InventoryConfig.getWeaponPrimaryCasePrice(itemId)
+	if casePrice <= 0 then
+		casePrice = InventoryConfig.getWeaponBaseValue(itemId)
+	end
+
+	if casePrice <= 0 then
+		return 1
+	end
+
+	return math.max(1, math.floor((casePrice * 0.5) + 0.5))
+end
+
 function InventoryConfig.getWeaponRepairCostPerDurability(itemId)
 	local item = InventoryConfig.Items[itemId]
 	if not item or typeof(item.repairCostPerDurability) ~= "number" then
@@ -363,12 +675,18 @@ function InventoryConfig.getWeaponValueForDurability(itemId, durability, maxDura
 		currentDur = maxDur
 	end
 	currentDur = math.clamp(math.floor(currentDur), 0, maxDur)
+	local ratio = currentDur / maxDur
+	local multiplier = 0.30
 
-	if currentDur <= 0 then
-		return 0
+	if ratio <= 0.5 then
+		local lowerT = ratio / 0.5
+		multiplier = 0.30 + ((0.45 - 0.30) * lowerT)
+	else
+		local upperT = (ratio - 0.5) / 0.5
+		multiplier = 0.45 + ((0.60 - 0.45) * upperT)
 	end
 
-	return math.floor((baseValue * (currentDur / maxDur)) + 0.5)
+	return math.floor((baseValue * multiplier) + 0.5)
 end
 
 function InventoryConfig.isWeaponCaseId(caseId)

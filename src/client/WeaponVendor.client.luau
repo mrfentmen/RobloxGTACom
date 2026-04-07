@@ -15,6 +15,7 @@ local getInventorySnapshotRemote = inventoryFolder:WaitForChild(InventoryRemotes
 local inventoryActionRemote = inventoryFolder:WaitForChild(InventoryRemotes.Action)
 local inventoryUpdatedRemote = inventoryFolder:WaitForChild(InventoryRemotes.Updated)
 local vendorOpenedRemote = inventoryFolder:WaitForChild(InventoryRemotes.VendorOpened)
+local repairOpenedRemote = inventoryFolder:WaitForChild(InventoryRemotes.RepairOpened)
 local inventoryNoticeRemote = inventoryFolder:WaitForChild(InventoryRemotes.Notice)
 
 local moneyFolder = ReplicatedStorage:WaitForChild(MoneyRemotes.FolderName)
@@ -221,7 +222,7 @@ statusLabel.TextColor3 = Color3.fromRGB(174, 196, 235)
 statusLabel.Parent = root
 
 local opened = false
-local activeTab = "weapons"
+local openMode = "vendor"
 local noticeToken = 0
 local currentSnapshot = {
 	carried = {},
@@ -292,8 +293,7 @@ local function getWeaponRows()
 			local durability = meta and meta.durability or maxDurability
 			durability = math.clamp(math.floor(durability), 0, maxDurability)
 			local value = InventoryConfig.getWeaponValueForDurability(itemId, durability, maxDurability)
-			local missing = math.max(0, maxDurability - durability)
-			local repairCost = missing * InventoryConfig.getWeaponRepairCostPerDurability(itemId)
+			local repairCost = InventoryConfig.getWeaponRepairCost(itemId)
 
 			table.insert(rows, {
 				itemId = itemId,
@@ -321,13 +321,15 @@ local function render()
 		return
 	end
 
-	local showingWeaponsTab = activeTab == "weapons"
+	local isRepairMode = openMode == "repair"
+	local isVendorMode = openMode == "vendor"
+	weaponsTabButton.Visible = false
+	cratesTabButton.Visible = false
+
+	local showingWeaponsTab = isRepairMode
 	listContainer.Visible = showingWeaponsTab
-	caseContainer.Visible = not showingWeaponsTab
-	weaponsTabButton.BackgroundColor3 = showingWeaponsTab and Color3.fromRGB(82, 120, 193) or Color3.fromRGB(56, 67, 90)
-	cratesTabButton.BackgroundColor3 = showingWeaponsTab and Color3.fromRGB(56, 67, 90) or Color3.fromRGB(82, 120, 193)
-	hintLabel.Text = showingWeaponsTab
-		and "Repair or sell carried weapons."
+	caseContainer.Visible = isVendorMode
+	hintLabel.Text = isRepairMode and "Repair or pawn carried weapons."
 		or "Buy weapon crates and roll rewards."
 
 	updateWalletLabel()
@@ -438,7 +440,7 @@ local function render()
 		itemText.Font = Enum.Font.Gotham
 		itemText.TextSize = 12
 		itemText.TextColor3 = Color3.fromRGB(235, 240, 252)
-		itemText.Text = string.format("%s\nDurability %d/%d | Sell $%d | Repair $%d", row.name, row.durability, row.maxDurability, row.value, row.repairCost)
+		itemText.Text = string.format("%s\nDurability %d/%d | Pawn $%d | Repair $%d", row.name, row.durability, row.maxDurability, row.value, row.repairCost)
 		itemText.Parent = itemRow
 
 		local repairButton = Instance.new("TextButton")
@@ -461,7 +463,7 @@ local function render()
 		sellButton.Position = UDim2.new(1, -70, 0.5, -14)
 		sellButton.BackgroundColor3 = Color3.fromRGB(154, 98, 67)
 		sellButton.BorderSizePixel = 0
-		sellButton.Text = "Sell"
+		sellButton.Text = "Pawn"
 		sellButton.Font = Enum.Font.GothamBold
 		sellButton.TextSize = 12
 		sellButton.TextColor3 = Color3.fromRGB(245, 250, 255)
@@ -479,14 +481,6 @@ local function render()
 			inventoryActionRemote:FireServer({ action = "SellWeapon", itemId = row.itemId })
 		end)
 	end
-end
-
-local function setActiveTab(tabName)
-	if tabName ~= "weapons" and tabName ~= "crates" then
-		return
-	end
-	activeTab = tabName
-	render()
 end
 
 local function applyInventorySnapshot(snapshot)
@@ -523,16 +517,14 @@ local function closeVendorUi()
 	opened = false
 	screenGui.Enabled = false
 	setStatus("", DEFAULT_STATUS_COLOR)
-	inventoryActionRemote:FireServer({ action = "CloseVendor" })
+	if openMode == "repair" then
+		inventoryActionRemote:FireServer({ action = "CloseRepair" })
+	else
+		inventoryActionRemote:FireServer({ action = "CloseVendor" })
+	end
 end
 
 closeButton.MouseButton1Click:Connect(closeVendorUi)
-weaponsTabButton.MouseButton1Click:Connect(function()
-	setActiveTab("weapons")
-end)
-cratesTabButton.MouseButton1Click:Connect(function()
-	setActiveTab("crates")
-end)
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then
@@ -569,8 +561,32 @@ end)
 
 vendorOpenedRemote.OnClientEvent:Connect(function(vendorName)
 	opened = true
-	activeTab = "weapons"
+	openMode = "vendor"
 	title.Text = string.format("Weapon Vendor: %s", tostring(vendorName or "Vendor"))
+	screenGui.Enabled = true
+	setStatus("", DEFAULT_STATUS_COLOR)
+
+	local okInventory, inventorySnapshot = pcall(function()
+		return getInventorySnapshotRemote:InvokeServer()
+	end)
+	if okInventory then
+		applyInventorySnapshot(inventorySnapshot)
+	end
+
+	local okMoney, moneySnapshot = pcall(function()
+		return getMoneySnapshotRemote:InvokeServer()
+	end)
+	if okMoney then
+		applyMoneySnapshot(moneySnapshot)
+	end
+
+	render()
+end)
+
+repairOpenedRemote.OnClientEvent:Connect(function(repairName)
+	opened = true
+	openMode = "repair"
+	title.Text = string.format("Repair Table: %s", tostring(repairName or "Repair Table"))
 	screenGui.Enabled = true
 	setStatus("", DEFAULT_STATUS_COLOR)
 
