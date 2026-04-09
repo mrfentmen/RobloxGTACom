@@ -7,6 +7,8 @@ local InventoryRemotes = require(ReplicatedStorage.Shared.InventoryRemotes)
 local MoneyRemotes = require(ReplicatedStorage.Shared.MoneyRemotes)
 local InventoryConfig = require(ReplicatedStorage.Shared.InventoryConfig)
 local AdminConfig = require(ReplicatedStorage.Shared.AdminConfig)
+local JobConfig = require(ReplicatedStorage.Shared.JobConfig)
+local JobRemotes = require(ReplicatedStorage.Shared.JobRemotes)
 
 local localPlayer = Players.LocalPlayer
 
@@ -22,6 +24,9 @@ local actionRemote = remoteFolder:WaitForChild(InventoryRemotes.Action)
 local moneyRemoteFolder = ReplicatedStorage:WaitForChild(MoneyRemotes.FolderName)
 local moneyActionRemote = moneyRemoteFolder:WaitForChild(MoneyRemotes.Action)
 
+local jobRemoteFolder = ReplicatedStorage:WaitForChild(JobRemotes.FolderName)
+local jobActionRemote = jobRemoteFolder:WaitForChild(JobRemotes.Action)
+
 local function themeColor(r, g, b)
 	return Color3.fromRGB(r, g, b)
 end
@@ -34,8 +39,8 @@ screenGui.Parent = playerGui
 
 local root = Instance.new("Frame")
 root.Name = "Root"
-root.Size = UDim2.fromOffset(430, 430)
-root.Position = UDim2.new(0.5, -215, 0.5, -215)
+root.Size = UDim2.fromOffset(510, 430)
+root.Position = UDim2.new(0.5, -255, 0.5, -215)
 root.BackgroundColor3 = themeColor(22, 27, 34)
 root.BorderSizePixel = 0
 root.Parent = screenGui
@@ -80,6 +85,14 @@ weaponsPage.Position = UDim2.fromOffset(0, 64)
 weaponsPage.Size = UDim2.new(1, 0, 1, -88)
 weaponsPage.Visible = false
 weaponsPage.Parent = root
+
+local jobsPage = Instance.new("Frame")
+jobsPage.Name = "JobsPage"
+jobsPage.BackgroundTransparency = 1
+jobsPage.Position = UDim2.fromOffset(0, 64)
+jobsPage.Size = UDim2.new(1, 0, 1, -88)
+jobsPage.Visible = false
+jobsPage.Parent = root
 
 local statusLabel = Instance.new("TextLabel")
 statusLabel.Size = UDim2.new(1, -20, 0, 24)
@@ -148,14 +161,17 @@ local function createButton(parent, text, x, y, width, color)
 	return button
 end
 
-local generalTabButton = createButton(root, "General", 250, 10, 78, themeColor(73, 121, 206))
-local weaponsTabButton = createButton(root, "Weapons", 336, 10, 84, themeColor(52, 63, 81))
+local generalTabButton = createButton(root, "General", 246, 10, 70, themeColor(73, 121, 206))
+local weaponsTabButton = createButton(root, "Weapons", 321, 10, 76, themeColor(52, 63, 81))
+local jobsTabButton    = createButton(root, "Jobs",    402, 10, 62, themeColor(52, 63, 81))
 
 local function setTab(activeName)
 	generalPage.Visible = activeName == "general"
 	weaponsPage.Visible = activeName == "weapons"
+	jobsPage.Visible    = activeName == "jobs"
 	generalTabButton.BackgroundColor3 = activeName == "general" and themeColor(73, 121, 206) or themeColor(52, 63, 81)
 	weaponsTabButton.BackgroundColor3 = activeName == "weapons" and themeColor(73, 121, 206) or themeColor(52, 63, 81)
+	jobsTabButton.BackgroundColor3    = activeName == "jobs"    and themeColor(73, 121, 206) or themeColor(52, 63, 81)
 end
 
 generalTabButton.MouseButton1Click:Connect(function()
@@ -163,6 +179,9 @@ generalTabButton.MouseButton1Click:Connect(function()
 end)
 weaponsTabButton.MouseButton1Click:Connect(function()
 	setTab("weapons")
+end)
+jobsTabButton.MouseButton1Click:Connect(function()
+	setTab("jobs")
 end)
 
 createLabel(generalPage, "Target Player", 6)
@@ -431,6 +450,120 @@ sellButton.MouseButton1Click:Connect(function()
 	})
 end)
 
+-- ── Jobs Page ──────────────────────────────────────────────────────────────
+createLabel(jobsPage, "Target Player", 6)
+local jobTargetBox = createTextBox(jobsPage, "me", 10, 28, 490)
+jobTargetBox.Text = "me"
+
+createLabel(jobsPage, "Job", 68)
+
+local selectedJobIndex = 1
+
+local jobCycleLabel = Instance.new("TextLabel")
+jobCycleLabel.Size = UDim2.fromOffset(200, 30)
+jobCycleLabel.Position = UDim2.fromOffset(46, 90)
+jobCycleLabel.BackgroundColor3 = themeColor(35, 42, 53)
+jobCycleLabel.TextColor3 = themeColor(240, 245, 255)
+jobCycleLabel.Font = Enum.Font.GothamSemibold
+jobCycleLabel.TextSize = 13
+jobCycleLabel.BorderSizePixel = 0
+jobCycleLabel.Parent = jobsPage
+local jobCycleLabelCorner = Instance.new("UICorner")
+jobCycleLabelCorner.CornerRadius = UDim.new(0, 6)
+jobCycleLabelCorner.Parent = jobCycleLabel
+
+local jobPrevButton = createButton(jobsPage, "◀", 10, 90, 30, themeColor(52, 63, 81))
+local jobNextButton = createButton(jobsPage, "▶", 252, 90, 30, themeColor(52, 63, 81))
+local setJobButton  = createButton(jobsPage, "Set Job", 292, 90, 85, themeColor(47, 155, 91))
+
+local function updateJobCycleLabel()
+	local jobId = JobConfig.JobOrder[selectedJobIndex]
+	local job = JobConfig.Jobs[jobId]
+	jobCycleLabel.Text = string.format(" %s  (1-%d)", job.displayName, JobConfig.MAX_LEVEL)
+end
+updateJobCycleLabel()
+
+jobPrevButton.MouseButton1Click:Connect(function()
+	selectedJobIndex -= 1
+	if selectedJobIndex < 1 then selectedJobIndex = #JobConfig.JobOrder end
+	updateJobCycleLabel()
+end)
+
+jobNextButton.MouseButton1Click:Connect(function()
+	selectedJobIndex += 1
+	if selectedJobIndex > #JobConfig.JobOrder then selectedJobIndex = 1 end
+	updateJobCycleLabel()
+end)
+
+setJobButton.MouseButton1Click:Connect(function()
+	local jobId = JobConfig.JobOrder[selectedJobIndex]
+	jobActionRemote:FireServer({
+		action     = "SetActiveJob",
+		targetName = getTargetName(jobTargetBox),
+		jobId      = jobId,
+	})
+	statusLabel.Text = "Active job: " .. jobId
+end)
+
+createLabel(jobsPage, "Set Level  (1-" .. JobConfig.MAX_LEVEL .. ")", 132)
+local levelBox = createTextBox(jobsPage, "level", 10, 154, 90)
+levelBox.Text = "1"
+local setLevelButton = createButton(jobsPage, "Set Level", 106, 154, 100, themeColor(58, 119, 208))
+
+setLevelButton.MouseButton1Click:Connect(function()
+	local level = tonumber(levelBox.Text)
+	if not level then statusLabel.Text = "Invalid level"; return end
+	level = math.clamp(math.floor(level), 1, JobConfig.MAX_LEVEL)
+	jobActionRemote:FireServer({
+		action     = "SetJobLevel",
+		targetName = getTargetName(jobTargetBox),
+		jobId      = JobConfig.JobOrder[selectedJobIndex],
+		level      = level,
+	})
+	statusLabel.Text = "Set " .. JobConfig.JobOrder[selectedJobIndex] .. " level: " .. level
+end)
+
+createLabel(jobsPage, "Add XP", 194)
+local xpAmountBox = createTextBox(jobsPage, "xp amount", 10, 216, 120)
+xpAmountBox.Text = "500"
+local addXpButton = createButton(jobsPage, "Add XP", 136, 216, 80, themeColor(47, 155, 91))
+
+addXpButton.MouseButton1Click:Connect(function()
+	local amount = tonumber(xpAmountBox.Text)
+	if not amount or amount <= 0 then statusLabel.Text = "Invalid XP amount"; return end
+	amount = math.floor(amount)
+	jobActionRemote:FireServer({
+		action     = "AddJobXP",
+		targetName = getTargetName(jobTargetBox),
+		jobId      = JobConfig.JobOrder[selectedJobIndex],
+		amount     = amount,
+	})
+	statusLabel.Text = "Added " .. amount .. " XP to " .. JobConfig.JobOrder[selectedJobIndex]
+end)
+
+local jobsHelpText = Instance.new("TextLabel")
+jobsHelpText.Size = UDim2.new(1, -20, 0, 76)
+jobsHelpText.Position = UDim2.fromOffset(10, 258)
+jobsHelpText.BackgroundColor3 = themeColor(35, 42, 53)
+jobsHelpText.TextColor3 = themeColor(205, 215, 230)
+jobsHelpText.TextXAlignment = Enum.TextXAlignment.Left
+jobsHelpText.TextYAlignment = Enum.TextYAlignment.Top
+jobsHelpText.TextWrapped = true
+jobsHelpText.Font = Enum.Font.Gotham
+jobsHelpText.TextSize = 12
+jobsHelpText.BorderSizePixel = 0
+jobsHelpText.Parent = jobsPage
+local jobsHelpCorner = Instance.new("UICorner")
+jobsHelpCorner.CornerRadius = UDim.new(0, 6)
+jobsHelpCorner.Parent = jobsHelpText
+local jobHelpLines = {}
+for _, jobId in ipairs(JobConfig.JobOrder) do
+	local job = JobConfig.Jobs[jobId]
+	table.insert(jobHelpLines, string.format(" %-10s  %s", job.displayName, job.description))
+end
+jobsHelpText.Text = table.concat(jobHelpLines, "\n")
+
+-- ── F8 toggle ───────────────────────────────────────────────────────────────
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then
 		return

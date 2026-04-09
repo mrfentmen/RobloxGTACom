@@ -339,15 +339,129 @@ local function getEquippedWeaponTool(player)
 	return nil
 end
 
+local function scoreMuzzleName(rawName)
+	if typeof(rawName) ~= "string" then
+		return -1
+	end
+
+	local name = string.lower(rawName)
+	local score = 0
+
+	if name == "muzzleattachment" or name == "muzzle" then
+		return 1000
+	end
+	if name == "barreltip" or name == "barreltipattachment" then
+		return 980
+	end
+	if name == "firepoint" or name == "firepointattachment" then
+		return 960
+	end
+
+	if string.find(name, "muzzle", 1, true) then
+		score += 400
+	end
+	if string.find(name, "barrel", 1, true) then
+		score += 300
+	end
+	if string.find(name, "tip", 1, true) then
+		score += 150
+	end
+	if string.find(name, "fire", 1, true) or string.find(name, "shoot", 1, true) then
+		score += 120
+	end
+	if string.find(name, "origin", 1, true) or string.find(name, "bullet", 1, true) then
+		score += 100
+	end
+
+	if string.find(name, "grip", 1, true)
+		or string.find(name, "root", 1, true)
+		or string.find(name, "aim", 1, true)
+		or string.find(name, "camera", 1, true) then
+		score -= 450
+	end
+
+	return score
+end
+
+local function getBestMuzzleAttachmentPosition(container)
+	if not container then
+		return nil
+	end
+
+	local bestAttachment = nil
+	local bestScore = -1
+
+	for _, descendant in ipairs(container:GetDescendants()) do
+		if descendant:IsA("Attachment") then
+			local score = scoreMuzzleName(descendant.Name)
+			if score > bestScore then
+				bestScore = score
+				bestAttachment = descendant
+			end
+		end
+	end
+
+	if bestAttachment and bestScore >= 0 then
+		return bestAttachment.WorldPosition
+	end
+
+	return nil
+end
+
+local function getBestMuzzlePart(container)
+	if not container then
+		return nil
+	end
+
+	local bestPart = nil
+	local bestScore = -1
+
+	for _, descendant in ipairs(container:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			local score = scoreMuzzleName(descendant.Name)
+			if score > bestScore then
+				bestScore = score
+				bestPart = descendant
+			end
+		end
+	end
+
+	if bestPart and bestScore >= 0 then
+		return bestPart
+	end
+
+	return nil
+end
+
 local function getToolMuzzlePosition(tool, root)
 	if tool then
 		local handle = tool:FindFirstChild("Handle")
+
 		if handle and handle:IsA("BasePart") then
-			local muzzleAttachment = handle:FindFirstChild("MuzzleAttachment")
-			if muzzleAttachment and muzzleAttachment:IsA("Attachment") then
-				return muzzleAttachment.WorldPosition
+			local handleAttachmentOrigin = getBestMuzzleAttachmentPosition(handle)
+			if handleAttachmentOrigin then
+				return handleAttachmentOrigin
 			end
+		end
+
+		local toolAttachmentOrigin = getBestMuzzleAttachmentPosition(tool)
+		if toolAttachmentOrigin then
+			return toolAttachmentOrigin
+		end
+
+		local muzzlePart = getBestMuzzlePart(tool)
+		if muzzlePart then
+			return muzzlePart.Position + (muzzlePart.CFrame.LookVector * ((muzzlePart.Size.Z * 0.5) + 0.15))
+		end
+
+		if handle and handle:IsA("BasePart") then
 			return handle.Position + (handle.CFrame.LookVector * ((handle.Size.Z * 0.5) + 0.35))
+		end
+
+		for _, descendant in ipairs(tool:GetDescendants()) do
+			if descendant:IsA("BasePart") then
+				return descendant.Position + (descendant.CFrame.LookVector * ((descendant.Size.Z * 0.5) + 0.15))
+			end
 		end
 	end
 	return root.Position + (root.CFrame.LookVector * 2)
@@ -1048,10 +1162,51 @@ local function performAttack(attacker, category, tool, itemId)
 	targetRoot.AssemblyLinearVelocity += Vector3.new(0, (profile.knockUp or 0) * knockbackScale, 0)
 end
 
+local RANGED_GUN_CATEGORIES = {
+	pistol = true, glock = true, deserteagle = true, revolver = true, m1911 = true, silencedpistol = true,
+	uzi = true, mp5 = true, tec9 = true,
+	pump = true, tactical = true, doublebarrel = true,
+	m4a1 = true, ak47 = true, scarl = true, ar = true,
+	sniper = true,
+}
+
+local function hasClearMuzzleAttachment(tool)
+	for _, descendant in ipairs(tool:GetDescendants()) do
+		if descendant:IsA("Attachment") and scoreMuzzleName(descendant.Name) >= 100 then
+			return true
+		end
+	end
+	return false
+end
+
+local function ensureMuzzleAttachment(tool)
+	local category = inferWeaponCategoryFromTool(tool)
+	if not category or not RANGED_GUN_CATEGORIES[category] then
+		return
+	end
+
+	if hasClearMuzzleAttachment(tool) then
+		return
+	end
+
+	local handle = tool:FindFirstChild("Handle")
+	if not handle or not handle:IsA("BasePart") then
+		return
+	end
+
+	-- Place at the barrel tip: the front face of Handle along its LookVector (-Z in local space)
+	local attachment = Instance.new("Attachment")
+	attachment.Name = "MuzzleAttachment"
+	attachment.CFrame = CFrame.new(0, 0, -(handle.Size.Z * 0.5 + 0.35))
+	attachment.Parent = handle
+end
+
 local function bindTool(player, tool)
 	if not tool or not tool:IsA("Tool") then
 		return
 	end
+
+	ensureMuzzleAttachment(tool)
 
 	local playerConnections = toolConnections[player.UserId]
 	if not playerConnections then

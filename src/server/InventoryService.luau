@@ -2464,6 +2464,24 @@ function InventoryService.TryConsumeCarried(player, itemId, amount)
 	return removed >= requestAmount
 end
 
+function InventoryService.GrantCarriedItem(player, itemId, amount)
+	if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+		return 0
+	end
+
+	local requestAmount = clampAmountForItem(itemId, amount or 1)
+	if requestAmount <= 0 then
+		return 0
+	end
+
+	local granted = addCarriedItem(player, itemId, requestAmount)
+	if granted > 0 then
+		pushUpdate(player)
+	end
+
+	return granted
+end
+
 function InventoryService.Init()
 	rebuildWeaponCaseProductMap()
 	MarketplaceService.ProcessReceipt = processWeaponCaseReceipt
