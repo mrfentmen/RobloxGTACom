@@ -23,7 +23,7 @@ screenGui.Parent = playerGui
 local root = Instance.new("Frame")
 root.AnchorPoint = Vector2.new(0.5, 0.5)
 root.Position = UDim2.fromScale(0.5, 0.5)
-root.Size = UDim2.fromOffset(360, 240)
+root.Size = UDim2.fromOffset(360, 286)
 root.BackgroundColor3 = Color3.fromRGB(24, 31, 43)
 root.BorderSizePixel = 0
 root.Parent = screenGui
@@ -128,9 +128,25 @@ local withdrawCorner = Instance.new("UICorner")
 withdrawCorner.CornerRadius = UDim.new(0, 6)
 withdrawCorner.Parent = withdrawButton
 
+local hackButton = Instance.new("TextButton")
+hackButton.Position = UDim2.fromOffset(14, 202)
+hackButton.Size = UDim2.fromOffset(332, 36)
+hackButton.BackgroundColor3 = Color3.fromRGB(154, 73, 42)
+hackButton.BorderSizePixel = 0
+hackButton.Text = "Hack"
+hackButton.Font = Enum.Font.GothamBold
+hackButton.TextSize = 13
+hackButton.TextColor3 = Color3.fromRGB(255, 240, 232)
+hackButton.Visible = false
+hackButton.Parent = root
+
+local hackCorner = Instance.new("UICorner")
+hackCorner.CornerRadius = UDim.new(0, 6)
+hackCorner.Parent = hackButton
+
 local statusLabel = Instance.new("TextLabel")
 statusLabel.BackgroundTransparency = 1
-statusLabel.Position = UDim2.fromOffset(14, 202)
+statusLabel.Position = UDim2.fromOffset(14, 248)
 statusLabel.Size = UDim2.new(1, -28, 0, 20)
 statusLabel.Text = "Use ATM prompt to open"
 statusLabel.TextXAlignment = Enum.TextXAlignment.Left
@@ -140,6 +156,7 @@ statusLabel.TextColor3 = Color3.fromRGB(171, 191, 220)
 statusLabel.Parent = root
 
 local noticeToken = 0
+local canHackCurrentATM = false
 
 local function withCommas(numberValue)
 	local valueText = tostring(math.max(0, math.floor(numberValue or 0)))
@@ -171,6 +188,26 @@ local function applySnapshot(snapshot)
 	end
 	walletLabel.Text = "Wallet: $" .. withCommas(snapshot.walletMoney or 0)
 	bankLabel.Text = "Bank: $" .. withCommas(snapshot.bankMoney or 0)
+end
+
+local function applyATMOpenPayload(payload)
+	local snapshot = payload
+	canHackCurrentATM = false
+	hackButton.Visible = false
+	hackButton.Text = "Hack"
+
+	if typeof(payload) == "table" and typeof(payload.snapshot) == "table" then
+		snapshot = payload.snapshot
+		if payload.canHack == true then
+			canHackCurrentATM = true
+			hackButton.Visible = true
+			if typeof(payload.hackButtonText) == "string" and payload.hackButtonText ~= "" then
+				hackButton.Text = payload.hackButtonText
+			end
+		end
+	end
+
+	applySnapshot(snapshot)
 end
 
 local function closeUi()
@@ -206,6 +243,14 @@ withdrawButton.MouseButton1Click:Connect(function()
 	actionRemote:FireServer({ action = "ATMWithdrawMoney", amount = amount })
 end)
 
+hackButton.MouseButton1Click:Connect(function()
+	if not canHackCurrentATM then
+		statusLabel.Text = "This ATM cannot be hacked"
+		return
+	end
+	actionRemote:FireServer({ action = "ATMHack" })
+end)
+
 updatedRemote.OnClientEvent:Connect(function(snapshot)
 	if not screenGui.Enabled then
 		return
@@ -230,11 +275,11 @@ noticeRemote.OnClientEvent:Connect(function(message)
 	end)
 end)
 
-atmOpenedRemote.OnClientEvent:Connect(function(snapshot)
+atmOpenedRemote.OnClientEvent:Connect(function(payload)
 	screenGui.Enabled = true
 	statusLabel.Text = "ATM access granted"
 	statusLabel.TextColor3 = Color3.fromRGB(170, 222, 178)
-	applySnapshot(snapshot)
+	applyATMOpenPayload(payload)
 end)
 
 local ok, snapshot = pcall(function()

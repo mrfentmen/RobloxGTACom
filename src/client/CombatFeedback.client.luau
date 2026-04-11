@@ -31,6 +31,12 @@ local CATEGORY_COLORS = {
 	bullet = Color3.fromRGB(255, 214, 116),
 	shotgun = Color3.fromRGB(255, 160, 60),
 	ar = Color3.fromRGB(160, 230, 130),
+	m4a1 = Color3.fromRGB(160, 230, 130),
+	ak47 = Color3.fromRGB(160, 230, 130),
+	scarl = Color3.fromRGB(160, 230, 130),
+	uzi = Color3.fromRGB(214, 224, 135),
+	mp5 = Color3.fromRGB(214, 224, 135),
+	tec9 = Color3.fromRGB(214, 224, 135),
 	sniper = Color3.fromRGB(120, 200, 255),
 	grenade = Color3.fromRGB(137, 186, 95),
 }
@@ -71,6 +77,7 @@ headshotStroke.Parent = headshotLabel
 local headshotToken = 0
 local brokenToken = 0
 local emptyToken = 0
+local reloadToken = 0
 local attackAnimationToken = 0
 
 local KNIFE_STAB_WINDUP = CFrame.Angles(math.rad(-18), math.rad(8), math.rad(28)) * CFrame.new(0.08, -0.02, -0.08)
@@ -328,6 +335,16 @@ local function getColor(category)
 	return CATEGORY_COLORS[category] or Color3.fromRGB(255, 255, 255)
 end
 
+local function isAutoGunCategory(category)
+	return category == "ar"
+		or category == "m4a1"
+		or category == "ak47"
+		or category == "scarl"
+		or category == "uzi"
+		or category == "mp5"
+		or category == "tec9"
+end
+
 local function playSound(soundId, position)
 	if typeof(soundId) ~= "string" or soundId == "" then
 		return
@@ -397,24 +414,159 @@ local function createHitVfx(position, color)
 	Debris:AddItem(burst, 0.12)
 end
 
-local function createBulletTracerVfx(origin, endPosition, color)
-	local direction = endPosition - origin
-	local distance = direction.Magnitude
-	if distance <= 0.05 then
-		return
+local function scoreMuzzleAttachmentName(name)
+	if typeof(name) ~= "string" then
+		return -1
 	end
 
-	local tracer = Instance.new("Part")
-	tracer.Anchored = true
-	tracer.CanCollide = false
-	tracer.CanTouch = false
-	tracer.CanQuery = false
-	tracer.Material = Enum.Material.Neon
-	tracer.Color = color
-	tracer.Size = Vector3.new(0.12, 0.12, distance)
-	tracer.Transparency = 0.08
-	tracer.CFrame = CFrame.lookAt(origin, endPosition) * CFrame.new(0, 0, -(distance * 0.5))
-	tracer.Parent = workspace
+	local lowered = string.lower(name)
+	if lowered == "muzzleattachment" or lowered == "muzzle" then
+		return 1000
+	end
+	if lowered == "barreltip" or lowered == "barreltipattachment" then
+		return 980
+	end
+	if lowered == "firepoint" or lowered == "firepointattachment" then
+		return 960
+	end
+
+	local score = 0
+	if string.find(lowered, "muzzle", 1, true) then
+		score += 400
+	end
+	if string.find(lowered, "barrel", 1, true) then
+		score += 300
+	end
+	if string.find(lowered, "tip", 1, true) then
+		score += 150
+	end
+	if string.find(lowered, "fire", 1, true) or string.find(lowered, "shoot", 1, true) then
+		score += 120
+	end
+	if string.find(lowered, "grip", 1, true) or string.find(lowered, "root", 1, true) then
+		score -= 450
+	end
+
+	return score
+end
+
+local function getEquippedTool(player)
+	local character = player and player.Character
+	if not character then
+		return nil
+	end
+
+	for _, child in ipairs(character:GetChildren()) do
+		if child:IsA("Tool") then
+			return child
+		end
+	end
+
+	return nil
+end
+
+local function findBestMuzzleAttachment(tool)
+	if not tool then
+		return nil
+	end
+
+	local bestAttachment = nil
+	local bestScore = -1
+	for _, descendant in ipairs(tool:GetDescendants()) do
+		if descendant:IsA("Attachment") then
+			local score = scoreMuzzleAttachmentName(descendant.Name)
+			if score > bestScore then
+				bestScore = score
+				bestAttachment = descendant
+			end
+		end
+	end
+
+	if bestAttachment and bestScore >= 0 then
+		return bestAttachment
+	end
+
+	return nil
+end
+
+local function findBestMuzzlePart(tool)
+	if not tool then
+		return nil
+	end
+
+	local bestPart = nil
+	local bestScore = -1
+	for _, descendant in ipairs(tool:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			local score = scoreMuzzleAttachmentName(descendant.Name)
+			if score > bestScore then
+				bestScore = score
+				bestPart = descendant
+			end
+		end
+	end
+
+	if bestPart and bestScore >= 100 then
+		return bestPart
+	end
+
+	return nil
+end
+
+local function getLiveMuzzleOrigin(attackerUserId, fallbackOrigin)
+	local player = Players:GetPlayerByUserId(attackerUserId or -1)
+	local tool = getEquippedTool(player)
+	if not tool then
+		return fallbackOrigin
+	end
+
+	local muzzleAttachment = findBestMuzzleAttachment(tool)
+	if muzzleAttachment then
+		return muzzleAttachment.WorldPosition
+	end
+
+	local muzzlePart = findBestMuzzlePart(tool)
+	if muzzlePart then
+		return muzzlePart.Position + (muzzlePart.CFrame.LookVector * ((muzzlePart.Size.Z * 0.5) + 0.15))
+	end
+
+	local handle = tool:FindFirstChild("Handle")
+	if handle and handle:IsA("BasePart") then
+		return handle.Position + (handle.CFrame.LookVector * ((handle.Size.Z * 0.5) + 0.35))
+	end
+
+	return fallbackOrigin
+end
+
+local function createMuzzleFlash(attackerUserId, origin, color)
+	local player = Players:GetPlayerByUserId(attackerUserId or -1)
+	local tool = getEquippedTool(player)
+	local muzzleAttachment = findBestMuzzleAttachment(tool)
+
+	if muzzleAttachment then
+		local flashEmitter = Instance.new("ParticleEmitter")
+		flashEmitter.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+		flashEmitter.LightEmission = 1
+		flashEmitter.Lifetime = NumberRange.new(0.03, 0.06)
+		flashEmitter.Speed = NumberRange.new(0.1, 0.5)
+		flashEmitter.Rate = 0
+		flashEmitter.SpreadAngle = Vector2.new(16, 16)
+		flashEmitter.Rotation = NumberRange.new(0, 360)
+		flashEmitter.RotSpeed = NumberRange.new(-220, 220)
+		flashEmitter.Size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.22),
+			NumberSequenceKeypoint.new(1, 0),
+		})
+		flashEmitter.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.02),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		flashEmitter.Color = ColorSequence.new(color, Color3.fromRGB(255, 245, 220))
+		flashEmitter.Parent = muzzleAttachment
+		flashEmitter:Emit(14)
+		Debris:AddItem(flashEmitter, 0.08)
+		return
+	end
 
 	local flash = Instance.new("Part")
 	flash.Anchored = true
@@ -429,17 +581,44 @@ local function createBulletTracerVfx(origin, endPosition, color)
 	flash.Position = origin
 	flash.Parent = workspace
 
-	TweenService:Create(tracer, TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-		Transparency = 1,
-		Size = Vector3.new(0.05, 0.05, distance),
-	}):Play()
 	TweenService:Create(flash, TweenInfo.new(0.06, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 		Transparency = 1,
 		Size = Vector3.new(1.2, 1.2, 1.2),
 	}):Play()
 
-	Debris:AddItem(tracer, 0.1)
 	Debris:AddItem(flash, 0.08)
+end
+
+local function createBulletTracerVfx(origin, endPosition, color, attackerUserId, emitFlash)
+	local tracerOrigin = getLiveMuzzleOrigin(attackerUserId, origin)
+	local direction = endPosition - tracerOrigin
+	local distance = direction.Magnitude
+	if distance <= 0.05 then
+		return
+	end
+
+	local tracer = Instance.new("Part")
+	tracer.Anchored = true
+	tracer.CanCollide = false
+	tracer.CanTouch = false
+	tracer.CanQuery = false
+	tracer.Material = Enum.Material.Neon
+	tracer.Color = color
+	tracer.Size = Vector3.new(0.12, 0.12, distance)
+	tracer.Transparency = 0.08
+	tracer.CFrame = CFrame.lookAt(tracerOrigin, endPosition) * CFrame.new(0, 0, -(distance * 0.5))
+	tracer.Parent = workspace
+
+	if emitFlash ~= false then
+		createMuzzleFlash(attackerUserId, tracerOrigin, color)
+	end
+
+	TweenService:Create(tracer, TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Transparency = 1,
+		Size = Vector3.new(0.05, 0.05, distance),
+	}):Play()
+
+	Debris:AddItem(tracer, 0.1)
 end
 
 local function createExplosionVfx(position, color, radius)
@@ -640,6 +819,52 @@ local function showEmptyPopup(attackerUserId)
 	end)
 end
 
+local function showReloadPopup(attackerUserId, text, bgColor, holdSeconds)
+	if attackerUserId ~= localPlayer.UserId then
+		return
+	end
+
+	reloadToken += 1
+	local token = reloadToken
+
+	headshotLabel.Text = text
+	headshotLabel.BackgroundColor3 = bgColor
+	headshotLabel.Visible = true
+	headshotLabel.BackgroundTransparency = 0.2
+	headshotLabel.TextTransparency = 0
+	headshotStroke.Transparency = 0
+	headshotLabel.Position = UDim2.fromScale(0.5, 0.2)
+
+	local inTween = TweenService:Create(headshotLabel, TweenInfo.new(0.08, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+		Position = UDim2.fromScale(0.5, 0.18),
+		BackgroundTransparency = 0.12,
+	})
+	inTween:Play()
+
+	task.delay(holdSeconds, function()
+		if token ~= reloadToken then
+			return
+		end
+		local outTween = TweenService:Create(headshotLabel, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+			BackgroundTransparency = 1,
+			TextTransparency = 1,
+		})
+		local strokeTween = TweenService:Create(headshotStroke, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+			Transparency = 1,
+		})
+		outTween:Play()
+		strokeTween:Play()
+		outTween.Completed:Connect(function()
+			if token ~= reloadToken then
+				return
+			end
+			headshotLabel.Visible = false
+			headshotLabel.Text = "HEADSHOT"
+			headshotLabel.BackgroundColor3 = Color3.fromRGB(120, 22, 22)
+		end)
+	end)
+end
+
 feedbackRemote.OnClientEvent:Connect(function(payload)
 	if typeof(payload) ~= "table" then
 		return
@@ -657,17 +882,17 @@ feedbackRemote.OnClientEvent:Connect(function(payload)
 			local tracerEnd = typeof(payload.endPosition) == "Vector3"
 				and payload.endPosition
 				or (payload.origin + (payload.direction * 120))
-			createBulletTracerVfx(payload.origin, tracerEnd, color)
+			createBulletTracerVfx(payload.origin, tracerEnd, color, payload.attackerUserId)
 			playSound(PISTOL_SHOT_SOUND_ID, payload.origin)
 			doLocalCameraKick(payload.attackerUserId)
 			playPistolRecoilAnimation(payload.attackerUserId)
 			return
 		end
-		if category == "ar" then
+		if isAutoGunCategory(category) then
 			local tracerEnd = typeof(payload.endPosition) == "Vector3"
 				and payload.endPosition
 				or (payload.origin + (payload.direction * 300))
-			createBulletTracerVfx(payload.origin, tracerEnd, color)
+			createBulletTracerVfx(payload.origin, tracerEnd, color, payload.attackerUserId)
 			playSound(AR_SHOT_SOUND_ID, payload.origin)
 			doLocalCameraKick(payload.attackerUserId)
 			playARRecoilAnimation(payload.attackerUserId)
@@ -677,7 +902,7 @@ feedbackRemote.OnClientEvent:Connect(function(payload)
 			local tracerEnd = typeof(payload.endPosition) == "Vector3"
 				and payload.endPosition
 				or (payload.origin + (payload.direction * 800))
-			createBulletTracerVfx(payload.origin, tracerEnd, color)
+			createBulletTracerVfx(payload.origin, tracerEnd, color, payload.attackerUserId)
 			playSound(SNIPER_SHOT_SOUND_ID, payload.origin)
 			doLocalCameraKick(payload.attackerUserId)
 			playSniperRecoilAnimation(payload.attackerUserId)
@@ -688,6 +913,7 @@ feedbackRemote.OnClientEvent:Connect(function(payload)
 			local spreadAngle = typeof(payload.spread) == "number" and payload.spread or 0.14
 			local rightVec = (Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame.RightVector) or Vector3.new(1,0,0)
 			local upVec = (Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame.UpVector) or Vector3.new(0,1,0)
+			local emittedFlash = false
 			for _ = 1, pelletCount do
 				local offsetX = (math.random() * 2 - 1) * spreadAngle
 				local offsetY = (math.random() * 2 - 1) * spreadAngle
@@ -696,7 +922,8 @@ feedbackRemote.OnClientEvent:Connect(function(payload)
 					dir = dir.Unit
 				end
 				local tracerEnd = payload.origin + dir * 80
-				createBulletTracerVfx(payload.origin, tracerEnd, color)
+				createBulletTracerVfx(payload.origin, tracerEnd, color, payload.attackerUserId, not emittedFlash)
+				emittedFlash = true
 			end
 			playSound(SHOTGUN_SHOT_SOUND_ID, payload.origin)
 			doLocalCameraKick(payload.attackerUserId)
@@ -704,7 +931,7 @@ feedbackRemote.OnClientEvent:Connect(function(payload)
 			return
 		end
 		if category == "grenade" then
-			createBulletTracerVfx(payload.origin, payload.origin + (payload.direction * 10), color)
+			createBulletTracerVfx(payload.origin, payload.origin + (payload.direction * 10), color, payload.attackerUserId)
 			playSound(GRENADE_THROW_SOUND_ID, payload.origin)
 			doLocalCameraKick(payload.attackerUserId)
 			return
@@ -746,6 +973,16 @@ feedbackRemote.OnClientEvent:Connect(function(payload)
 	if eventType == "weaponEmpty" then
 		playSound(EMPTY_SOUND_ID, workspace.CurrentCamera and workspace.CurrentCamera.CFrame.Position or Vector3.zero)
 		showEmptyPopup(payload.attackerUserId)
+		return
+	end
+
+	if eventType == "reloadStart" then
+		showReloadPopup(payload.attackerUserId, "RELOADING", Color3.fromRGB(38, 74, 112), 0.3)
+		return
+	end
+
+	if eventType == "reloadComplete" then
+		showReloadPopup(payload.attackerUserId, "RELOADED", Color3.fromRGB(32, 96, 58), 0.25)
 		return
 	end
 

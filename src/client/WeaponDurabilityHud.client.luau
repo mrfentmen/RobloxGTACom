@@ -3,6 +3,7 @@ local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local InventoryConfig = require(ReplicatedStorage.Shared.InventoryConfig)
+local FishingConfig = require(ReplicatedStorage.Shared.FishingConfig)
 
 local localPlayer = Players.LocalPlayer
 local playerGui = localPlayer:WaitForChild("PlayerGui")
@@ -127,19 +128,29 @@ local function resolveItemIdFromTool(tool)
 		or normalizeItemId(tool.Name)
 end
 
-local function getWeaponData(tool)
+local function getDurableToolData(tool)
 	if not tool then
 		return nil
 	end
 
 	local itemId = resolveItemIdFromTool(tool)
-	if not itemId or not InventoryConfig.isWeaponItem(itemId) then
+	if not itemId then
+		return nil
+	end
+
+	local isWeapon = InventoryConfig.isWeaponItem(itemId)
+	local isRod = FishingConfig.isRodItemId(itemId)
+	if not isWeapon and not isRod then
 		return nil
 	end
 
 	local maxDurability = tool:GetAttribute("MaxDurability")
 	if typeof(maxDurability) ~= "number" or maxDurability <= 0 then
-		maxDurability = InventoryConfig.getWeaponMaxDurability(itemId)
+		if isWeapon then
+			maxDurability = InventoryConfig.getWeaponMaxDurability(itemId)
+		else
+			maxDurability = FishingConfig.getRodMaxDurability(itemId)
+		end
 	end
 	maxDurability = math.max(1, math.floor(maxDurability))
 
@@ -156,6 +167,7 @@ local function getWeaponData(tool)
 	return {
 		itemId = itemId,
 		name = InventoryConfig.getDisplayName(itemId),
+		kind = isWeapon and "weapon" or "rod",
 		durability = durability,
 		maxDurability = maxDurability,
 		ratio = ratio,
@@ -182,10 +194,10 @@ local function applyBarVisual(ratio, isBroken)
 end
 
 local function renderCurrentWeapon()
-	local info = getWeaponData(currentTool)
+	local info = getDurableToolData(currentTool)
 	if not info then
-		titleLabel.Text = "No Weapon Equipped"
-		detailLabel.Text = "Equip a weapon, then press V to hide"
+		titleLabel.Text = "No Durable Tool Equipped"
+		detailLabel.Text = "Equip a weapon or fishing rod, then press V to hide"
 		barText.Text = "0%"
 		applyBarVisual(0, true)
 		return
@@ -194,7 +206,11 @@ local function renderCurrentWeapon()
 	local percent = math.floor((info.ratio * 100) + 0.5)
 	titleLabel.Text = string.format("%s Durability", info.name)
 	if info.isBroken then
-		detailLabel.Text = "BROKEN - Repair at vendor"
+		if info.kind == "rod" then
+			detailLabel.Text = "BROKEN - Replace or repair the rod"
+		else
+			detailLabel.Text = "BROKEN - Repair at vendor"
+		end
 	else
 		detailLabel.Text = "Press V to hide"
 	end

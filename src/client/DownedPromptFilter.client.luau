@@ -9,7 +9,7 @@ local InventoryRemotes = require(ReplicatedStorage.Shared.InventoryRemotes)
 local localPlayer = Players.LocalPlayer
 
 -- These are never shown to the owning player
-local ALWAYS_HIDDEN = { CarryPrompt = true, StompPrompt = true, RevivePrompt = true }
+local ALWAYS_HIDDEN = { CarryPrompt = true, StompPrompt = true, RevivePrompt = true, PickpocketPrompt = true }
 
 local currentInventory = {} -- { [itemId] = amount }
 

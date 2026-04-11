@@ -66,6 +66,19 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		return
 	end
 
+	if input.KeyCode == Enum.KeyCode.R or input.KeyCode == Enum.KeyCode.ButtonX then
+		if localPlayer:GetAttribute("IsDowned") == true then
+			return
+		end
+		if not getEquippedShotgun() then
+			return
+		end
+		actionRemote:FireServer({
+			action = "ReloadWeapon",
+		})
+		return
+	end
+
 	local isShootInput = input.UserInputType == Enum.UserInputType.MouseButton1
 		or input.UserInputType == Enum.UserInputType.Touch
 		or input.KeyCode == Enum.KeyCode.ButtonR2

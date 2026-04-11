@@ -15,23 +15,23 @@ local WEAPON_PROFILES = {
 	sword = { damage = 32, range = 9, cooldown = 0.34, coneDot = 0.1, lunge = 18, knockback = 54, knockUp = 16 },
 	blunt = { damage = 20, range = 8, cooldown = 0.31, coneDot = 0.15, lunge = 15, knockback = 58, knockUp = 18 },
 	sandal = { damage = 12, range = 6.5, cooldown = 0.25, coneDot = 0.25, lunge = 12, knockback = 30, knockUp = 8 },
-	pistol = { damage = 18, range = 240, cooldown = 0.2, ammoItemId = "pistolammo", knockback = 10, knockUp = 3 },
-	glock = { damage = 18, range = 240, cooldown = 0.2, ammoItemId = "pistolammo", knockback = 10, knockUp = 3 },
-	deserteagle = { damage = 40, range = 240, cooldown = 0.35, ammoItemId = "pistolammo", knockback = 20, knockUp = 5 },
-	revolver = { damage = 35, range = 240, cooldown = 0.3, ammoItemId = "pistolammo", knockback = 18, knockUp = 5 },
-	m1911 = { damage = 25, range = 240, cooldown = 0.22, ammoItemId = "pistolammo", knockback = 12, knockUp = 3 },
-	silencedpistol = { damage = 20, range = 220, cooldown = 0.25, ammoItemId = "pistolammo", knockback = 8, knockUp = 2 },
-	uzi = { damage = 12, range = 200, cooldown = 0.12, ammoItemId = "smgammo", knockback = 6, knockUp = 2 },
-	mp5 = { damage = 15, range = 220, cooldown = 0.12, ammoItemId = "smgammo", knockback = 7, knockUp = 2 },
-	tec9 = { damage = 14, range = 210, cooldown = 0.13, ammoItemId = "smgammo", knockback = 6, knockUp = 2 },
-	pump = { damage = 50, range = 90, cooldown = 0.9, ammoItemId = "shotgunammo", knockback = 28, knockUp = 8 },
-	tactical = { damage = 35, pellets = 8, spread = 0.14, range = 90, cooldown = 0.75, ammoItemId = "shotgunammo", knockback = 22, knockUp = 6 },
-	doublebarrel = { damage = 50, pellets = 2, spread = 0.2, range = 85, cooldown = 1.0, ammoItemId = "shotgunammo", knockback = 30, knockUp = 8 },
-	m4a1 = { damage = 18, range = 300, cooldown = 0.09, ammoItemId = "rifleammo", knockback = 8, knockUp = 2 },
-	ak47 = { damage = 20, range = 310, cooldown = 0.1, ammoItemId = "rifleammo", knockback = 9, knockUp = 2 },
-	scarl = { damage = 25, range = 320, cooldown = 0.11, ammoItemId = "rifleammo", knockback = 11, knockUp = 3 },
-	ar = { damage = 18, range = 300, cooldown = 0.09, ammoItemId = "arammo", knockback = 8, knockUp = 2 },
-	sniper = { damage = 90, range = 800, cooldown = 1.6, ammoItemId = "sniperAmmo", knockback = 40, knockUp = 8 },
+	pistol = { damage = 18, range = 240, cooldown = 0.2, ammoItemId = "pistolammo", knockback = 10, knockUp = 3, magazineSize = 12, reloadTime = 1.35 },
+	glock = { damage = 18, range = 240, cooldown = 0.2, ammoItemId = "pistolammo", knockback = 10, knockUp = 3, magazineSize = 17, reloadTime = 1.3 },
+	deserteagle = { damage = 40, range = 240, cooldown = 0.35, ammoItemId = "pistolammo", knockback = 20, knockUp = 5, magazineSize = 7, reloadTime = 1.65 },
+	revolver = { damage = 35, range = 240, cooldown = 0.3, ammoItemId = "pistolammo", knockback = 18, knockUp = 5, magazineSize = 6, reloadTime = 1.8 },
+	m1911 = { damage = 25, range = 240, cooldown = 0.22, ammoItemId = "pistolammo", knockback = 12, knockUp = 3, magazineSize = 8, reloadTime = 1.45 },
+	silencedpistol = { damage = 20, range = 220, cooldown = 0.25, ammoItemId = "pistolammo", knockback = 8, knockUp = 2, magazineSize = 15, reloadTime = 1.4 },
+	uzi = { damage = 12, range = 200, cooldown = 0.12, ammoItemId = "smgammo", knockback = 6, knockUp = 2, magazineSize = 25, reloadTime = 1.7 },
+	mp5 = { damage = 15, range = 220, cooldown = 0.12, ammoItemId = "smgammo", knockback = 7, knockUp = 2, magazineSize = 30, reloadTime = 1.85 },
+	tec9 = { damage = 14, range = 210, cooldown = 0.13, ammoItemId = "smgammo", knockback = 6, knockUp = 2, magazineSize = 20, reloadTime = 1.6 },
+	pump = { damage = 50, range = 90, cooldown = 0.9, ammoItemId = "shotgunammo", knockback = 28, knockUp = 8, magazineSize = 6, reloadTime = 2.1 },
+	tactical = { damage = 35, pellets = 8, spread = 0.14, range = 90, cooldown = 0.75, ammoItemId = "shotgunammo", knockback = 22, knockUp = 6, magazineSize = 8, reloadTime = 2.0 },
+	doublebarrel = { damage = 50, pellets = 2, spread = 0.2, range = 85, cooldown = 1.0, ammoItemId = "shotgunammo", knockback = 30, knockUp = 8, magazineSize = 2, reloadTime = 1.75 },
+	m4a1 = { damage = 18, range = 300, cooldown = 0.09, ammoItemId = "rifleammo", knockback = 8, knockUp = 2, magazineSize = 30, reloadTime = 2.0 },
+	ak47 = { damage = 20, range = 310, cooldown = 0.1, ammoItemId = "rifleammo", knockback = 9, knockUp = 2, magazineSize = 30, reloadTime = 2.2 },
+	scarl = { damage = 25, range = 320, cooldown = 0.11, ammoItemId = "rifleammo", knockback = 11, knockUp = 3, magazineSize = 20, reloadTime = 2.05 },
+	ar = { damage = 18, range = 300, cooldown = 0.09, ammoItemId = "arammo", knockback = 8, knockUp = 2, magazineSize = 30, reloadTime = 2.0 },
+	sniper = { damage = 90, range = 800, cooldown = 1.6, ammoItemId = "sniperAmmo", knockback = 40, knockUp = 8, magazineSize = 5, reloadTime = 2.6 },
 	grenade = { maxDamage = 100, radius = 22, cooldown = 1.2, throwSpeed = 88, fuseSeconds = 1.7 },
 	molotov = { damagePerSecond = 10, duration = 7, radius = 20, cooldown = 1.8, throwSpeed = 85, fuseSeconds = 0.5 },
 	brick = { maxDamage = 30, radius = 15, cooldown = 0.8, throwSpeed = 80, fuseSeconds = 0 },
@@ -339,6 +339,167 @@ local function getEquippedWeaponTool(player)
 	return nil
 end
 
+local function isGunCategory(category)
+	local profile = WEAPON_PROFILES[category]
+	return profile ~= nil and typeof(profile.ammoItemId) == "string"
+end
+
+local function getMagazineCapacity(category)
+	local profile = WEAPON_PROFILES[category]
+	if not profile or typeof(profile.magazineSize) ~= "number" then
+		return 1
+	end
+	return math.max(1, math.floor(profile.magazineSize))
+end
+
+local function getReloadSeconds(category)
+	local profile = WEAPON_PROFILES[category]
+	if not profile or typeof(profile.reloadTime) ~= "number" then
+		return 1.5
+	end
+	return math.max(0.15, profile.reloadTime)
+end
+
+local function getToolMagazineState(tool, category)
+	local capacity = getMagazineCapacity(category)
+	if not tool or not tool:IsA("Tool") then
+		return 0, capacity
+	end
+
+	tool:SetAttribute("MagCapacity", capacity)
+
+	local ammoInMag = tool:GetAttribute("AmmoInMag")
+	if typeof(ammoInMag) ~= "number" then
+		ammoInMag = capacity
+		tool:SetAttribute("AmmoInMag", ammoInMag)
+	end
+
+	ammoInMag = math.clamp(math.floor(ammoInMag), 0, capacity)
+	tool:SetAttribute("AmmoInMag", ammoInMag)
+	return ammoInMag, capacity
+end
+
+local function setToolAmmoInMag(tool, amount, category)
+	if not tool or not tool:IsA("Tool") then
+		return
+	end
+	local capacity = getMagazineCapacity(category)
+	local clamped = math.clamp(math.floor(amount), 0, capacity)
+	tool:SetAttribute("MagCapacity", capacity)
+	tool:SetAttribute("AmmoInMag", clamped)
+end
+
+local function isToolReloading(tool)
+	return tool and tool:GetAttribute("IsReloading") == true
+end
+
+local function setToolReloading(tool, value)
+	if not tool or not tool:IsA("Tool") then
+		return
+	end
+	tool:SetAttribute("IsReloading", value == true)
+	if value ~= true then
+		tool:SetAttribute("ReloadFinishAt", nil)
+	end
+end
+
+local function beginToolReload(tool, finishAt)
+	if not tool or not tool:IsA("Tool") then
+		return
+	end
+	tool:SetAttribute("IsReloading", true)
+	tool:SetAttribute("ReloadFinishAt", finishAt)
+end
+
+local function performReload(attacker, tool, category)
+	if not isAliveAndActive(attacker) or not tool or not tool:IsA("Tool") then
+		return
+	end
+	if not isGunCategory(category) then
+		return
+	end
+	if isToolReloading(tool) then
+		return
+	end
+
+	local profile = WEAPON_PROFILES[category]
+	local ammoItemId = profile and profile.ammoItemId
+	if typeof(ammoItemId) ~= "string" then
+		return
+	end
+
+	local ammoInMag, capacity = getToolMagazineState(tool, category)
+	if ammoInMag >= capacity then
+		return
+	end
+
+	local reserveAmmo = InventoryService.GetCarriedCount(attacker, ammoItemId)
+	if reserveAmmo <= 0 then
+		emitFeedback({
+			eventType = "weaponEmpty",
+			category = category,
+			attackerUserId = attacker.UserId,
+		})
+		return
+	end
+
+	local reloadSeconds = getReloadSeconds(category)
+	local now = os.clock()
+	local finishAt = now + reloadSeconds
+
+	beginToolReload(tool, finishAt)
+	lastAttackAt[attacker.UserId] = math.max(lastAttackAt[attacker.UserId] or 0, finishAt)
+
+	emitFeedback({
+		eventType = "reloadStart",
+		category = category,
+		attackerUserId = attacker.UserId,
+		duration = reloadSeconds,
+	})
+
+	task.delay(reloadSeconds, function()
+		if not tool or not tool.Parent then
+			return
+		end
+
+		local currentTool = getEquippedWeaponTool(attacker)
+		if currentTool ~= tool then
+			setToolReloading(tool, false)
+			return
+		end
+
+		if not isGunCategory(category) then
+			setToolReloading(tool, false)
+			return
+		end
+
+		local currentAmmo, maxAmmo = getToolMagazineState(tool, category)
+		local needed = math.max(0, maxAmmo - currentAmmo)
+		if needed <= 0 then
+			setToolReloading(tool, false)
+			return
+		end
+
+		local reserveNow = InventoryService.GetCarriedCount(attacker, ammoItemId)
+		local toLoad = math.min(needed, reserveNow)
+		if toLoad > 0 then
+			local consumed = InventoryService.TryConsumeCarried(attacker, ammoItemId, toLoad)
+			if consumed then
+				setToolAmmoInMag(tool, currentAmmo + toLoad, category)
+			end
+		end
+
+		setToolReloading(tool, false)
+
+		emitFeedback({
+			eventType = "reloadComplete",
+			category = category,
+			attackerUserId = attacker.UserId,
+			ammoInMag = tool:GetAttribute("AmmoInMag"),
+		})
+	end)
+end
+
 local function scoreMuzzleName(rawName)
 	if typeof(rawName) ~= "string" then
 		return -1
@@ -401,7 +562,7 @@ local function getBestMuzzleAttachmentPosition(container)
 		end
 	end
 
-	if bestAttachment and bestScore >= 0 then
+	if bestAttachment and bestScore >= 100 then
 		return bestAttachment.WorldPosition
 	end
 
@@ -426,7 +587,7 @@ local function getBestMuzzlePart(container)
 		end
 	end
 
-	if bestPart and bestScore >= 0 then
+	if bestPart and bestScore >= 100 then
 		return bestPart
 	end
 
@@ -467,9 +628,12 @@ local function getToolMuzzlePosition(tool, root)
 	return root.Position + (root.CFrame.LookVector * 2)
 end
 
-local function performPistolShot(attacker, tool, itemId, aimPosition)
+local function performPistolShot(attacker, tool, itemId, aimPosition, aimDirection)
 	local profile = WEAPON_PROFILES.pistol
 	if not isAliveAndActive(attacker) then
+		return
+	end
+	if isToolReloading(tool) then
 		return
 	end
 
@@ -478,8 +642,8 @@ local function performPistolShot(attacker, tool, itemId, aimPosition)
 		return
 	end
 
-	local ammoItemId = profile.ammoItemId
-	if typeof(ammoItemId) == "string" and not InventoryService.TryConsumeCarried(attacker, ammoItemId, 1) then
+	local ammoInMag = getToolMagazineState(tool, "pistol")
+	if ammoInMag <= 0 then
 		emitFeedback({
 			eventType = "weaponEmpty",
 			category = "pistol",
@@ -487,6 +651,7 @@ local function performPistolShot(attacker, tool, itemId, aimPosition)
 		})
 		return
 	end
+	setToolAmmoInMag(tool, ammoInMag - 1, "pistol")
 
 	if not consumeWeaponDurability(attacker, tool, itemId or "") then
 		return
@@ -501,7 +666,11 @@ local function performPistolShot(attacker, tool, itemId, aimPosition)
 
 	local origin = getToolMuzzlePosition(tool, attackerRoot)
 	local shootDirection = attackerRoot.CFrame.LookVector
-	if typeof(aimPosition) == "Vector3" then
+	local usedAimDirection = false
+	if typeof(aimDirection) == "Vector3" and aimDirection.Magnitude > 0.001 then
+		shootDirection = aimDirection.Unit
+		usedAimDirection = true
+	elseif typeof(aimPosition) == "Vector3" then
 		local desired = aimPosition - origin
 		if desired.Magnitude > 0.01 then
 			shootDirection = desired.Unit
@@ -509,7 +678,7 @@ local function performPistolShot(attacker, tool, itemId, aimPosition)
 	end
 
 	local flatFacing = attackerRoot.CFrame.LookVector
-	if flatFacing:Dot(shootDirection) < -0.2 then
+	if not usedAimDirection and flatFacing:Dot(shootDirection) < -0.2 then
 		shootDirection = flatFacing
 	end
 
@@ -576,14 +745,17 @@ local function performShotgunShot(attacker, tool, itemId, aimPosition)
 	if not isAliveAndActive(attacker) then
 		return
 	end
+	if isToolReloading(tool) then
+		return
+	end
 
 	local now = os.clock()
 	if now < (lastAttackAt[attacker.UserId] or 0) then
 		return
 	end
 
-	local ammoItemId = profile.ammoItemId
-	if typeof(ammoItemId) == "string" and not InventoryService.TryConsumeCarried(attacker, ammoItemId, 1) then
+	local ammoInMag = getToolMagazineState(tool, weaponType)
+	if ammoInMag <= 0 then
 		emitFeedback({
 			eventType = "weaponEmpty",
 			category = "shotgun",
@@ -591,6 +763,7 @@ local function performShotgunShot(attacker, tool, itemId, aimPosition)
 		})
 		return
 	end
+	setToolAmmoInMag(tool, ammoInMag - 1, weaponType)
 
 	if not consumeWeaponDurability(attacker, tool, itemId or "") then
 		return
@@ -687,9 +860,12 @@ local function performShotgunShot(attacker, tool, itemId, aimPosition)
 	end
 end
 
-local function performHitscanShot(attacker, tool, itemId, aimPosition, category)
+local function performHitscanShot(attacker, tool, itemId, aimPosition, aimDirection, category)
 	local profile = WEAPON_PROFILES[category]
 	if not profile or not isAliveAndActive(attacker) then
+		return
+	end
+	if isToolReloading(tool) then
 		return
 	end
 
@@ -698,8 +874,8 @@ local function performHitscanShot(attacker, tool, itemId, aimPosition, category)
 		return
 	end
 
-	local ammoItemId = profile.ammoItemId
-	if typeof(ammoItemId) == "string" and not InventoryService.TryConsumeCarried(attacker, ammoItemId, 1) then
+	local ammoInMag = getToolMagazineState(tool, category)
+	if ammoInMag <= 0 then
 		emitFeedback({
 			eventType = "weaponEmpty",
 			category = category,
@@ -707,6 +883,7 @@ local function performHitscanShot(attacker, tool, itemId, aimPosition, category)
 		})
 		return
 	end
+	setToolAmmoInMag(tool, ammoInMag - 1, category)
 
 	if not consumeWeaponDurability(attacker, tool, itemId or "") then
 		return
@@ -721,13 +898,17 @@ local function performHitscanShot(attacker, tool, itemId, aimPosition, category)
 
 	local origin = getToolMuzzlePosition(tool, attackerRoot)
 	local shootDirection = attackerRoot.CFrame.LookVector
-	if typeof(aimPosition) == "Vector3" then
+	local usedAimDirection = false
+	if typeof(aimDirection) == "Vector3" and aimDirection.Magnitude > 0.001 then
+		shootDirection = aimDirection.Unit
+		usedAimDirection = true
+	elseif typeof(aimPosition) == "Vector3" then
 		local desired = aimPosition - origin
 		if desired.Magnitude > 0.01 then
 			shootDirection = desired.Unit
 		end
 	end
-	if attackerRoot.CFrame.LookVector:Dot(shootDirection) < -0.2 then
+	if not usedAimDirection and attackerRoot.CFrame.LookVector:Dot(shootDirection) < -0.2 then
 		shootDirection = attackerRoot.CFrame.LookVector
 	end
 
@@ -780,12 +961,12 @@ local function performHitscanShot(attacker, tool, itemId, aimPosition, category)
 	end
 end
 
-local function performARShot(attacker, tool, itemId, aimPosition)
-	performHitscanShot(attacker, tool, itemId, aimPosition, "ar")
+local function performARShot(attacker, tool, itemId, aimPosition, aimDirection, category)
+	performHitscanShot(attacker, tool, itemId, aimPosition, aimDirection, category)
 end
 
-local function performSniperShot(attacker, tool, itemId, aimPosition)
-	performHitscanShot(attacker, tool, itemId, aimPosition, "sniper")
+local function performSniperShot(attacker, tool, itemId, aimPosition, aimDirection)
+	performHitscanShot(attacker, tool, itemId, aimPosition, aimDirection, "sniper")
 end
 
 local function performGrenadeThrow(attacker, tool, itemId, aimPosition)
@@ -1207,6 +1388,11 @@ local function bindTool(player, tool)
 	end
 
 	ensureMuzzleAttachment(tool)
+	local category = inferWeaponCategoryFromTool(tool)
+	if category and isGunCategory(category) then
+		getToolMagazineState(tool, category)
+		setToolReloading(tool, false)
+	end
 
 	local playerConnections = toolConnections[player.UserId]
 	if not playerConnections then
@@ -1310,7 +1496,7 @@ local function handleAction(player, payload)
 		if inferWeaponCategoryFromTool(tool) ~= "pistol" then
 			return
 		end
-		performPistolShot(player, tool, resolveToolItemId(tool), payload.aimPosition)
+		performPistolShot(player, tool, resolveToolItemId(tool), payload.aimPosition, payload.aimDirection)
 		return
 	end
 
@@ -1338,10 +1524,11 @@ local function handleAction(player, payload)
 		if not tool then
 			return
 		end
-		if inferWeaponCategoryFromTool(tool) ~= "ar" then
+		local category = inferWeaponCategoryFromTool(tool)
+		if category ~= "ar" and category ~= "m4a1" and category ~= "ak47" and category ~= "scarl" and category ~= "uzi" and category ~= "mp5" and category ~= "tec9" then
 			return
 		end
-		performARShot(player, tool, resolveToolItemId(tool), payload.aimPosition)
+		performARShot(player, tool, resolveToolItemId(tool), payload.aimPosition, payload.aimDirection, category)
 		return
 	end
 
@@ -1356,7 +1543,23 @@ local function handleAction(player, payload)
 		if inferWeaponCategoryFromTool(tool) ~= "sniper" then
 			return
 		end
-		performSniperShot(player, tool, resolveToolItemId(tool), payload.aimPosition)
+		performSniperShot(player, tool, resolveToolItemId(tool), payload.aimPosition, payload.aimDirection)
+		return
+	end
+
+	if payload.action == "ReloadWeapon" then
+		if player:GetAttribute("IsBlocking") == true then
+			return
+		end
+		local tool = getEquippedWeaponTool(player)
+		if not tool then
+			return
+		end
+		local category = inferWeaponCategoryFromTool(tool)
+		if not category or not isGunCategory(category) then
+			return
+		end
+		performReload(player, tool, category)
 		return
 	end
 

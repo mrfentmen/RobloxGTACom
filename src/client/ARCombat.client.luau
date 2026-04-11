@@ -15,6 +15,16 @@ local LOCAL_AR_COOLDOWN = 0.075
 local nextShotAt = 0
 local isTriggerHeld = false
 
+local SUPPORTED_AR_CATEGORIES = {
+	ar = true,
+	m4a1 = true,
+	ak47 = true,
+	scarl = true,
+	uzi = true,
+	mp5 = true,
+	tec9 = true,
+}
+
 local function normalizeItemId(raw)
 	if typeof(raw) ~= "string" then
 		return nil
@@ -25,6 +35,13 @@ local function normalizeItemId(raw)
 		return nil
 	end
 	return trimmed
+end
+
+local function isSupportedARCategory(itemId)
+	if typeof(itemId) ~= "string" then
+		return false
+	end
+	return SUPPORTED_AR_CATEGORIES[itemId] == true
 end
 
 local function getEquippedAR()
@@ -38,7 +55,7 @@ local function getEquippedAR()
 			local itemId = normalizeItemId(child:GetAttribute("ItemId"))
 				or normalizeItemId(child:GetAttribute("InventoryItemId"))
 				or normalizeItemId(child.Name)
-			if itemId == "ar" then
+			if isSupportedARCategory(itemId) then
 				return child
 			end
 		end
@@ -47,17 +64,24 @@ local function getEquippedAR()
 	return nil
 end
 
-local function getAimPosition()
-	if mouse and mouse.Hit then
-		return mouse.Hit.Position
-	end
-
+local function getAimRay(maxDistance)
 	local camera = Workspace.CurrentCamera
-	if camera then
-		return camera.CFrame.Position + (camera.CFrame.LookVector * 300)
+	if not camera then
+		return nil, nil
 	end
 
-	return nil
+	local viewport = camera.ViewportSize
+	local cursorX = (mouse and mouse.X) or (viewport.X * 0.5)
+	local cursorY = (mouse and mouse.Y) or (viewport.Y * 0.5)
+	local ray = camera:ViewportPointToRay(cursorX, cursorY)
+
+	local direction = ray.Direction
+	if direction.Magnitude <= 0.001 then
+		direction = camera.CFrame.LookVector
+	end
+	direction = direction.Unit
+
+	return ray.Origin + (direction * maxDistance), direction
 end
 
 local function tryFireOnce()
@@ -73,10 +97,12 @@ local function tryFireOnce()
 		return
 	end
 	nextShotAt = now + LOCAL_AR_COOLDOWN
+	local aimPosition, aimDirection = getAimRay(300)
 
 	actionRemote:FireServer({
 		action = "ShootAR",
-		aimPosition = getAimPosition(),
+		aimPosition = aimPosition,
+		aimDirection = aimDirection,
 	})
 end
 
@@ -95,6 +121,19 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		return
 	end
 	if UserInputService:GetFocusedTextBox() then
+		return
+	end
+
+	if input.KeyCode == Enum.KeyCode.R or input.KeyCode == Enum.KeyCode.ButtonX then
+		if localPlayer:GetAttribute("IsDowned") == true then
+			return
+		end
+		if not getEquippedAR() then
+			return
+		end
+		actionRemote:FireServer({
+			action = "ReloadWeapon",
+		})
 		return
 	end
 

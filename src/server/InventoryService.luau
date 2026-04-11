@@ -7,6 +7,8 @@ local RunService = game:GetService("RunService")
 local CollectionService = game:GetService("CollectionService")
 
 local InventoryConfig = require(ReplicatedStorage.Shared.InventoryConfig)
+local FishingConfig = require(ReplicatedStorage.Shared.FishingConfig)
+local BurglaryConfig = require(ReplicatedStorage.Shared.BurglaryConfig)
 local InventoryRemotes = require(ReplicatedStorage.Shared.InventoryRemotes)
 local AdminConfig = require(ReplicatedStorage.Shared.AdminConfig)
 local DownedService = require(script.Parent.DownedService)
@@ -21,6 +23,9 @@ local BANDAGE_HEAL_AMOUNT = 50
 local BANDAGE_ITEM_ID = "bandage"
 local MAX_DROP_STACK = 10
 local SAFE_TAG = "Safe"
+local SAFE_TEST_TAG = "TestSafe"
+local TEST_SAFE_OWNER_USER_ID = BurglaryConfig.TEST_SAFE_OWNER_USER_ID or 123456789
+local TEST_SAFE_OWNER_NAME = BurglaryConfig.TEST_SAFE_OWNER_NAME or "testsafe"
 local SAFE_ACCESS_SECONDS = 120
 local WEAPON_VENDOR_TAG = "WeaponVendor"
 local VENDOR_ACCESS_SECONDS = 120
@@ -33,6 +38,8 @@ local isDirty = {}
 local deathConnections = {}
 local safeAccessUntil = {}
 local safeAccessTarget = {}
+local safeExternalAccessUntil = {}
+local safeExternalAccessTarget = {}
 local safeOwnerByInstance = {}
 local safePromptConnections = {}
 local vendorAccessUntil = {}
@@ -134,6 +141,20 @@ local function sanitizeWeaponMeta(rawMeta)
 		return output
 	end
 
+	local function isDurableItem(itemId)
+		return InventoryConfig.isWeaponItem(itemId) or FishingConfig.isRodItemId(itemId)
+	end
+
+	local function getDurableMax(itemId)
+		if InventoryConfig.isWeaponItem(itemId) then
+			return InventoryConfig.getWeaponMaxDurability(itemId)
+		end
+		if FishingConfig.isRodItemId(itemId) then
+			return FishingConfig.getRodMaxDurability(itemId)
+		end
+		return 100
+	end
+
 	local function clampLocal(itemId, durability, maxDurability)
 		local maxDur = maxDurability
 		if typeof(maxDur) ~= "number" or maxDur <= 0 then
@@ -154,8 +175,8 @@ local function sanitizeWeaponMeta(rawMeta)
 	end
 
 	for itemId, meta in pairs(rawMeta) do
-		if typeof(itemId) == "string" and InventoryConfig.isWeaponItem(itemId) and typeof(meta) == "table" then
-			local maxDurability = clampLocal(itemId, meta.maxDurability, InventoryConfig.getWeaponMaxDurability(itemId))
+		if typeof(itemId) == "string" and isDurableItem(itemId) and typeof(meta) == "table" then
+			local maxDurability = clampLocal(itemId, meta.maxDurability, getDurableMax(itemId))
 			local durability = clampLocal(itemId, meta.durability, maxDurability)
 			output[itemId] = {
 				maxDurability = maxDurability,
@@ -237,7 +258,13 @@ end
 local function clampWeaponDurability(itemId, durability, maxDurability)
 	local maxDur = maxDurability
 	if typeof(maxDur) ~= "number" or maxDur <= 0 then
-		maxDur = InventoryConfig.getWeaponMaxDurability(itemId)
+		if InventoryConfig.isWeaponItem(itemId) then
+			maxDur = InventoryConfig.getWeaponMaxDurability(itemId)
+		elseif FishingConfig.isRodItemId(itemId) then
+			maxDur = FishingConfig.getRodMaxDurability(itemId)
+		else
+			maxDur = 100
+		end
 	end
 
 	local value = durability
@@ -255,7 +282,7 @@ local function clampWeaponDurability(itemId, durability, maxDurability)
 end
 
 local function applyWeaponStatsToTool(tool, itemId, durability, maxDurability)
-	if not InventoryConfig.isWeaponItem(itemId) then
+	if not InventoryConfig.isWeaponItem(itemId) and not FishingConfig.isRodItemId(itemId) then
 		return
 	end
 
@@ -264,21 +291,27 @@ local function applyWeaponStatsToTool(tool, itemId, durability, maxDurability)
 		maxDur = InventoryConfig.getWeaponMaxDurability(itemId)
 	end
 	local currentDur = clampWeaponDurability(itemId, durability, maxDur)
-	local currentValue = InventoryConfig.getWeaponValueForDurability(itemId, currentDur, maxDur)
 
 	tool:SetAttribute("MaxDurability", maxDur)
 	tool:SetAttribute("Durability", currentDur)
-	tool:SetAttribute("BaseValue", InventoryConfig.getWeaponBaseValue(itemId))
-	tool:SetAttribute("CurrentValue", currentValue)
 	tool:SetAttribute("Broken", currentDur <= 0)
+
+	if InventoryConfig.isWeaponItem(itemId) then
+		local currentValue = InventoryConfig.getWeaponValueForDurability(itemId, currentDur, maxDur)
+		tool:SetAttribute("BaseValue", InventoryConfig.getWeaponBaseValue(itemId))
+		tool:SetAttribute("CurrentValue", currentValue)
+	end
 end
 
 local function getWeaponMetaFromTool(tool, itemId)
-	if not InventoryConfig.isWeaponItem(itemId) then
+	if not InventoryConfig.isWeaponItem(itemId) and not FishingConfig.isRodItemId(itemId) then
 		return nil
 	end
 
-	local maxDurability = clampWeaponDurability(itemId, tool:GetAttribute("MaxDurability"), InventoryConfig.getWeaponMaxDurability(itemId))
+	local defaultMaxDurability = InventoryConfig.isWeaponItem(itemId)
+		and InventoryConfig.getWeaponMaxDurability(itemId)
+		or FishingConfig.getRodMaxDurability(itemId)
+	local maxDurability = clampWeaponDurability(itemId, tool:GetAttribute("MaxDurability"), defaultMaxDurability)
 	local durability = clampWeaponDurability(itemId, tool:GetAttribute("Durability"), maxDurability)
 	return {
 		maxDurability = maxDurability,
@@ -292,7 +325,7 @@ local function serializeWeaponMetaFromPlayer(player)
 		for _, child in ipairs(container:GetChildren()) do
 			if child:IsA("Tool") then
 				local itemId = inferItemIdFromTool(child)
-				if itemId and InventoryConfig.isWeaponItem(itemId) then
+				if itemId and (InventoryConfig.isWeaponItem(itemId) or FishingConfig.isRodItemId(itemId)) then
 					local meta = getWeaponMetaFromTool(child, itemId)
 					if meta then
 						output[itemId] = meta
@@ -764,6 +797,19 @@ local function removeStateCarriedItems(state, itemId, requestAmount)
 	return removed
 end
 
+local function cleanupZeroQuantityItems(state)
+	if not state or typeof(state.carried) ~= "table" then
+		return
+	end
+	-- Remove any items with 0 or nil quantity from the carried inventory
+	for itemId, amount in pairs(state.carried) do
+		local clamped = clampAmountForItem(itemId, amount)
+		if clamped <= 0 then
+			state.carried[itemId] = nil
+		end
+	end
+end
+
 resolveToolTemplate = function(itemId)
 	local cachedTemplate = runtimeToolTemplatesByItemId[itemId]
 	if cachedTemplate and cachedTemplate:IsA("Tool") then
@@ -874,8 +920,11 @@ local function giveToolItem(player, itemId, amount, weaponMeta)
 
 	tool:SetAttribute("ItemId", itemId)
 	tool:SetAttribute("Amount", giveAmount)
-	if InventoryConfig.isWeaponItem(itemId) then
+	if InventoryConfig.isWeaponItem(itemId) or FishingConfig.isRodItemId(itemId) then
 		local maxDurability = weaponMeta and weaponMeta.maxDurability or InventoryConfig.getWeaponMaxDurability(itemId)
+		if FishingConfig.isRodItemId(itemId) then
+			maxDurability = weaponMeta and weaponMeta.maxDurability or FishingConfig.getRodMaxDurability(itemId)
+		end
 		local durability = weaponMeta and weaponMeta.durability or maxDurability
 		applyWeaponStatsToTool(tool, itemId, durability, maxDurability)
 	end
@@ -960,7 +1009,7 @@ local function removeToolItems(player, itemId, requestAmount)
 			if child:IsA("Tool") then
 				local toolItemId = inferItemIdFromTool(child)
 				if toolItemId == itemId then
-					if state and InventoryConfig.isWeaponItem(itemId) then
+					if state and (InventoryConfig.isWeaponItem(itemId) or FishingConfig.isRodItemId(itemId)) then
 						local meta = getWeaponMetaFromTool(child, itemId)
 						if meta then
 							state.weaponMeta[itemId] = meta
@@ -1004,6 +1053,7 @@ local function removeCarriedItems(player, itemId, requestAmount)
 	local removed = removeStateCarriedItems(state, itemId, amount)
 	if removed > 0 then
 		markDirty(player)
+		cleanupZeroQuantityItems(state)
 	end
 
 	local remaining = amount - removed
@@ -1407,6 +1457,11 @@ local function resolveSafePromptPart(safeInstance)
 end
 
 local function getSafeOwnerUserId(safeInstance)
+	if CollectionService:HasTag(safeInstance, SAFE_TEST_TAG) then
+		safeOwnerByInstance[safeInstance] = TEST_SAFE_OWNER_USER_ID
+		return TEST_SAFE_OWNER_USER_ID
+	end
+
 	local ownedBy = safeOwnerByInstance[safeInstance]
 	if typeof(ownedBy) == "number" and ownedBy > 0 then
 		return ownedBy
@@ -1437,16 +1492,35 @@ local function getSafeOwnerUserId(safeInstance)
 	return nil
 end
 
+local function requiresPurchaseClaim(instance)
+	local current = instance
+	while current do
+		if current:GetAttribute("RequirePurchaseForOwnership") == true then
+			return true
+		end
+		current = current.Parent
+	end
+	return false
+end
+
 local function claimSafeOwnership(player, safeInstance)
+	if CollectionService:HasTag(safeInstance, SAFE_TEST_TAG) then
+		return false, "test_safe_fixed_owner"
+	end
+
 	local existingOwnerUserId = getSafeOwnerUserId(safeInstance)
 	if existingOwnerUserId and existingOwnerUserId ~= player.UserId then
-		return false
+		return false, "owned_by_other"
+	end
+
+	if not existingOwnerUserId then
+		return false, "requires_purchase_claim"
 	end
 
 	safeOwnerByInstance[safeInstance] = player.UserId
 	safeInstance:SetAttribute("owner", player.UserId)
 	safeInstance:SetAttribute("OwnerName", player.Name)
-	return true
+	return true, "claimed"
 end
 
 local function grantSafeAccess(player, safeInstance)
@@ -1454,9 +1528,23 @@ local function grantSafeAccess(player, safeInstance)
 	safeAccessTarget[player.UserId] = safeInstance
 end
 
+local function grantExternalSafeAccess(player, safeInstance, durationSeconds)
+	if not player or not safeInstance then
+		return
+	end
+	local duration = durationSeconds
+	if typeof(duration) ~= "number" or duration <= 0 then
+		duration = SAFE_ACCESS_SECONDS
+	end
+	safeExternalAccessUntil[player.UserId] = os.clock() + duration
+	safeExternalAccessTarget[player.UserId] = safeInstance
+end
+
 local function revokeSafeAccess(player)
 	safeAccessUntil[player.UserId] = nil
 	safeAccessTarget[player.UserId] = nil
+	safeExternalAccessUntil[player.UserId] = nil
+	safeExternalAccessTarget[player.UserId] = nil
 end
 
 local function _hasSafeAccess(player)
@@ -1470,6 +1558,13 @@ local function _hasSafeAccess(player)
 		return false
 	end
 
+	local externalExpiresAt = safeExternalAccessUntil[player.UserId]
+	if typeof(externalExpiresAt) == "number" and os.clock() <= externalExpiresAt then
+		if safeExternalAccessTarget[player.UserId] == safeInstance then
+			return true
+		end
+	end
+
 	local ownerUserId = getSafeOwnerUserId(safeInstance)
 	if ownerUserId ~= player.UserId then
 		return false
@@ -1481,6 +1576,26 @@ end
 local function ensureSafePrompt(safeInstance)
 	local promptPart = resolveSafePromptPart(safeInstance)
 	if not promptPart then
+		return
+	end
+
+	if CollectionService:HasTag(safeInstance, SAFE_TEST_TAG) then
+		safeOwnerByInstance[safeInstance] = TEST_SAFE_OWNER_USER_ID
+		safeInstance:SetAttribute("owner", TEST_SAFE_OWNER_USER_ID)
+		safeInstance:SetAttribute("OwnerName", TEST_SAFE_OWNER_NAME)
+		safeInstance:SetAttribute("OwnerUserId", TEST_SAFE_OWNER_USER_ID)
+
+		local existingPrompt = promptPart:FindFirstChild("SafeOpenPrompt")
+		if existingPrompt and existingPrompt:IsA("ProximityPrompt") then
+			existingPrompt:Destroy()
+		end
+
+		local existingConnection = safePromptConnections[safeInstance]
+		if existingConnection then
+			existingConnection:Disconnect()
+			safePromptConnections[safeInstance] = nil
+		end
+
 		return
 	end
 
@@ -1505,8 +1620,15 @@ local function ensureSafePrompt(safeInstance)
 	end
 
 	safePromptConnections[safeInstance] = prompt.Triggered:Connect(function(player)
-		if not claimSafeOwnership(player, safeInstance) then
-			sendNotice(player, "Safe is currently owned by another player")
+		local claimed, reason = claimSafeOwnership(player, safeInstance)
+		if not claimed then
+			if reason == "requires_purchase_claim" then
+				sendNotice(player, "This property must be rented or purchased before you can use this safe")
+			elseif reason == "test_safe_fixed_owner" then
+				sendNotice(player, "Test safe uses fixed owner identity")
+			else
+				sendNotice(player, "Safe is currently owned by another player")
+			end
 			return
 		end
 
@@ -1522,8 +1644,14 @@ local function ensureSafes()
 	for _, safeInstance in ipairs(CollectionService:GetTagged(SAFE_TAG)) do
 		ensureSafePrompt(safeInstance)
 	end
+	for _, safeInstance in ipairs(CollectionService:GetTagged(SAFE_TEST_TAG)) do
+		ensureSafePrompt(safeInstance)
+	end
 
 	CollectionService:GetInstanceAddedSignal(SAFE_TAG):Connect(function(safeInstance)
+		ensureSafePrompt(safeInstance)
+	end)
+	CollectionService:GetInstanceAddedSignal(SAFE_TEST_TAG):Connect(function(safeInstance)
 		ensureSafePrompt(safeInstance)
 	end)
 end
@@ -1645,6 +1773,36 @@ local function resolveRepairPromptPart(repairInstance)
 	return nil
 end
 
+local function getOwnerUserIdFromHierarchy(instance)
+	local current = instance
+	while current and current ~= workspace do
+		local ownerUserId = current:GetAttribute("OwnerUserId")
+		if typeof(ownerUserId) == "number" and ownerUserId > 0 then
+			return ownerUserId
+		end
+		if typeof(ownerUserId) == "string" then
+			local asNumber = tonumber(ownerUserId)
+			if asNumber and asNumber > 0 then
+				return asNumber
+			end
+		end
+
+		local owner = current:GetAttribute("owner")
+		if typeof(owner) == "number" and owner > 0 then
+			return owner
+		end
+		if typeof(owner) == "string" then
+			local asNumber = tonumber(owner)
+			if asNumber and asNumber > 0 then
+				return asNumber
+			end
+		end
+
+		current = current.Parent
+	end
+	return nil
+end
+
 local function grantRepairAccess(player, repairInstance)
 	repairAccessUntil[player.UserId] = os.clock() + REPAIR_ACCESS_SECONDS
 	repairAccessTarget[player.UserId] = repairInstance
@@ -1667,6 +1825,11 @@ local function _hasRepairAccess(player)
 	end
 
 	if not repairInstance:IsDescendantOf(workspace) then
+		return false
+	end
+
+	local ownerUserId = getOwnerUserIdFromHierarchy(repairInstance)
+	if ownerUserId ~= player.UserId then
 		return false
 	end
 
@@ -1700,6 +1863,12 @@ local function ensureRepairPrompt(repairInstance)
 	end
 
 	repairPromptConnections[repairInstance] = prompt.Triggered:Connect(function(player)
+		local ownerUserId = getOwnerUserIdFromHierarchy(repairInstance)
+		if ownerUserId ~= player.UserId then
+			sendNotice(player, "Only the property owner can use this repair table")
+			return
+		end
+
 		grantRepairAccess(player, repairInstance)
 		pushUpdate(player)
 		if remotes.repairOpened then
@@ -1744,7 +1913,7 @@ local function tryPickupDrop(player, part)
 
 	local added = addCarriedItem(player, storedItemId, storedAmount)
 	if added > 0 then
-		if InventoryConfig.isWeaponItem(storedItemId) then
+		if InventoryConfig.isWeaponItem(storedItemId) or FishingConfig.isRodItemId(storedItemId) then
 			local tool = findToolByItemId(player, storedItemId)
 			if tool then
 				applyWeaponStatsToTool(
@@ -1816,8 +1985,11 @@ local function createDropPart(itemId, amount, basePosition, weaponMeta)
 	part.Parent = workspace
 	part:SetAttribute("ItemId", itemId)
 	part:SetAttribute("Amount", amount)
-	if weaponMeta and InventoryConfig.isWeaponItem(itemId) then
-		local maxDurability = clampWeaponDurability(itemId, weaponMeta.maxDurability, InventoryConfig.getWeaponMaxDurability(itemId))
+	if weaponMeta and (InventoryConfig.isWeaponItem(itemId) or FishingConfig.isRodItemId(itemId)) then
+		local defaultMaxDurability = InventoryConfig.isWeaponItem(itemId)
+			and InventoryConfig.getWeaponMaxDurability(itemId)
+			or FishingConfig.getRodMaxDurability(itemId)
+		local maxDurability = clampWeaponDurability(itemId, weaponMeta.maxDurability, defaultMaxDurability)
 		local durability = clampWeaponDurability(itemId, weaponMeta.durability, maxDurability)
 		part:SetAttribute("MaxDurability", maxDurability)
 		part:SetAttribute("Durability", durability)
@@ -2442,6 +2614,32 @@ function InventoryService.GetCarriedCount(player, itemId)
 	return clampAmountForItem(itemId, carried[itemId] or 0)
 end
 
+function InventoryService.GetCarried(player)
+	local state = getState(player)
+	if not state then
+		return {}
+	end
+	return getCombinedCarriedMap(player, state)
+end
+
+function InventoryService.AddCarried(player, itemId, amount)
+	if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+		return 0
+	end
+
+	local requestAmount = clampAmountForItem(itemId, amount or 1)
+	if requestAmount <= 0 then
+		return 0
+	end
+
+	local granted = addCarriedItem(player, itemId, requestAmount)
+	if granted > 0 then
+		pushUpdate(player)
+	end
+
+	return granted
+end
+
 function InventoryService.TryConsumeCarried(player, itemId, amount)
 	if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
 		return false
@@ -2480,6 +2678,139 @@ function InventoryService.GrantCarriedItem(player, itemId, amount)
 	end
 
 	return granted
+end
+
+function InventoryService.SendNotice(player, message)
+	if not player or typeof(message) ~= "string" or message == "" then
+		return
+	end
+	sendNotice(player, message)
+end
+
+function InventoryService.OpenSafeForPlayer(player, safeInstance, durationSeconds)
+	if not player or not safeInstance or not getState(player) then
+		return false
+	end
+	if not safeInstance:IsDescendantOf(workspace) then
+		return false
+	end
+
+	grantSafeAccess(player, safeInstance)
+	grantExternalSafeAccess(player, safeInstance, durationSeconds)
+	pushUpdate(player)
+	if remotes.safeOpened then
+		remotes.safeOpened:FireClient(player, safeInstance.Name)
+	end
+	return true
+end
+
+function InventoryService.StealFromSafeOwner(thiefPlayer, ownerUserId, maxItemTypes)
+	if typeof(ownerUserId) ~= "number" or ownerUserId <= 0 then
+		return false, "Invalid safe owner", {}
+	end
+	if ownerUserId == thiefPlayer.UserId then
+		return false, "Cannot steal from your own safe", {}
+	end
+
+	if ownerUserId == TEST_SAFE_OWNER_USER_ID then
+		return false, "Safe is empty", {}
+	end
+
+	local ownerPlayer = Players:GetPlayerByUserId(ownerUserId)
+	if not ownerPlayer then
+		return false, "Safe owner is not online", {}
+	end
+
+	local ownerState = getState(ownerPlayer)
+	local thiefState = getState(thiefPlayer)
+	if not ownerState or not thiefState then
+		return false, "Inventory data unavailable", {}
+	end
+
+	local candidates = {}
+	for itemId, amount in pairs(ownerState.safe) do
+		if typeof(itemId) == "string" and InventoryConfig.isValidItem(itemId) and typeof(amount) == "number" and amount > 0 then
+			table.insert(candidates, itemId)
+		end
+	end
+
+	if #candidates == 0 then
+		return false, "Safe is empty", {}
+	end
+
+	local limit = 3
+	if typeof(maxItemTypes) == "number" then
+		limit = math.clamp(math.floor(maxItemTypes), 1, 8)
+	end
+
+	local randomSource = Random.new(math.floor(os.clock() * 1000) + thiefPlayer.UserId + ownerUserId)
+	local stolen = {}
+	local stoleAny = false
+
+	while #candidates > 0 and limit > 0 do
+		local pickIndex = randomSource:NextInteger(1, #candidates)
+		local itemId = table.remove(candidates, pickIndex)
+		local available = clampAmountForItem(itemId, ownerState.safe[itemId] or 0)
+		if available > 0 then
+			local desired = randomSource:NextInteger(1, math.max(1, available))
+			local granted = addCarriedItem(thiefPlayer, itemId, desired)
+			if granted > 0 then
+				ownerState.safe[itemId] = available - granted
+				if ownerState.safe[itemId] <= 0 then
+					ownerState.safe[itemId] = nil
+				end
+				stolen[itemId] = granted
+				stoleAny = true
+				limit -= 1
+			end
+		end
+	end
+
+	if not stoleAny then
+		return false, "Inventory full", {}
+	end
+
+	markDirty(ownerPlayer)
+	markDirty(thiefPlayer)
+	pushUpdate(ownerPlayer)
+	pushUpdate(thiefPlayer)
+
+	return true, nil, stolen
+end
+
+-- Returns a shallow copy of the player's current safe contents: {itemId = count}
+function InventoryService.GetSafeSnapshot(player)
+	local state = getState(player)
+	if not state then
+		return {}
+	end
+	local snapshot = {}
+	for itemId, amount in pairs(state.safe) do
+		if typeof(itemId) == "string" and typeof(amount) == "number" and amount > 0 then
+			snapshot[itemId] = amount
+		end
+	end
+	return snapshot
+end
+
+-- Merges a previously saved safe snapshot back into the player's safe contents.
+-- Does not remove items that are already there; only adds the saved ones.
+function InventoryService.RestoreSafeSnapshot(player, snapshot)
+	if typeof(snapshot) ~= "table" then
+		return
+	end
+	local state = getState(player)
+	if not state then
+		return
+	end
+	for itemId, amount in pairs(snapshot) do
+		if typeof(itemId) == "string" and InventoryConfig.isValidItem(itemId)
+			and typeof(amount) == "number" and amount > 0 then
+			state.safe[itemId] = (state.safe[itemId] or 0) + math.floor(amount)
+		end
+	end
+	markDirty(player)
+	pushUpdate(player)
 end
 
 function InventoryService.Init()

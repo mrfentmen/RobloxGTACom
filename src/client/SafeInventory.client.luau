@@ -213,10 +213,25 @@ local currentSnapshot = {
 local CATEGORY_LABELS = {
 	money = "Money",
 	medical = "Medical",
+	burglary = "Burglary",
+	hacking = "Hacking",
+	fishing = "Fishing",
+	fish = "Fish",
 	ammo = "Ammo",
 	weapon = "Weapon",
+	case = "Cases",
 	misc = "Misc",
 }
+
+local function toDisplayCategory(category)
+	if typeof(category) ~= "string" or category == "" then
+		return CATEGORY_LABELS.misc
+	end
+	if CATEGORY_LABELS[category] then
+		return CATEGORY_LABELS[category]
+	end
+	return string.upper(string.sub(category, 1, 1)) .. string.sub(category, 2)
+end
 
 local function getSortedItemsWithCategory(map)
 	local items = {}
@@ -269,7 +284,7 @@ local function createCategoryLabel(parent, category)
 	local label = Instance.new("TextLabel")
 	label.BackgroundTransparency = 1
 	label.Size = UDim2.new(1, 0, 0, 18)
-	label.Text = CATEGORY_LABELS[category] or CATEGORY_LABELS.misc
+	label.Text = toDisplayCategory(category)
 	label.TextXAlignment = Enum.TextXAlignment.Left
 	label.Font = Enum.Font.GothamBold
 	label.TextSize = 11

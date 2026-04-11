@@ -42,6 +42,8 @@ local isDirty = {}
 local deathConnections = {}
 local remotes: any = {}
 local atmAccessUntil = {}
+local atmSessionByUserId = {}
+local atmHackProvider = nil
 local cashTouchConnections = {}
 local cashRecoveryLoopStarted = false
 
@@ -659,8 +661,55 @@ local function resolveTargetPlayer(requestingPlayer, payload)
 	return requestingPlayer
 end
 
-local function grantATMAccess(player)
+local function grantATMAccess(player, atmPart)
 	atmAccessUntil[player.UserId] = os.clock() + ATM_ACCESS_SECONDS
+	if atmPart then
+		atmSessionByUserId[player.UserId] = atmPart
+	end
+end
+
+local function isPlayerNearATMPart(player, atmPart)
+	if not atmPart or not atmPart.Parent or not atmPart:IsA("BasePart") then
+		return false
+	end
+
+	local character = player.Character
+	if not character then
+		return false
+	end
+
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not root or not root:IsA("BasePart") then
+		return false
+	end
+
+	return (atmPart.Position - root.Position).Magnitude <= ATM_PROXIMITY_DISTANCE
+end
+
+local function buildATMOpenPayload(player, atmPart)
+	local payload = {
+		snapshot = getSnapshot(player),
+		canHack = false,
+		hackButtonText = "Hack",
+	}
+
+	if atmHackProvider and atmHackProvider.GetATMInfo then
+		local hackInfo = atmHackProvider.GetATMInfo(player, atmPart)
+		if typeof(hackInfo) == "table" and hackInfo.available == true then
+			payload.canHack = true
+			if typeof(hackInfo.buttonText) == "string" and hackInfo.buttonText ~= "" then
+				payload.hackButtonText = hackInfo.buttonText
+			end
+			if typeof(hackInfo.label) == "string" then
+				payload.hackLabel = hackInfo.label
+			end
+			if typeof(hackInfo.reason) == "string" then
+				payload.hackReason = hackInfo.reason
+			end
+		end
+	end
+
+	return payload
 end
 
 local function isPlayerNearAnyATM(player)
@@ -717,9 +766,9 @@ local function ensureATMPrompt(atmPart)
 	end
 
 	prompt.Triggered:Connect(function(player)
-		grantATMAccess(player)
+		grantATMAccess(player, atmPart)
 		if remotes.atmOpened then
-			remotes.atmOpened:FireClient(player, getSnapshot(player))
+			remotes.atmOpened:FireClient(player, buildATMOpenPayload(player, atmPart))
 		end
 	end)
 end
@@ -845,6 +894,32 @@ local function handleAction(player, payload)
 			sendNotice(player, string.format("Withdrew $%d", moved))
 		else
 			sendNotice(player, "Withdraw failed: use ATM prompt first or check bank")
+		end
+		return
+	end
+
+	if action == "ATMHack" then
+		local atmPart = atmSessionByUserId[player.UserId]
+		if not atmPart or not atmPart.Parent then
+			sendNotice(player, "Use ATM prompt first")
+			return
+		end
+		if not isPlayerNearATMPart(player, atmPart) and not hasATMAccess(player) then
+			sendNotice(player, "Stay near the ATM to hack it")
+			return
+		end
+		if not atmHackProvider or not atmHackProvider.TryHackATM then
+			sendNotice(player, "This ATM cannot be hacked")
+			return
+		end
+
+		local ok, message = atmHackProvider.TryHackATM(player, atmPart)
+		if typeof(message) == "string" and message ~= "" then
+			sendNotice(player, message)
+		elseif ok then
+			sendNotice(player, "ATM hacked")
+		else
+			sendNotice(player, "ATM hack failed")
 		end
 		return
 	end
@@ -1023,6 +1098,51 @@ function MoneyService.GetMoney(player)
 	return state.walletMoney, state.bankMoney
 end
 
+function MoneyService.RemoveMoney(player, amount, source)
+	source = source or "wallet"
+	local state = getState(player)
+	if not state then
+		return 0
+	end
+
+	local removeAmount = clampMoney(amount)
+	if removeAmount <= 0 then
+		return 0
+	end
+
+	if source == "bank" then
+		local removed = math.min(removeAmount, state.bankMoney)
+		state.bankMoney -= removed
+		markDirty(player)
+		pushUpdate(player)
+		return removed
+	else
+		local removed = math.min(removeAmount, state.walletMoney)
+		state.walletMoney -= removed
+		markDirty(player)
+		pushUpdate(player)
+		return removed
+	end
+end
+
+function MoneyService.GetSnapshot(player)
+	local state = getState(player)
+	if not state then
+		return {
+			walletMoney = 0,
+			bankMoney = 0,
+		}
+	end
+	return {
+		walletMoney = state.walletMoney,
+		bankMoney = state.bankMoney,
+	}
+end
+
+function MoneyService.RegisterATMHackProvider(provider)
+	atmHackProvider = provider
+end
+
 function MoneyService.Init()
 	ensureATMs()
 	ensureCashPickups()
@@ -1047,6 +1167,7 @@ function MoneyService.Init()
 		playerData[player.UserId] = nil
 		isDirty[player.UserId] = nil
 		atmAccessUntil[player.UserId] = nil
+		atmSessionByUserId[player.UserId] = nil
 	end)
 
 	for _, player in ipairs(Players:GetPlayers()) do
