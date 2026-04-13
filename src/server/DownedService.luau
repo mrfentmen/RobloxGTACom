@@ -9,11 +9,12 @@ local DownedService = {}
 local NORMAL_WALK_SPEED = 16
 local NORMAL_JUMP_POWER = 50
 local REVIVE_HEALTH = 40
-local AUTO_REVIVE_ENABLED = true
+local AUTO_REVIVE_ENABLED = false
 local AUTO_REVIVE_SECONDS = 20
 local OFFICIAL_DEATH_ANIMATION_SECONDS = 1.5
 local REVIVE_HOLD_SECONDS = 4
 local CARRY_HOLD_SECONDS = 0.4
+local SELF_KILL_HOLD_SECONDS = 1.0
 local STOMP_MAX_DISTANCE = 8
 local STOMP_ALIGN_DISTANCE = 4
 local STOMP_ANIMATION_SECONDS = 0.7
@@ -21,6 +22,9 @@ local STOMP_REQUEST_COOLDOWN = 0.2
 local DOWNED_GROUND_BUFFER = 2.8
 local DOWNED_HARD_FALLBACK_Y = -120
 local LIMB_GROUND_MARGIN = 0.12
+local LIMB_LIFT_MIN_THRESHOLD = 0.35
+local LIMB_LIFT_MAX_STEP = 1.0
+local DOWNED_RECOVER_HEALTH_RATIO = 0.30
 
 local ATTR_IS_DOWNED = "IsDowned"
 local ATTR_ANIMATION_STATE = "DownedAnimationState"
@@ -43,6 +47,7 @@ local stompRequestUntil = {}
 local remotes: any = {}
 local getState
 local tryStomp = nil
+local triggerOfficialDeath = nil
 local maintainDownedStability = nil
 
 local function getSnapshot(player)
@@ -179,6 +184,7 @@ getState = function(player)
 			downedStartedAt = 0,
 			prompts = nil,
 			connections = {},
+			lastStabilityCheck = 0,
 		}
 		states[player.UserId] = state
 	end
@@ -285,6 +291,32 @@ local function disableRagdollConstraints(player)
 	end
 end
 
+local function setCharacterNetworkOwnerServer(character)
+	if not character then
+		return
+	end
+	for _, descendant in ipairs(character:GetDescendants()) do
+		if descendant:IsA("BasePart") and not descendant.Anchored then
+			pcall(function()
+				descendant:SetNetworkOwner(nil)
+			end)
+		end
+	end
+end
+
+local function setCharacterNetworkOwnershipAuto(character)
+	if not character then
+		return
+	end
+	for _, descendant in ipairs(character:GetDescendants()) do
+		if descendant:IsA("BasePart") and not descendant.Anchored then
+			pcall(function()
+				descendant:SetNetworkOwnershipAuto()
+			end)
+		end
+	end
+end
+
 local function setRagdollState(player, enabled)
 	local character, humanoid = getCharacterParts(player)
 	if not humanoid then
@@ -299,12 +331,14 @@ local function setRagdollState(player, enabled)
 		humanoid:SetStateEnabled(Enum.HumanoidStateType.GettingUp, false)
 		humanoid:ChangeState(Enum.HumanoidStateType.Physics)
 		enableRagdollConstraints(character, player)
+		setCharacterNetworkOwnerServer(character)
 	else
 		disableRagdollConstraints(player)
 		humanoid:SetStateEnabled(Enum.HumanoidStateType.GettingUp, true)
 		humanoid.PlatformStand = false
 		humanoid.AutoRotate = true
 		humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+		setCharacterNetworkOwnershipAuto(character)
 	end
 end
 
@@ -400,7 +434,10 @@ local function unstuckCharacterAfterRevive(character)
 		end
 	end
 
-	moveCharacterToHospital(character)
+	-- On revive we keep players local; avoid hospital/spawn fallback teleports.
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	root.CFrame = base + Vector3.new(0, 3, 0)
 end
 
 local function tryMoveToNearestFreeSpot(character, baseCFrame)
@@ -465,11 +502,10 @@ local function maintainLimbGroundClearance(character, root)
 		end
 	end
 
-	if neededLift > 0 then
+	if neededLift >= LIMB_LIFT_MIN_THRESHOLD then
+		local liftStep = math.min(neededLift, LIMB_LIFT_MAX_STEP)
 		local orientation = root.CFrame - root.Position
-		root.AssemblyLinearVelocity = Vector3.zero
-		root.AssemblyAngularVelocity = Vector3.zero
-		root.CFrame = CFrame.new(root.Position.X, root.Position.Y + neededLift, root.Position.Z) * orientation
+		root.CFrame = CFrame.new(root.Position.X, root.Position.Y + liftStep, root.Position.Z) * orientation
 	end
 end
 
@@ -484,38 +520,19 @@ maintainDownedStability = function(player)
 		return
 	end
 
-	enforceRagdollCollisions(character)
+	-- Debounce: frequent enough to prevent sink, infrequent enough to avoid jitter.
+	local now = os.clock()
+	if now - state.lastStabilityCheck < 1.0 then
+		return
+	end
+	state.lastStabilityCheck = now
 
-	local rayParams = RaycastParams.new()
-	rayParams.FilterType = Enum.RaycastFilterType.Exclude
-	rayParams.FilterDescendantsInstances = { character }
-
-	local rayOrigin = root.Position + Vector3.new(0, 8, 0)
-	local groundHit = Workspace:Raycast(rayOrigin, Vector3.new(0, -48, 0), rayParams)
-	if groundHit then
-		local minAllowedY = groundHit.Position.Y + DOWNED_GROUND_BUFFER
-		if root.Position.Y < minAllowedY then
-			local orientation = root.CFrame - root.Position
-			root.AssemblyLinearVelocity = Vector3.zero
-			root.AssemblyAngularVelocity = Vector3.zero
-			root.CFrame = CFrame.new(root.Position.X, minAllowedY, root.Position.Z) * orientation
-		end
-	elseif root.Position.Y < DOWNED_HARD_FALLBACK_Y then
+	if root.Position.Y < DOWNED_HARD_FALLBACK_Y then
 		-- Keep downed players near their current location instead of teleporting to spawn.
 		local orientation = root.CFrame - root.Position
 		root.AssemblyLinearVelocity = Vector3.zero
 		root.AssemblyAngularVelocity = Vector3.zero
 		root.CFrame = CFrame.new(root.Position.X, DOWNED_HARD_FALLBACK_Y + 16, root.Position.Z) * orientation
-	end
-
-	maintainLimbGroundClearance(character, root)
-
-	if isSpaceOccupied(character, root.CFrame) then
-		local moved = tryMoveToNearestFreeSpot(character, root.CFrame)
-		if not moved then
-			-- If no nearby free spot is found, keep the player in-place while downed.
-			return
-		end
 	end
 end
 
@@ -574,11 +591,15 @@ local function setPromptState(targetPlayer)
 	local revivePrompt = state.prompts.revivePrompt
 	local carryPrompt = state.prompts.carryPrompt
 	local stompPrompt = state.prompts.stompPrompt
+	local selfKillPrompt = state.prompts.selfKillPrompt
 
 	local isDowned = state.isDowned
 	revivePrompt.Enabled = isDowned
 	carryPrompt.Enabled = isDowned
 	stompPrompt.Enabled = isDowned
+	if selfKillPrompt then
+		selfKillPrompt.Enabled = isDowned
+	end
 
 	if carryByTarget[targetPlayer.UserId] then
 		carryPrompt.ActionText = "Drop"
@@ -593,6 +614,9 @@ local function createPrompts(targetPlayer, root)
 		state.prompts.revivePrompt.Parent = root
 		state.prompts.carryPrompt.Parent = root
 		state.prompts.stompPrompt.Parent = root
+		if state.prompts.selfKillPrompt then
+			state.prompts.selfKillPrompt.Parent = root
+		end
 		return
 	end
 
@@ -629,8 +653,33 @@ local function createPrompts(targetPlayer, root)
 	stompPrompt.Enabled = false
 	stompPrompt.Parent = root
 
+	local selfKillPrompt = Instance.new("ProximityPrompt")
+	selfKillPrompt.Name = "SelfKillPrompt"
+	selfKillPrompt.ActionText = "Give Up"
+	selfKillPrompt.ObjectText = targetPlayer.Name
+	selfKillPrompt.HoldDuration = SELF_KILL_HOLD_SECONDS
+	selfKillPrompt.MaxActivationDistance = 10
+	selfKillPrompt.KeyboardKeyCode = Enum.KeyCode.K
+	selfKillPrompt.RequiresLineOfSight = false
+	selfKillPrompt.Enabled = false
+	selfKillPrompt.Parent = root
+
 	stompPrompt.Triggered:Connect(function(actor)
 		tryStomp(actor, targetPlayer)
+	end)
+
+	selfKillPrompt.Triggered:Connect(function(actor)
+		if actor ~= targetPlayer then
+			return
+		end
+
+		local targetState = getState(targetPlayer)
+		if not targetState.isDowned or targetState.hasOfficialDeath then
+			return
+		end
+
+		targetPlayer:SetAttribute(ATTR_FORCE_OFFICIAL_DEATH, true)
+		triggerOfficialDeath(targetPlayer, true)
 	end)
 
 	revivePrompt.Triggered:Connect(function(actor)
@@ -726,13 +775,14 @@ local function createPrompts(targetPlayer, root)
 		revivePrompt = revivePrompt,
 		carryPrompt = carryPrompt,
 		stompPrompt = stompPrompt,
+		selfKillPrompt = selfKillPrompt,
 	}
 
 	-- Immediately apply prompt state based on current isDowned status
 	setPromptState(targetPlayer)
 end
 
-local function triggerOfficialDeath(player, instantFinish)
+triggerOfficialDeath = function(player, instantFinish)
 	local state = getState(player)
 	if state.hasOfficialDeath then
 		return
@@ -785,6 +835,21 @@ local function triggerOfficialDeath(player, instantFinish)
 		-- and Roblox auto-respawn kicks in (CharacterAdded -> hospital teleport).
 		finalHumanoid:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
 		finalHumanoid.Health = 0
+
+		-- Some experiences disable automatic character loading; enforce a respawn
+		-- fallback so Give Up always behaves as a full death and returns to spawn flow.
+		task.delay(0.25, function()
+			if player.Parent ~= Players then
+				return
+			end
+			local latestState = getState(player)
+			if not latestState.hasOfficialDeath then
+				return
+			end
+			if player.Character == character then
+				player:LoadCharacter()
+			end
+		end)
 	end)
 
 	setPromptState(player)
@@ -862,6 +927,15 @@ end
 
 local function handleAction(player, payload)
 	if typeof(payload) ~= "table" then
+		return
+	end
+
+	if payload.action == "GiveUp" then
+		local state = getState(player)
+		if state.isDowned and not state.hasOfficialDeath then
+			player:SetAttribute(ATTR_FORCE_OFFICIAL_DEATH, true)
+			triggerOfficialDeath(player, true)
+		end
 		return
 	end
 
@@ -974,6 +1048,9 @@ local function clearState(player)
 		state.prompts.revivePrompt:Destroy()
 		state.prompts.carryPrompt:Destroy()
 		state.prompts.stompPrompt:Destroy()
+		if state.prompts.selfKillPrompt then
+			state.prompts.selfKillPrompt:Destroy()
+		end
 		state.prompts = nil
 	end
 
@@ -1039,6 +1116,17 @@ local function onCharacter(player, character)
 	local healthConn = humanoid.HealthChanged:Connect(function(health)
 		local currentState = getState(player)
 		if currentState.hasOfficialDeath then
+			return
+		end
+		if currentState.isDowned and health > 0 then
+			local threshold = math.max(1, math.floor((humanoid.MaxHealth or 100) * DOWNED_RECOVER_HEALTH_RATIO))
+			if health >= threshold then
+				reviveSelfFromDowned(player)
+				return
+			end
+		end
+		if currentState.isDowned and health <= 0 then
+			humanoid.Health = 1
 			return
 		end
 		if health <= 0 and player:GetAttribute(ATTR_FORCE_OFFICIAL_DEATH) == true then

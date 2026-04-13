@@ -7,6 +7,8 @@ local FishingService = require(script:WaitForChild("FishingService"))
 local BurglaryService = require(script:WaitForChild("BurglaryService"))
 local HackingService = require(script:WaitForChild("HackingService"))
 local PropertyOwnershipService = require(script:WaitForChild("PropertyOwnershipService"))
+require(script:WaitForChild("AmmoManagerInit"))
+require(script:WaitForChild("AmmoPickup"))
 
 InventoryService.Init()
 MoneyService.Init()

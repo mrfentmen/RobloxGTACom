@@ -9,8 +9,9 @@ The Inventory and Money systems handle all player item storage, currency managem
 - Cash drop physics simulation with recovery mechanics
 - Automatic save/load from DataStore
 - Tool durability tracking and persistence
-- Safe/vendor/repair table proximity access control
+- Safe/vendor/repair/pawn/store proximity access control
 - Weapon/rod durability via shared config
+- Fish as standard sellable inventory resources
 
 ## Core Files
 
@@ -181,6 +182,33 @@ Part named "WeaponShop1"
    └─ ActionText = "Visit Armory"
 ```
 
+### 6.1 Set Up Pawn Shops
+
+Tag with `"PawnShop"` for weapon pawn selling:
+
+```
+Part named "PawnShop1"
+├─ Tag: "PawnShop"
+└─ ProximityPrompt
+	└─ ActionText = "Open Pawn Shop"
+```
+
+### 6.2 Set Up General Stores
+
+Tag with `"Store"` for fishing economy interactions:
+
+```
+Part named "Store1"
+├─ Tag: "Store"
+└─ ProximityPrompt
+	└─ ActionText = "Open Store"
+```
+
+Store behavior:
+- Buy rods via `InventoryAction` with `action = "BuyStoreItem"`
+- Sell fish via `InventoryAction` with `action = "SellFish"`
+- Close store via `InventoryAction` with `action = "CloseStore"`
+
 ### 7. Set Up Repair Tables
 
 Tag with `"RepairTable"` for durability repairs:
@@ -228,6 +256,18 @@ If stuck >1.2 seconds: Respawn at original height with new offset
 - Cast: `2 durability`
 - Successful catch: `8 durability`
 - Failed catch: `8 × 2.5 = 20 durability`
+
+### Fish Selling Value
+
+Fish payout is driven by item `baseValue` in `InventoryConfig.Items`.
+
+Examples:
+- `fish_small` = 20
+- `fish_medium` = 35
+- `fish_big` = 75
+- `fish_rare` = 150
+- `fish_golden` = 450
+- `fish_mythical` = 1000
 
 ### Death Sequence
 ```

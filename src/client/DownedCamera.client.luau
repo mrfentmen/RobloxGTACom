@@ -8,6 +8,8 @@ local CAMERA_HARD_FALLBACK_Y = -60
 
 -- Track whether we have overridden the camera subject
 local subjectOverrideActive = false
+local lastCameraAdjustTime = 0
+local CAMERA_ADJUST_COOLDOWN = 0.5
 
 local function setDownedCameraSubject(character)
 	local camera = Workspace.CurrentCamera
@@ -51,7 +53,7 @@ localPlayer.CharacterAdded:Connect(function(character)
 	end
 end)
 
--- Fallback: rescue camera if it ends up underground
+-- Fallback: rescue camera if it ends up underground (debounced to avoid constant updates)
 RunService.RenderStepped:Connect(function()
 	if localPlayer:GetAttribute("IsDowned") ~= true then
 		return
@@ -65,8 +67,13 @@ RunService.RenderStepped:Connect(function()
 	if not root or not root:IsA("BasePart") then return end
 
 	local camPos = camera.CFrame.Position
+	-- Only adjust camera every 0.5 seconds to prevent frame-by-frame jitter
 	if camPos.Y < CAMERA_HARD_FALLBACK_Y then
-		local desiredPos = root.Position + Vector3.new(0, 6.5, 12)
-		camera.CFrame = CFrame.lookAt(desiredPos, root.Position + Vector3.new(0, 2, 0))
+		local now = os.clock()
+		if now - lastCameraAdjustTime >= CAMERA_ADJUST_COOLDOWN then
+			lastCameraAdjustTime = now
+			local desiredPos = root.Position + Vector3.new(0, 6.5, 12)
+			camera.CFrame = CFrame.lookAt(desiredPos, root.Position + Vector3.new(0, 2, 0))
+		end
 	end
 end)

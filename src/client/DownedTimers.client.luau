@@ -1,5 +1,6 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 
 local DownedRemotes = require(ReplicatedStorage.Shared.DownedRemotes)
 
@@ -9,6 +10,7 @@ local playerGui = localPlayer:WaitForChild("PlayerGui")
 local remoteFolder = ReplicatedStorage:WaitForChild(DownedRemotes.FolderName)
 local getSnapshotRemote = remoteFolder:WaitForChild(DownedRemotes.GetSnapshot)
 local updatedRemote = remoteFolder:WaitForChild(DownedRemotes.Updated)
+local actionRemote = remoteFolder:WaitForChild(DownedRemotes.Action)
 
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "DownedTimers"
@@ -54,7 +56,7 @@ local bleedoutLabel = Instance.new("TextLabel")
 bleedoutLabel.Size = UDim2.new(1, -16, 0, 24)
 bleedoutLabel.Position = UDim2.fromOffset(8, 54)
 bleedoutLabel.BackgroundTransparency = 1
-bleedoutLabel.Text = "Official Death: stomp only"
+bleedoutLabel.Text = "Official Death: stomp or use Give Up"
 bleedoutLabel.TextColor3 = Color3.fromRGB(255, 175, 175)
 bleedoutLabel.TextXAlignment = Enum.TextXAlignment.Left
 bleedoutLabel.Font = Enum.Font.Gotham
@@ -82,7 +84,7 @@ local function applySnapshot(snapshot)
 	if snapshot.officialDeathRemaining ~= nil and snapshot.officialDeathRemaining >= 0 then
 		bleedoutLabel.Text = "Official Death: " .. secondsText(snapshot.officialDeathRemaining)
 	else
-		bleedoutLabel.Text = "Official Death: stomp only"
+		bleedoutLabel.Text = "Official Death: stomp or use Give Up"
 	end
 end
 
@@ -94,3 +96,14 @@ end)
 if ok then
 	applySnapshot(snapshot)
 end
+
+-- K key self-kill: ProximityPrompts on the local character cannot be triggered by
+-- the owning player, so we use direct input instead.
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.KeyCode ~= Enum.KeyCode.K then return end
+	if localPlayer:GetAttribute("IsDowned") ~= true then return end
+	if actionRemote then
+		actionRemote:FireServer({ action = "GiveUp" })
+	end
+end)

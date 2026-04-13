@@ -8,6 +8,8 @@ This document explains how fishing is configured and how to use it in-game based
 - src/client/Fishing.client.luau
 - src/client/WeaponDurabilityHud.client.luau
 - src/server/InventoryService.luau
+- src/client/Store.client.luau
+- src/shared/InventoryConfig.luau
 
 ## 1. Fishing area setup in Studio
 
@@ -46,6 +48,31 @@ Recommended Tool attributes:
 Optional fallback:
 - ItemId = rod id
 - Tool name matching rod id
+
+## 2.1 Rod economy configuration
+
+Rods should have `baseValue` in `InventoryConfig.Items`.
+
+Current rod prices:
+- fishingrod_basic = 350
+- fishingrod_2 = 900
+- fishingrod_3 = 1700
+- fishingrod_4 = 2900
+- fishingrod_ultimate = 4600
+
+Store purchases use these values directly through `InventoryConfig.getItemBaseValue`.
+
+## 2.2 Fish item configuration
+
+Fish are regular inventory resources and should be defined in `InventoryConfig.Items` with:
+- `itemType = "resource"`
+- `category = "fish"`
+- `maxStack`
+- `baseValue` (sell payout per fish)
+
+If adding a new fish type, define it in both:
+- `FishingConfig.FishByItemId` (catch behavior/weight/rarity)
+- `InventoryConfig.Items` (inventory + sell value)
 
 ### Tip setup for cast origin
 To cast from rod tip and anchor the line correctly:
@@ -147,6 +174,16 @@ Current scope:
 
 - Weapon case rewards in inventory use fixed configured weights and no luck multiplier.
 - Burglary, hacking, ATM payouts, and other inventory categories do not use a global luck stat.
+
+## 9.1 Store tag integration
+
+To let players buy rods and sell fish:
+- Tag a part/model with `Store`
+- Interact with its prompt to open the Store UI
+
+Store actions:
+- `BuyStoreItem` buys rod items (requires fishing level for that rod)
+- `SellFish` sells carried fish stacks using item `baseValue`
 
 ## 10. Quick troubleshooting
 

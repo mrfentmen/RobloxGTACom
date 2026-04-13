@@ -1,0 +1,125 @@
+local Tool = script.Parent
+
+local state = {
+	active = false,
+	leftWeld = nil,
+	rightWeld = nil,
+}
+
+local function getRigData(character)
+	if not character then
+		return nil
+	end
+
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return nil
+	end
+
+	local isR15 = humanoid.RigType == Enum.HumanoidRigType.R15
+
+	if isR15 then
+		local torso = character:FindFirstChild("UpperTorso")
+		local leftArm = character:FindFirstChild("LeftUpperArm")
+		local rightArm = character:FindFirstChild("RightUpperArm")
+		local leftShoulder = torso and torso:FindFirstChild("LeftShoulder")
+		local rightShoulder = torso and torso:FindFirstChild("RightShoulder")
+
+		if not torso or not leftArm or not rightArm or not leftShoulder or not rightShoulder then
+			return nil
+		end
+
+		return {
+			rig = "R15",
+			torso = torso,
+			leftArm = leftArm,
+			rightArm = rightArm,
+			leftShoulder = leftShoulder,
+			rightShoulder = rightShoulder,
+			leftOffset = CFrame.new(1.05, 0.35, 0.15) * CFrame.fromEulerAnglesXYZ(math.rad(-20), math.rad(-10), math.rad(5)),
+			rightOffset = CFrame.new(-1.05, 0.85, 0.35) * CFrame.fromEulerAnglesXYZ(math.rad(-95), math.rad(-8), math.rad(-20)),
+		}
+	end
+
+	local torso = character:FindFirstChild("Torso")
+	local leftArm = character:FindFirstChild("Left Arm")
+	local rightArm = character:FindFirstChild("Right Arm")
+	local leftShoulder = torso and torso:FindFirstChild("Left Shoulder")
+	local rightShoulder = torso and torso:FindFirstChild("Right Shoulder")
+
+	if not torso or not leftArm or not rightArm or not leftShoulder or not rightShoulder then
+		return nil
+	end
+
+	return {
+		rig = "R6",
+		torso = torso,
+		leftArm = leftArm,
+		rightArm = rightArm,
+		leftShoulder = leftShoulder,
+		rightShoulder = rightShoulder,
+		leftOffset = CFrame.new(1.2, 0, 0) * CFrame.fromEulerAnglesXYZ(math.rad(-10), math.rad(-6), 0),
+		rightOffset = CFrame.new(-1.2, 1, 0.35) * CFrame.fromEulerAnglesXYZ(math.rad(-90), math.rad(-5), -0.4),
+	}
+end
+
+local function attachArms(rig)
+	rig.leftShoulder.Part1 = nil
+	rig.rightShoulder.Part1 = nil
+
+	local leftWeld = Instance.new("Weld")
+	leftWeld.Name = "WAP_LeftWeld"
+	leftWeld.Part0 = rig.torso
+	leftWeld.Part1 = rig.leftArm
+	leftWeld.C1 = rig.leftOffset
+	leftWeld.Parent = rig.torso
+	state.leftWeld = leftWeld
+
+	local rightWeld = Instance.new("Weld")
+	rightWeld.Name = "WAP_RightWeld"
+	rightWeld.Part0 = rig.torso
+	rightWeld.Part1 = rig.rightArm
+	rightWeld.C1 = rig.rightOffset
+	rightWeld.Parent = rig.torso
+	state.rightWeld = rightWeld
+
+	state.active = true
+end
+
+local function detachArms(rig)
+	rig.leftShoulder.Part1 = rig.leftArm
+	rig.rightShoulder.Part1 = rig.rightArm
+
+	if state.leftWeld then
+		state.leftWeld:Destroy()
+		state.leftWeld = nil
+	end
+
+	if state.rightWeld then
+		state.rightWeld:Destroy()
+		state.rightWeld = nil
+	end
+
+	state.active = false
+end
+
+script.act.OnServerEvent:Connect(function(player)
+	task.wait(0.01)
+
+	local character = Tool.Parent
+	if not player or player.Character ~= character then
+		return
+	end
+
+	local rig = getRigData(character)
+	if not rig then
+		warn("[WAP] Missing rig parts for R6/R15 on " .. character:GetFullName())
+		return
+	end
+
+	if state.active then
+		detachArms(rig)
+	else
+		attachArms(rig)
+	end
+end)

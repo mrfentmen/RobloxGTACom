@@ -16,6 +16,13 @@ rojo serve
 
 For more help, check out [the Rojo documentation](https://rojo.space/docs).
 
+## Documentation
+
+- Ammo system and gun rollout guide: [docs/AMMO_SYSTEM.md](docs/AMMO_SYSTEM.md)
+- Inventory and money setup: [docs/Inventory-Money-Setup.md](docs/Inventory-Money-Setup.md)
+- Fishing mechanics setup: [docs/Fishing-Mechanics-Setup.md](docs/Fishing-Mechanics-Setup.md)
+- Map builder tag checklist: [docs/Map-Builder-Tag-Checklist.md](docs/Map-Builder-Tag-Checklist.md)
+
 ## Inventory and Safe System
 
 This project now includes a server-authoritative inventory system with persistence:
@@ -24,6 +31,23 @@ This project now includes a server-authoritative inventory system with persisten
 - Safe inventory: protected storage that never drops on death.
 - Persistence: both inventories save to DataStore and load on rejoin.
 - Death drops: carried items are dropped into the world near the death position.
+
+## Store and Fish Economy
+
+Fish are now configured as normal inventory resources in `InventoryConfig.Items` with `category = "fish"` and `baseValue`, so they are treated like other carried items.
+
+Store flow:
+
+- Tag a part/model with `Store` to create a proximity prompt.
+- Interacting opens the Store UI.
+- Left side: buy fishing rods (level-gated by fishing level).
+- Right side: sell fish from carried inventory (`SellFish`).
+
+Other shop tags:
+
+- `WeaponVendor` for weapon cases
+- `RepairTable` for weapon repairs
+- `PawnShop` for weapon pawn sales
 
 ## Money and ATM System
 
@@ -87,3 +111,58 @@ Default item ids:
 - cash
 - bandage
 - pistolammo
+
+## Weapon Ammo Model (Pistol Finalized)
+
+The pistol now uses a hybrid ammo model:
+
+- Clip ammo is local to the gun and consumed when firing.
+- Reserve ammo is server-authoritative inventory and consumed on reload.
+- Reserve ammo remains in inventory until its amount reaches 0.
+- HUD displays clip and reserve in `clip|reserve` format.
+
+### Pistol Runtime Rules
+
+- Pickup grants reserve ammo to carried inventory.
+- Firing does not directly consume reserve.
+- Reload consumes reserve and refills clip.
+- Pickup duplication is blocked by container-level claim tracking.
+
+### Extend to Other Guns
+
+Use the same pattern for SMG, AR, shotgun, and sniper:
+
+1. Add or update profile in src/shared/GunProfiles.luau.
+2. Add or verify ammo item in src/shared/InventoryConfig.luau.
+3. Use GetAmmoState for reserve reads and ReloadAmmo for reserve consumption.
+4. Use durability remotes to consume durability per shot.
+5. Keep HUD bound to clip and reserve values and sync from InventoryUpdated.
+6. Keep pickup handling server-authoritative through InventoryService.
+
+### Reusable Gun Profile Module
+
+Use src/shared/GunProfiles.luau as the single setup table for new gun families.
+
+Each profile includes:
+
+- weaponItemIds
+- ammoItemId
+- defaultClipSize
+- startsWithEmptyClip
+- durabilityWearPerShot
+
+Recommended onboarding order for new gun families:
+
+1. Define profile in GunProfiles.
+2. Add ammo inventory item config.
+3. Hook client clip/reserve flow.
+4. Hook server reload and durability consume.
+5. Remove legacy scripts after validation.
+
+### Legacy Gun Scripts
+
+Yes, remove old gun scripts after verification.
+
+- Keep only one active client gun script per tool.
+- Keep one active server remote/handler path per weapon.
+- Delete or permanently disable legacy scripts to prevent conflicting fire/reload/UI logic.

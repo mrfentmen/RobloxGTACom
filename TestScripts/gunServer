@@ -1,0 +1,73 @@
+-- Revolver Gun Server Script  (Name this Script "GunScript_Server" inside the tool)
+--
+-- Responsibilities:
+--   • InflictTarget – server-authoritative damage with sanity checks
+--   • Hit           – hitmarker / cursor feedback event fired back to the shooter
+--
+-- Ammo and durability are handled globally by AmmoManagerInit (PistolAmmoRemotes).
+-- The special ability ("Trigger Happy") is managed entirely client-side.
+
+local Players           = game:GetService("Players")
+local Debris            = game:GetService("Debris")
+local Tool = script.Parent
+
+-- Server-side damage cap – prevents a client from sending an inflated damage value.
+local MAX_DAMAGE_CAP = 250
+
+local function ensureRemote(className, name)
+	local existing = Tool:FindFirstChild(name)
+	if existing and existing.ClassName == className then return existing end
+	if existing then existing:Destroy() end
+	local obj = Instance.new(className)
+	obj.Name = name
+	obj.Parent = Tool
+	return obj
+end
+
+-- These remotes are created here; the client resolves them via resolveFromServer().
+local InflictTarget = ensureRemote("RemoteEvent", "InflictTarget")
+local Hit           = ensureRemote("RemoteEvent", "Hit")
+
+print("[RevolverGunServer] Ready on tool:", Tool:GetFullName())
+
+local function tagHumanoid(humanoid, player)
+	local tag = Instance.new("ObjectValue")
+	tag.Name  = "creator"
+	tag.Value = player
+	Debris:AddItem(tag, 2)
+	tag.Parent = humanoid
+end
+
+-- ─────────────────────────────────────────────────────────────────
+--  InflictTarget
+--  Called by the client after a successful raycast hit.
+--  Parameters: targetHumanoid, targetTorso, damage, direction,
+--              knockback, lifesteal, flamingBullet  (last three optional)
+-- ─────────────────────────────────────────────────────────────────
+InflictTarget.OnServerEvent:Connect(function(player, targetHumanoid, targetTorso, damage)
+	-- Basic type guards
+	if typeof(targetHumanoid) ~= "Instance" or not targetHumanoid:IsA("Humanoid") then return end
+	if targetHumanoid.Health <= 0 then return end
+
+	-- Attacker must be alive, not downed, and have a valid character
+	local character = player.Character
+	if not character then return end
+	local attackerHumanoid = character:FindFirstChildOfClass("Humanoid")
+	if not attackerHumanoid or attackerHumanoid.Health <= 0 then return end
+	if player:GetAttribute("IsDowned") == true then return end
+
+	-- Prevent friendly-fire on own character
+	if targetHumanoid:IsDescendantOf(character) then return end
+
+	-- Clamp damage to a server-controlled maximum
+	local safeDamage = math.clamp(tonumber(damage) or 0, 0, MAX_DAMAGE_CAP)
+	if safeDamage <= 0 then return end
+
+	-- Apply – DownedService hooks into HealthChanged / Died so downed logic
+	-- triggers automatically when health reaches 0.
+	tagHumanoid(targetHumanoid, player)
+	targetHumanoid:TakeDamage(safeDamage)
+
+	-- Send hitmarker back only to the shooter
+	Hit:FireClient(player)
+end)

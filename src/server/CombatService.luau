@@ -1486,6 +1486,8 @@ local function handleAction(player, payload)
 	end
 
 	if payload.action == "ShootPistol" then
+		-- DEPRECATED: pistol action path intentionally disabled while migrating pistol handling.
+		--[[
 		if player:GetAttribute("IsBlocking") == true then
 			return
 		end
@@ -1497,6 +1499,7 @@ local function handleAction(player, payload)
 			return
 		end
 		performPistolShot(player, tool, resolveToolItemId(tool), payload.aimPosition, payload.aimDirection)
+		]]
 		return
 	end
 

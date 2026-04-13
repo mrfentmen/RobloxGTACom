@@ -329,7 +329,7 @@ local function render()
 	local showingWeaponsTab = isRepairMode
 	listContainer.Visible = showingWeaponsTab
 	caseContainer.Visible = isVendorMode
-	hintLabel.Text = isRepairMode and "Repair or pawn carried weapons."
+	hintLabel.Text = isRepairMode and "Repair carried weapons."
 		or "Buy weapon crates and roll rewards."
 
 	updateWalletLabel()
@@ -440,12 +440,12 @@ local function render()
 		itemText.Font = Enum.Font.Gotham
 		itemText.TextSize = 12
 		itemText.TextColor3 = Color3.fromRGB(235, 240, 252)
-		itemText.Text = string.format("%s\nDurability %d/%d | Pawn $%d | Repair $%d", row.name, row.durability, row.maxDurability, row.value, row.repairCost)
+		itemText.Text = string.format("%s\nDurability %d/%d | Repair $%d", row.name, row.durability, row.maxDurability, row.repairCost)
 		itemText.Parent = itemRow
 
 		local repairButton = Instance.new("TextButton")
-		repairButton.Size = UDim2.fromOffset(70, 28)
-		repairButton.Position = UDim2.new(1, -146, 0.5, -14)
+		repairButton.Size = UDim2.fromOffset(88, 28)
+		repairButton.Position = UDim2.new(1, -96, 0.5, -14)
 		repairButton.BackgroundColor3 = Color3.fromRGB(61, 141, 96)
 		repairButton.BorderSizePixel = 0
 		repairButton.Text = "Repair"
@@ -458,27 +458,8 @@ local function render()
 		repairCorner.CornerRadius = UDim.new(0, 6)
 		repairCorner.Parent = repairButton
 
-		local sellButton = Instance.new("TextButton")
-		sellButton.Size = UDim2.fromOffset(62, 28)
-		sellButton.Position = UDim2.new(1, -70, 0.5, -14)
-		sellButton.BackgroundColor3 = Color3.fromRGB(154, 98, 67)
-		sellButton.BorderSizePixel = 0
-		sellButton.Text = "Pawn"
-		sellButton.Font = Enum.Font.GothamBold
-		sellButton.TextSize = 12
-		sellButton.TextColor3 = Color3.fromRGB(245, 250, 255)
-		sellButton.Parent = itemRow
-
-		local sellCorner = Instance.new("UICorner")
-		sellCorner.CornerRadius = UDim.new(0, 6)
-		sellCorner.Parent = sellButton
-
 		repairButton.MouseButton1Click:Connect(function()
 			inventoryActionRemote:FireServer({ action = "RepairWeapon", itemId = row.itemId })
-		end)
-
-		sellButton.MouseButton1Click:Connect(function()
-			inventoryActionRemote:FireServer({ action = "SellWeapon", itemId = row.itemId })
 		end)
 	end
 end

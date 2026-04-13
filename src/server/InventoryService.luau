@@ -13,6 +13,7 @@ local InventoryRemotes = require(ReplicatedStorage.Shared.InventoryRemotes)
 local AdminConfig = require(ReplicatedStorage.Shared.AdminConfig)
 local DownedService = require(script.Parent.DownedService)
 local MoneyService = require(script.Parent.MoneyService)
+local JobService = require(script.Parent.JobService)
 
 local InventoryService = {}
 
@@ -31,6 +32,10 @@ local WEAPON_VENDOR_TAG = "WeaponVendor"
 local VENDOR_ACCESS_SECONDS = 120
 local REPAIR_TABLE_TAG = "RepairTable"
 local REPAIR_ACCESS_SECONDS = 120
+local PAWN_SHOP_TAG = "PawnShop"
+local PAWN_ACCESS_SECONDS = 120
+local STORE_TAG = "Store"
+local STORE_ACCESS_SECONDS = 120
 
 local inventoryStore = DataStoreService:GetDataStore(DATASTORE_NAME)
 local playerData = {}
@@ -48,6 +53,12 @@ local vendorPromptConnections = {}
 local repairAccessUntil = {}
 local repairAccessTarget = {}
 local repairPromptConnections = {}
+local pawnAccessUntil = {}
+local pawnAccessTarget = {}
+local pawnPromptConnections = {}
+local storeAccessUntil = {}
+local storeAccessTarget = {}
+local storePromptConnections = {}
 local runtimeToolTemplatesByItemId = {}
 local caseIdByProductId = {}
 local remotes: any = {}
@@ -1441,6 +1452,80 @@ local function sellWeaponTool(player, itemId)
 	sendNotice(player, string.format("Pawned %s for $%d", InventoryConfig.getDisplayName(itemId), value))
 end
 
+local function buyStoreRod(player, itemId)
+	if not FishingConfig.isRodItemId(itemId) then
+		sendNotice(player, "That item is not a fishing rod")
+		return
+	end
+
+	local requiredLevel = FishingConfig.getRodRequiredLevel(itemId)
+	local fishingLevel = JobService.GetJobLevel(player, "fishing")
+	if fishingLevel < requiredLevel then
+		sendNotice(player, string.format("Requires fishing level %d", requiredLevel))
+		return
+	end
+
+	local cost = InventoryConfig.getItemBaseValue(itemId)
+	if cost <= 0 then
+		sendNotice(player, "That rod is not available for purchase")
+		return
+	end
+
+	local spent = MoneyService.TrySpendMoney(player, cost)
+	if typeof(spent) ~= "number" or spent < cost then
+		local walletMoney = 0
+		if MoneyService.GetMoney then
+			walletMoney = select(1, MoneyService.GetMoney(player)) or 0
+		end
+		local shortfall = math.max(0, cost - walletMoney)
+		sendNotice(player, string.format("%s costs $%d. Wallet: $%d. Need $%d more.", InventoryConfig.getDisplayName(itemId), cost, walletMoney, shortfall))
+		return
+	end
+
+	local granted = addCarriedItem(player, itemId, 1)
+	if granted <= 0 then
+		MoneyService.AddMoney(player, spent)
+		sendNotice(player, "Inventory full")
+		return
+	end
+
+	pushUpdate(player)
+	sendNotice(player, string.format("Bought %s for $%d", InventoryConfig.getDisplayName(itemId), cost))
+end
+
+local function sellFishItem(player, itemId, amount)
+	if InventoryConfig.getCategory(itemId) ~= "fish" then
+		sendNotice(player, "Only fish can be sold here")
+		return
+	end
+
+	local requestAmount = clampAmountForItem(itemId, amount)
+	if requestAmount <= 0 then
+		requestAmount = 1
+	end
+
+	local removed = removeCarriedItems(player, itemId, requestAmount)
+	if removed <= 0 then
+		sendNotice(player, "You do not have that fish")
+		return
+	end
+
+	local unitValue = InventoryConfig.getItemBaseValue(itemId)
+	if unitValue <= 0 then
+		unitValue = 1
+	end
+	local payout = unitValue * removed
+	MoneyService.AddMoney(player, payout)
+	markDirty(player)
+	pushUpdate(player)
+
+	if removed == 1 then
+		sendNotice(player, string.format("Sold %s for $%d", InventoryConfig.getDisplayName(itemId), payout))
+	else
+		sendNotice(player, string.format("Sold %s x%d for $%d", InventoryConfig.getDisplayName(itemId), removed, payout))
+	end
+end
+
 local function resolveSafePromptPart(safeInstance)
 	if safeInstance:IsA("BasePart") then
 		return safeInstance
@@ -1813,6 +1898,26 @@ local function revokeRepairAccess(player)
 	repairAccessTarget[player.UserId] = nil
 end
 
+local function grantPawnAccess(player, pawnInstance)
+	pawnAccessUntil[player.UserId] = os.clock() + PAWN_ACCESS_SECONDS
+	pawnAccessTarget[player.UserId] = pawnInstance
+end
+
+local function revokePawnAccess(player)
+	pawnAccessUntil[player.UserId] = nil
+	pawnAccessTarget[player.UserId] = nil
+end
+
+local function grantStoreAccess(player, storeInstance)
+	storeAccessUntil[player.UserId] = os.clock() + STORE_ACCESS_SECONDS
+	storeAccessTarget[player.UserId] = storeInstance
+end
+
+local function revokeStoreAccess(player)
+	storeAccessUntil[player.UserId] = nil
+	storeAccessTarget[player.UserId] = nil
+end
+
 local function _hasRepairAccess(player)
 	local expiresAt = repairAccessUntil[player.UserId]
 	if not expiresAt or os.clock() > expiresAt then
@@ -1884,6 +1989,162 @@ local function ensureRepairTables()
 
 	CollectionService:GetInstanceAddedSignal(REPAIR_TABLE_TAG):Connect(function(repairInstance)
 		ensureRepairPrompt(repairInstance)
+	end)
+end
+
+local function resolvePawnPromptPart(pawnInstance)
+	if pawnInstance:IsA("BasePart") then
+		return pawnInstance
+	end
+
+	if pawnInstance:IsA("Model") then
+		if pawnInstance.PrimaryPart then
+			return pawnInstance.PrimaryPart
+		end
+		return pawnInstance:FindFirstChildWhichIsA("BasePart", true)
+	end
+
+	return nil
+end
+
+local function _hasPawnAccess(player)
+	local expiresAt = pawnAccessUntil[player.UserId]
+	if not expiresAt or os.clock() > expiresAt then
+		return false
+	end
+
+	local pawnInstance = pawnAccessTarget[player.UserId]
+	if not pawnInstance then
+		return false
+	end
+
+	if not pawnInstance:IsDescendantOf(workspace) then
+		return false
+	end
+
+	return true
+end
+
+local function ensurePawnPrompt(pawnInstance)
+	local promptPart = resolvePawnPromptPart(pawnInstance)
+	if not promptPart then
+		return
+	end
+
+	local prompt = promptPart:FindFirstChild("PawnShopPrompt")
+	if prompt and not prompt:IsA("ProximityPrompt") then
+		prompt:Destroy()
+		prompt = nil
+	end
+	if not prompt then
+		prompt = Instance.new("ProximityPrompt")
+		prompt.Name = "PawnShopPrompt"
+		prompt.ActionText = "Open Pawn Shop"
+		prompt.ObjectText = "Pawn Shop"
+		prompt.HoldDuration = 0
+		prompt.MaxActivationDistance = 10
+		prompt.RequiresLineOfSight = false
+		prompt.Parent = promptPart
+	end
+
+	if pawnPromptConnections[pawnInstance] then
+		return
+	end
+
+	pawnPromptConnections[pawnInstance] = prompt.Triggered:Connect(function(player)
+		grantPawnAccess(player, pawnInstance)
+		pushUpdate(player)
+		if remotes.pawnOpened then
+			remotes.pawnOpened:FireClient(player, pawnInstance.Name)
+		end
+	end)
+end
+
+local function ensurePawnShops()
+	for _, pawnInstance in ipairs(CollectionService:GetTagged(PAWN_SHOP_TAG)) do
+		ensurePawnPrompt(pawnInstance)
+	end
+
+	CollectionService:GetInstanceAddedSignal(PAWN_SHOP_TAG):Connect(function(pawnInstance)
+		ensurePawnPrompt(pawnInstance)
+	end)
+end
+
+local function resolveStorePromptPart(storeInstance)
+	if storeInstance:IsA("BasePart") then
+		return storeInstance
+	end
+
+	if storeInstance:IsA("Model") then
+		if storeInstance.PrimaryPart then
+			return storeInstance.PrimaryPart
+		end
+		return storeInstance:FindFirstChildWhichIsA("BasePart", true)
+	end
+
+	return nil
+end
+
+local function _hasStoreAccess(player)
+	local expiresAt = storeAccessUntil[player.UserId]
+	if not expiresAt or os.clock() > expiresAt then
+		return false
+	end
+
+	local storeInstance = storeAccessTarget[player.UserId]
+	if not storeInstance then
+		return false
+	end
+
+	if not storeInstance:IsDescendantOf(workspace) then
+		return false
+	end
+
+	return true
+end
+
+local function ensureStorePrompt(storeInstance)
+	local promptPart = resolveStorePromptPart(storeInstance)
+	if not promptPart then
+		return
+	end
+
+	local prompt = promptPart:FindFirstChild("StorePrompt")
+	if prompt and not prompt:IsA("ProximityPrompt") then
+		prompt:Destroy()
+		prompt = nil
+	end
+	if not prompt then
+		prompt = Instance.new("ProximityPrompt")
+		prompt.Name = "StorePrompt"
+		prompt.ActionText = "Open Store"
+		prompt.ObjectText = "Store"
+		prompt.HoldDuration = 0
+		prompt.MaxActivationDistance = 10
+		prompt.RequiresLineOfSight = false
+		prompt.Parent = promptPart
+	end
+
+	if storePromptConnections[storeInstance] then
+		return
+	end
+
+	storePromptConnections[storeInstance] = prompt.Triggered:Connect(function(player)
+		grantStoreAccess(player, storeInstance)
+		pushUpdate(player)
+		if remotes.storeOpened then
+			remotes.storeOpened:FireClient(player, storeInstance.Name)
+		end
+	end)
+end
+
+local function ensureStores()
+	for _, storeInstance in ipairs(CollectionService:GetTagged(STORE_TAG)) do
+		ensureStorePrompt(storeInstance)
+	end
+
+	CollectionService:GetInstanceAddedSignal(STORE_TAG):Connect(function(storeInstance)
+		ensureStorePrompt(storeInstance)
 	end)
 end
 
@@ -2292,6 +2553,16 @@ local function handleAction(player, payload)
 		return
 	end
 
+	if action == "ClosePawn" then
+		revokePawnAccess(player)
+		return
+	end
+
+	if action == "CloseStore" then
+		revokeStoreAccess(player)
+		return
+	end
+
 	if action == "DropItem" then
 		if typeof(itemId) ~= "string" then
 			return
@@ -2344,8 +2615,8 @@ local function handleAction(player, payload)
 		local targetPlayer = player
 		if RunService:IsStudio() or AdminConfig.isAdmin(player.UserId) then
 			targetPlayer = resolveTargetPlayer(player, payload)
-		elseif not _hasRepairAccess(player) then
-			sendNotice(player, "Use a repair table first")
+		elseif not _hasPawnAccess(player) then
+			sendNotice(player, "Use a pawn shop first")
 			return
 		end
 		sellWeaponTool(targetPlayer, itemId)
@@ -2363,6 +2634,32 @@ local function handleAction(player, payload)
 			return
 		end
 		buyWeaponCaseWithWallet(player, caseId)
+		return
+	end
+
+	if action == "BuyStoreItem" then
+		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+			sendNotice(player, "Invalid item")
+			return
+		end
+		if not (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) and not _hasStoreAccess(player) then
+			sendNotice(player, "Use a store first")
+			return
+		end
+		buyStoreRod(player, itemId)
+		return
+	end
+
+	if action == "SellFish" then
+		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+			sendNotice(player, "Invalid item")
+			return
+		end
+		if not (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) and not _hasStoreAccess(player) then
+			sendNotice(player, "Use a store first")
+			return
+		end
+		sellFishItem(player, itemId, amount)
 		return
 	end
 
@@ -2562,6 +2859,28 @@ local function createRemotes()
 		repairOpenedRemote.Parent = folder
 	end
 
+	local pawnOpenedRemote = folder:FindFirstChild(InventoryRemotes.PawnOpened)
+	if pawnOpenedRemote and not pawnOpenedRemote:IsA("RemoteEvent") then
+		pawnOpenedRemote:Destroy()
+		pawnOpenedRemote = nil
+	end
+	if not pawnOpenedRemote then
+		pawnOpenedRemote = Instance.new("RemoteEvent")
+		pawnOpenedRemote.Name = InventoryRemotes.PawnOpened
+		pawnOpenedRemote.Parent = folder
+	end
+
+	local storeOpenedRemote = folder:FindFirstChild(InventoryRemotes.StoreOpened)
+	if storeOpenedRemote and not storeOpenedRemote:IsA("RemoteEvent") then
+		storeOpenedRemote:Destroy()
+		storeOpenedRemote = nil
+	end
+	if not storeOpenedRemote then
+		storeOpenedRemote = Instance.new("RemoteEvent")
+		storeOpenedRemote.Name = InventoryRemotes.StoreOpened
+		storeOpenedRemote.Parent = folder
+	end
+
 	local noticeRemote = folder:FindFirstChild(InventoryRemotes.Notice)
 	if noticeRemote and not noticeRemote:IsA("RemoteEvent") then
 		noticeRemote:Destroy()
@@ -2579,6 +2898,8 @@ local function createRemotes()
 	remotes.safeOpened = safeOpenedRemote
 	remotes.vendorOpened = vendorOpenedRemote
 	remotes.repairOpened = repairOpenedRemote
+	remotes.pawnOpened = pawnOpenedRemote
+	remotes.storeOpened = storeOpenedRemote
 	remotes.notice = noticeRemote
 
 	getSnapshotRemote.OnServerInvoke = function(player)
@@ -2660,6 +2981,83 @@ function InventoryService.TryConsumeCarried(player, itemId, amount)
 
 	pushUpdate(player)
 	return removed >= requestAmount
+end
+
+function InventoryService.TryConsumeCarriedUnchecked(player, itemId, amount)
+	if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+		return false
+	end
+
+	local requestAmount = clampAmountForItem(itemId, amount or 1)
+	if requestAmount <= 0 then
+		return false
+	end
+
+	local removed = removeCarriedItems(player, itemId, requestAmount)
+	if removed <= 0 then
+		return false
+	end
+
+	pushUpdate(player)
+	return removed >= requestAmount
+end
+
+function InventoryService.GetEquippedWeaponDurability(player, itemId)
+	if typeof(itemId) ~= "string" or not InventoryConfig.isWeaponItem(itemId) then
+		return nil, nil, true
+	end
+
+	local tool = findToolByItemId(player, itemId)
+	if not tool then
+		return nil, nil, true
+	end
+
+	local maxDurability = clampWeaponDurability(itemId, tool:GetAttribute("MaxDurability"), InventoryConfig.getWeaponMaxDurability(itemId))
+	local durability = clampWeaponDurability(itemId, tool:GetAttribute("Durability"), maxDurability)
+	return durability, maxDurability, durability <= 0
+end
+
+function InventoryService.ConsumeEquippedWeaponDurability(player, itemId, amount)
+	if typeof(itemId) ~= "string" or not InventoryConfig.isWeaponItem(itemId) then
+		return false, nil, nil, true
+	end
+
+	local tool = findToolByItemId(player, itemId)
+	if not tool then
+		return false, nil, nil, true
+	end
+
+	local maxDurability = clampWeaponDurability(itemId, tool:GetAttribute("MaxDurability"), InventoryConfig.getWeaponMaxDurability(itemId))
+	local durability = clampWeaponDurability(itemId, tool:GetAttribute("Durability"), maxDurability)
+	if durability <= 0 then
+		return false, durability, maxDurability, true
+	end
+
+	local wear = 1
+	if typeof(amount) == "number" then
+		wear = math.max(1, math.floor(amount))
+	end
+
+	local nextDurability = math.max(0, durability - wear)
+	applyWeaponStatsToTool(tool, itemId, nextDurability, maxDurability)
+
+	local state = getState(player)
+	if state then
+		state.weaponMeta[itemId] = {
+			maxDurability = maxDurability,
+			durability = nextDurability,
+		}
+	end
+
+	markDirty(player)
+	pushUpdate(player)
+
+	if nextDurability <= 0 then
+		sendNotice(player, string.format("%s broke. Repair it before using.", InventoryConfig.getDisplayName(itemId)))
+		return false, nextDurability, maxDurability, true
+	end
+
+	return true, nextDurability, maxDurability, false
 end
 
 function InventoryService.GrantCarriedItem(player, itemId, amount)
@@ -2820,6 +3218,8 @@ function InventoryService.Init()
 	ensureSafes()
 	ensureWeaponVendors()
 	ensureRepairTables()
+	ensurePawnShops()
+	ensureStores()
 
 	Players.PlayerAdded:Connect(function(player)
 		loadPlayer(player)
@@ -2834,6 +3234,8 @@ function InventoryService.Init()
 		releaseOwnedSafes(player)
 		revokeVendorAccess(player)
 		revokeRepairAccess(player)
+		revokePawnAccess(player)
+		revokeStoreAccess(player)
 		if deathConnections[player.UserId] then
 			deathConnections[player.UserId]:Disconnect()
 			deathConnections[player.UserId] = nil

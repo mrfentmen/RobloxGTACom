@@ -1,3 +1,6 @@
+-- DEPRECATED: PistolCombat client logic is intentionally disabled.
+-- This file is kept as a backup reference and does not execute.
+--[[
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
@@ -114,3 +117,4 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		aimDirection = aimDirection,
 	})
 end)
+]]

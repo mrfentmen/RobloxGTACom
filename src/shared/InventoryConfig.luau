@@ -129,6 +129,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "fishing",
 		maxStack = 1,
+		baseValue = 350,
 	},
 	fishingrod_2 = {
 		displayName = "Rod II",
@@ -136,6 +137,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "fishing",
 		maxStack = 1,
+		baseValue = 900,
 	},
 	fishingrod_3 = {
 		displayName = "Rod III",
@@ -143,6 +145,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "fishing",
 		maxStack = 1,
+		baseValue = 1700,
 	},
 	fishingrod_4 = {
 		displayName = "Rod IV",
@@ -150,6 +153,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "fishing",
 		maxStack = 1,
+		baseValue = 2900,
 	},
 	fishingrod_ultimate = {
 		displayName = "Ultimate Rod",
@@ -157,6 +161,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "fishing",
 		maxStack = 1,
+		baseValue = 4600,
 	},
 	fish_small = {
 		displayName = "Small Fish",
@@ -164,6 +169,7 @@ InventoryConfig.Items = {
 		itemType = "resource",
 		category = "fish",
 		maxStack = 99,
+		baseValue = 20,
 	},
 	fish_medium = {
 		displayName = "Medium Fish",
@@ -171,6 +177,7 @@ InventoryConfig.Items = {
 		itemType = "resource",
 		category = "fish",
 		maxStack = 99,
+		baseValue = 35,
 	},
 	fish_big = {
 		displayName = "Big Fish",
@@ -178,6 +185,7 @@ InventoryConfig.Items = {
 		itemType = "resource",
 		category = "fish",
 		maxStack = 99,
+		baseValue = 75,
 	},
 	fish_rare = {
 		displayName = "Rare Fish",
@@ -185,6 +193,7 @@ InventoryConfig.Items = {
 		itemType = "resource",
 		category = "fish",
 		maxStack = 99,
+		baseValue = 150,
 	},
 	fish_golden = {
 		displayName = "Golden Fish",
@@ -192,6 +201,7 @@ InventoryConfig.Items = {
 		itemType = "resource",
 		category = "fish",
 		maxStack = 99,
+		baseValue = 450,
 	},
 	fish_mythical = {
 		displayName = "Mythical Fish",
@@ -199,6 +209,7 @@ InventoryConfig.Items = {
 		itemType = "resource",
 		category = "fish",
 		maxStack = 99,
+		baseValue = 1000,
 	},
 	pistolammo = {
 		displayName = "9mm Ammo",
@@ -210,6 +221,17 @@ InventoryConfig.Items = {
 		useRule = "requires_equipped_weapon",
 		requiredWeaponItemId = "pistol",
 		baseValue = 450,
+	},
+	revolverammo = {
+		displayName = ".357 Rounds",
+		dropColor = Color3.fromRGB(210, 140, 50),
+		itemType = "tool",
+		category = "ammo",
+		maxStack = 30,
+		requireFreeSlotForAdd = true,
+		useRule = "requires_equipped_weapon",
+		requiredWeaponItemId = "revolver",
+		baseValue = 500,
 	},
 	shotgunammo = {
 		displayName = "12 Gauge Shells",
@@ -716,6 +738,18 @@ function InventoryConfig.getWeaponMaxDurability(itemId)
 end
 
 function InventoryConfig.getWeaponBaseValue(itemId)
+	local item = InventoryConfig.Items[itemId]
+	if not item or typeof(item.baseValue) ~= "number" then
+		return 0
+	end
+	local value = math.floor(item.baseValue)
+	if value < 0 then
+		return 0
+	end
+	return value
+end
+
+function InventoryConfig.getItemBaseValue(itemId)
 	local item = InventoryConfig.Items[itemId]
 	if not item or typeof(item.baseValue) ~= "number" then
 		return 0

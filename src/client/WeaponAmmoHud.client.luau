@@ -12,12 +12,7 @@ local getSnapshotRemote = remoteFolder:WaitForChild(InventoryRemotes.GetSnapshot
 local updatedRemote = remoteFolder:WaitForChild(InventoryRemotes.Updated)
 
 local GUN_TO_AMMO = {
-	pistol = "pistolammo",
-	glock = "pistolammo",
-	deserteagle = "pistolammo",
-	revolver = "pistolammo",
-	m1911 = "pistolammo",
-	silencedpistol = "pistolammo",
+	-- Pistols intentionally omitted so pistol HUD is disabled.
 	uzi = "smgammo",
 	mp5 = "smgammo",
 	tec9 = "smgammo",

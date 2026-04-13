@@ -6,5 +6,7 @@ return {
 	SafeOpened = "SafeOpened",
 	VendorOpened = "VendorOpened",
 	RepairOpened = "RepairOpened",
+	PawnOpened = "PawnOpened",
+	StoreOpened = "StoreOpened",
 	Notice = "InventoryNotice",
 }
