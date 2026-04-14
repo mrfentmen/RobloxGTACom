@@ -237,7 +237,9 @@ local WARNING_STATUS_COLOR = Color3.fromRGB(231, 199, 113)
 
 local CASE_RARITY_COLORS = {
 	Common = Color3.fromRGB(169, 186, 207),
+	Uncommon = Color3.fromRGB(128, 212, 154),
 	Rare = Color3.fromRGB(117, 165, 255),
+	Epic = Color3.fromRGB(230, 141, 255),
 	Legendary = Color3.fromRGB(255, 196, 91),
 }
 
