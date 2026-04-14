@@ -12,18 +12,33 @@ local getSnapshotRemote = remoteFolder:WaitForChild(InventoryRemotes.GetSnapshot
 local updatedRemote = remoteFolder:WaitForChild(InventoryRemotes.Updated)
 
 local GUN_TO_AMMO = {
-	-- Pistols intentionally omitted so pistol HUD is disabled.
+	pistol = "pistolammo",
+	glock = "pistolammo",
+	deserteagle = "pistolammo",
+	revolver = "pistolammo",
+	m1911 = "pistolammo",
+	silencedpistol = "pistolammo",
+
 	uzi = "smgammo",
 	mp5 = "smgammo",
 	tec9 = "smgammo",
+
 	pump = "shotgunammo",
 	tactical = "shotgunammo",
 	doublebarrel = "shotgunammo",
+	shotgun = "shotgunammo",
+
 	m4a1 = "rifleammo",
 	ak47 = "rifleammo",
 	scarl = "rifleammo",
 	ar = "arammo",
+
 	sniper = "sniperAmmo",
+
+	grenade = "grenade",
+	molotov = "molotov",
+	brick = "brick",
+	rpg = "explosiveammo",
 }
 
 local screenGui = Instance.new("ScreenGui")
@@ -112,7 +127,18 @@ local function normalizeItemId(raw)
 	if trimmed == "" then
 		return nil
 	end
-	return trimmed
+
+	local aliases = {
+		["desert eagle"] = "deserteagle",
+		["desert_eagle"] = "deserteagle",
+		["desert-eagle"] = "deserteagle",
+		["ak-47"] = "ak47",
+		["scar-l"] = "scarl",
+		["double barrel"] = "doublebarrel",
+		["double-barrel"] = "doublebarrel",
+	}
+
+	return aliases[trimmed] or trimmed
 end
 
 local function resolveToolItemId(tool)

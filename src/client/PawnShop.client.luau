@@ -65,12 +65,49 @@ local hintLabel = Instance.new("TextLabel")
 hintLabel.BackgroundTransparency = 1
 hintLabel.Position = UDim2.fromOffset(12, 60)
 hintLabel.Size = UDim2.new(1, -24, 0, 18)
-hintLabel.Text = "Pawn carried weapons for cash."
+hintLabel.Text = "Buy lockpicks and pawn carried weapons for cash."
 hintLabel.TextXAlignment = Enum.TextXAlignment.Left
 hintLabel.Font = Enum.Font.Gotham
 hintLabel.TextSize = 12
 hintLabel.TextColor3 = Color3.fromRGB(206, 182, 150)
 hintLabel.Parent = root
+
+local shopRow = Instance.new("Frame")
+shopRow.BackgroundColor3 = Color3.fromRGB(52, 40, 31)
+shopRow.BorderSizePixel = 0
+shopRow.Position = UDim2.fromOffset(12, 88)
+shopRow.Size = UDim2.new(1, -24, 0, 36)
+shopRow.Parent = root
+
+local shopRowCorner = Instance.new("UICorner")
+shopRowCorner.CornerRadius = UDim.new(0, 6)
+shopRowCorner.Parent = shopRow
+
+local lockpickLabel = Instance.new("TextLabel")
+lockpickLabel.BackgroundTransparency = 1
+lockpickLabel.Position = UDim2.fromOffset(10, 0)
+lockpickLabel.Size = UDim2.new(1, -110, 1, 0)
+lockpickLabel.Text = string.format("%s | $%d", InventoryConfig.getDisplayName("lockpick"), InventoryConfig.getItemBaseValue("lockpick"))
+lockpickLabel.TextXAlignment = Enum.TextXAlignment.Left
+lockpickLabel.Font = Enum.Font.Gotham
+lockpickLabel.TextSize = 12
+lockpickLabel.TextColor3 = Color3.fromRGB(244, 228, 204)
+lockpickLabel.Parent = shopRow
+
+local buyLockpickButton = Instance.new("TextButton")
+buyLockpickButton.Size = UDim2.fromOffset(88, 24)
+buyLockpickButton.Position = UDim2.new(1, -96, 0.5, -12)
+buyLockpickButton.BackgroundColor3 = Color3.fromRGB(154, 126, 67)
+buyLockpickButton.BorderSizePixel = 0
+buyLockpickButton.Text = "Buy"
+buyLockpickButton.Font = Enum.Font.GothamBold
+buyLockpickButton.TextSize = 12
+buyLockpickButton.TextColor3 = Color3.fromRGB(245, 250, 255)
+buyLockpickButton.Parent = shopRow
+
+local buyLockpickCorner = Instance.new("UICorner")
+buyLockpickCorner.CornerRadius = UDim.new(0, 6)
+buyLockpickCorner.Parent = buyLockpickButton
 
 local closeButton = Instance.new("TextButton")
 closeButton.AnchorPoint = Vector2.new(1, 0)
@@ -91,8 +128,8 @@ closeCorner.Parent = closeButton
 local listContainer = Instance.new("Frame")
 listContainer.BackgroundColor3 = Color3.fromRGB(45, 34, 28)
 listContainer.BorderSizePixel = 0
-listContainer.Position = UDim2.fromOffset(12, 92)
-listContainer.Size = UDim2.new(1, -24, 1, -128)
+listContainer.Position = UDim2.fromOffset(12, 132)
+listContainer.Size = UDim2.new(1, -24, 1, -168)
 listContainer.Parent = root
 
 local listCorner = Instance.new("UICorner")
@@ -302,6 +339,9 @@ local function closePawnUi()
 end
 
 closeButton.MouseButton1Click:Connect(closePawnUi)
+buyLockpickButton.MouseButton1Click:Connect(function()
+	inventoryActionRemote:FireServer({ action = "BuyPawnItem", itemId = "lockpick" })
+end)
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then

@@ -34,7 +34,11 @@ local REPAIR_TABLE_TAG = "RepairTable"
 local REPAIR_ACCESS_SECONDS = 120
 local PAWN_SHOP_TAG = "PawnShop"
 local PAWN_ACCESS_SECONDS = 120
-local STORE_TAG = "Store"
+local SHOP_TAG = "shop"
+local LEGACY_STORE_TAG = "Store"
+local SHOP_TYPE_AMMO_TAG = "ammo"
+local SHOP_TYPE_FISHING_TAG = "fishing"
+local SHOP_TYPE_HACKING_TAG = "hacking"
 local STORE_ACCESS_SECONDS = 120
 
 local inventoryStore = DataStoreService:GetDataStore(DATASTORE_NAME)
@@ -58,6 +62,7 @@ local pawnAccessTarget = {}
 local pawnPromptConnections = {}
 local storeAccessUntil = {}
 local storeAccessTarget = {}
+local storeAccessType = {}
 local storePromptConnections = {}
 local runtimeToolTemplatesByItemId = {}
 local caseIdByProductId = {}
@@ -576,12 +581,27 @@ local function buildPlaceholderToolTemplate(itemId)
 		return tool
 	end
 
+	if itemId == "pump" then
+		tool:SetAttribute("WeaponCategory", "pump")
+		return tool
+	end
+
+	if itemId == "tactical" then
+		tool:SetAttribute("WeaponCategory", "tactical")
+		return tool
+	end
+
+	if itemId == "doublebarrel" then
+		tool:SetAttribute("WeaponCategory", "doublebarrel")
+		return tool
+	end
+
 	if itemId == "shotgun" then
 		tool.GripForward = Vector3.new(0, 0, -1)
 		tool.GripRight = Vector3.new(1, 0, 0)
 		tool.GripUp = Vector3.new(0, 1, 0)
 		tool.GripPos = Vector3.new(0, -0.12, 0.4)
-		tool:SetAttribute("WeaponCategory", "shotgun")
+		tool:SetAttribute("WeaponCategory", "pump")
 		handle.Size = Vector3.new(1.4, 0.7, 4.2)
 
 		local barrel = Instance.new("Part")
@@ -753,6 +773,21 @@ local function buildPlaceholderToolTemplate(itemId)
 		return tool
 	end
 
+	-- Remaining gun itemIds: just needs the correct WeaponCategory attribute set so
+	-- inferWeaponCategoryFromTool returns the right profile (instead of falling into blunt).
+	-- ensureMuzzleAttachment in CombatService will add MuzzleAttachment at runtime if missing.
+	local GUN_PLACEHOLDER_CATEGORIES = {
+		glock = "glock",           deserteagle = "deserteagle",
+		revolver = "revolver",     m1911 = "m1911",
+		silencedpistol = "silencedpistol",
+		uzi = "uzi",               mp5 = "mp5",               tec9 = "tec9",
+		m4a1 = "m4a1",             ak47 = "ak47",              scarl = "scarl",
+	}
+	if GUN_PLACEHOLDER_CATEGORIES[itemId] then
+		tool:SetAttribute("WeaponCategory", GUN_PLACEHOLDER_CATEGORIES[itemId])
+		return tool
+	end
+
 	if InventoryConfig.isWeaponItem(itemId) then
 		local lowered = string.lower(itemId)
 		if string.find(lowered, "knife", 1, true) then
@@ -761,6 +796,26 @@ local function buildPlaceholderToolTemplate(itemId)
 		elseif string.find(lowered, "sword", 1, true) then
 			tool:SetAttribute("WeaponCategory", "sword")
 			handle.Size = Vector3.new(0.3, 1, 3.8)
+		elseif string.find(lowered, "sandal", 1, true) then
+			tool:SetAttribute("WeaponCategory", "sandal")
+			handle.Size = Vector3.new(0.9, 0.3, 1.1)
+		elseif string.find(lowered, "brick", 1, true) then
+			tool:SetAttribute("WeaponCategory", "brick")
+			handle.Shape = Enum.PartType.Block
+			handle.Size = Vector3.new(0.85, 0.4, 0.45)
+			handle.Material = Enum.Material.SmoothPlastic
+			handle.Color = Color3.fromRGB(160, 90, 60)
+		elseif string.find(lowered, "molotov", 1, true) or string.find(lowered, "cocktail", 1, true) then
+			tool:SetAttribute("WeaponCategory", "molotov")
+			handle.Shape = Enum.PartType.Ball
+			handle.Size = Vector3.new(0.45, 0.9, 0.45)
+			handle.Material = Enum.Material.Glass
+			handle.Color = Color3.fromRGB(220, 100, 30)
+		elseif string.find(lowered, "rpg", 1, true) or string.find(lowered, "launcher", 1, true) then
+			tool:SetAttribute("WeaponCategory", "rpg")
+			handle.Size = Vector3.new(0.5, 0.5, 3.5)
+			handle.Material = Enum.Material.Metal
+			handle.Color = Color3.fromRGB(80, 80, 80)
 		else
 			tool:SetAttribute("WeaponCategory", "blunt")
 			handle.Size = Vector3.new(0.45, 1.1, 3)
@@ -938,6 +993,10 @@ local function giveToolItem(player, itemId, amount, weaponMeta)
 		end
 		local durability = weaponMeta and weaponMeta.durability or maxDurability
 		applyWeaponStatsToTool(tool, itemId, durability, maxDurability)
+		-- All guns always start with 0 ammo; player must reload first
+		if InventoryConfig.isWeaponItem(itemId) then
+			tool:SetAttribute("AmmoInMag", 0)
+		end
 	end
 	tool.Parent = backpack
 	if itemId == BANDAGE_ITEM_ID then
@@ -1234,6 +1293,16 @@ end
 local function canUseCarriedItem(player, itemId)
 	local useRule = InventoryConfig.getUseRule(itemId)
 	if useRule == "requires_equipped_weapon" then
+		local requiredWeaponItemIds = InventoryConfig.getRequiredWeaponItemIds(itemId)
+		if requiredWeaponItemIds then
+			for _, requiredWeaponItemId in ipairs(requiredWeaponItemIds) do
+				if playerHasToolItemId(player, requiredWeaponItemId) then
+					return true
+				end
+			end
+			return false
+		end
+
 		local requiredWeaponItemId = InventoryConfig.getRequiredWeaponItemId(itemId)
 		if requiredWeaponItemId and not playerHasToolItemId(player, requiredWeaponItemId) then
 			return false
@@ -1452,6 +1521,40 @@ local function sellWeaponTool(player, itemId)
 	sendNotice(player, string.format("Pawned %s for $%d", InventoryConfig.getDisplayName(itemId), value))
 end
 
+local function buyPawnItem(player, itemId)
+	if itemId ~= "lockpick" then
+		sendNotice(player, "That item is not sold here")
+		return
+	end
+
+	local cost = InventoryConfig.getItemBaseValue(itemId)
+	if cost <= 0 then
+		sendNotice(player, "That item is not available for purchase")
+		return
+	end
+
+	local spent = MoneyService.TrySpendMoney(player, cost)
+	if typeof(spent) ~= "number" or spent < cost then
+		local walletMoney = 0
+		if MoneyService.GetMoney then
+			walletMoney = select(1, MoneyService.GetMoney(player)) or 0
+		end
+		local shortfall = math.max(0, cost - walletMoney)
+		sendNotice(player, string.format("%s costs $%d. Wallet: $%d. Need $%d more.", InventoryConfig.getDisplayName(itemId), cost, walletMoney, shortfall))
+		return
+	end
+
+	local granted = addCarriedItem(player, itemId, 1)
+	if granted <= 0 then
+		MoneyService.AddMoney(player, spent)
+		sendNotice(player, "Inventory full")
+		return
+	end
+
+	pushUpdate(player)
+	sendNotice(player, string.format("Bought %s for $%d", InventoryConfig.getDisplayName(itemId), cost))
+end
+
 local function buyStoreRod(player, itemId)
 	if not FishingConfig.isRodItemId(itemId) then
 		sendNotice(player, "That item is not a fishing rod")
@@ -1491,6 +1594,78 @@ local function buyStoreRod(player, itemId)
 
 	pushUpdate(player)
 	sendNotice(player, string.format("Bought %s for $%d", InventoryConfig.getDisplayName(itemId), cost))
+end
+
+local function buyStoreHackingItem(player, itemId)
+	if InventoryConfig.getCategory(itemId) ~= "hacking" then
+		sendNotice(player, "That item is not a hacking item")
+		return
+	end
+
+	local cost = InventoryConfig.getItemBaseValue(itemId)
+	if cost <= 0 then
+		sendNotice(player, "That hacking item is not available for purchase")
+		return
+	end
+
+	local spent = MoneyService.TrySpendMoney(player, cost)
+	if typeof(spent) ~= "number" or spent < cost then
+		local walletMoney = 0
+		if MoneyService.GetMoney then
+			walletMoney = select(1, MoneyService.GetMoney(player)) or 0
+		end
+		local shortfall = math.max(0, cost - walletMoney)
+		sendNotice(player, string.format("%s costs $%d. Wallet: $%d. Need $%d more.", InventoryConfig.getDisplayName(itemId), cost, walletMoney, shortfall))
+		return
+	end
+
+	local granted = addCarriedItem(player, itemId, 1)
+	if granted <= 0 then
+		MoneyService.AddMoney(player, spent)
+		sendNotice(player, "Inventory full")
+		return
+	end
+
+	pushUpdate(player)
+	sendNotice(player, string.format("Bought %s for $%d", InventoryConfig.getDisplayName(itemId), cost))
+end
+
+local AMMO_BUNDLE_SIZES = { shotgunammo = 8, pistolammo = 50, rifleammo = 30, smgammo = 30, sniperAmmo = 10, explosiveammo = 3 }
+
+local function buyStoreAmmo(player, itemId)
+	if InventoryConfig.getCategory(itemId) ~= "ammo" then
+		sendNotice(player, "That item is not ammo")
+		return
+	end
+
+	local cost = InventoryConfig.getItemBaseValue(itemId)
+	if cost <= 0 then
+		sendNotice(player, "That ammo is not available for purchase")
+		return
+	end
+
+	local bundleSize = AMMO_BUNDLE_SIZES[itemId] or 1
+
+	local spent = MoneyService.TrySpendMoney(player, cost)
+	if typeof(spent) ~= "number" or spent < cost then
+		local walletMoney = 0
+		if MoneyService.GetMoney then
+			walletMoney = select(1, MoneyService.GetMoney(player)) or 0
+		end
+		local shortfall = math.max(0, cost - walletMoney)
+		sendNotice(player, string.format("%s costs $%d. Wallet: $%d. Need $%d more.", InventoryConfig.getDisplayName(itemId), cost, walletMoney, shortfall))
+		return
+	end
+
+	local granted = addCarriedItem(player, itemId, bundleSize)
+	if granted <= 0 then
+		MoneyService.AddMoney(player, spent)
+		sendNotice(player, "Inventory full")
+		return
+	end
+
+	pushUpdate(player)
+	sendNotice(player, string.format("Bought %s x%d for $%d", InventoryConfig.getDisplayName(itemId), granted, cost))
 end
 
 local function sellFishItem(player, itemId, amount)
@@ -1908,14 +2083,52 @@ local function revokePawnAccess(player)
 	pawnAccessTarget[player.UserId] = nil
 end
 
-local function grantStoreAccess(player, storeInstance)
-	storeAccessUntil[player.UserId] = os.clock() + STORE_ACCESS_SECONDS
-	storeAccessTarget[player.UserId] = storeInstance
-end
-
 local function revokeStoreAccess(player)
 	storeAccessUntil[player.UserId] = nil
 	storeAccessTarget[player.UserId] = nil
+	storeAccessType[player.UserId] = nil
+end
+
+local function getStoreType(storeInstance)
+	if not storeInstance then
+		return "ammo"
+	end
+
+	if CollectionService:HasTag(storeInstance, SHOP_TYPE_FISHING_TAG) then
+		return "fishing"
+	end
+	if CollectionService:HasTag(storeInstance, SHOP_TYPE_HACKING_TAG) then
+		return "hacking"
+	end
+	if CollectionService:HasTag(storeInstance, SHOP_TYPE_AMMO_TAG) then
+		return "ammo"
+	end
+
+	local loweredName = string.lower(storeInstance.Name)
+	if string.find(loweredName, "fishing", 1, true) then
+		return "fishing"
+	end
+	if string.find(loweredName, "hack", 1, true) then
+		return "hacking"
+	end
+
+	return "ammo"
+end
+
+local function getStoreDisplayLabel(storeType)
+	if storeType == "fishing" then
+		return "Fishing Shop"
+	end
+	if storeType == "hacking" then
+		return "Hacking Shop"
+	end
+	return "Ammo Shop"
+end
+
+local function grantStoreAccess(player, storeInstance)
+	storeAccessUntil[player.UserId] = os.clock() + STORE_ACCESS_SECONDS
+	storeAccessTarget[player.UserId] = storeInstance
+	storeAccessType[player.UserId] = getStoreType(storeInstance)
 end
 
 local function _hasRepairAccess(player)
@@ -2085,7 +2298,7 @@ local function resolveStorePromptPart(storeInstance)
 	return nil
 end
 
-local function _hasStoreAccess(player)
+local function _hasStoreAccess(player, expectedType)
 	local expiresAt = storeAccessUntil[player.UserId]
 	if not expiresAt or os.clock() > expiresAt then
 		return false
@@ -2098,6 +2311,10 @@ local function _hasStoreAccess(player)
 
 	if not storeInstance:IsDescendantOf(workspace) then
 		return false
+	end
+
+	if typeof(expectedType) == "string" and expectedType ~= "" then
+		return storeAccessType[player.UserId] == expectedType
 	end
 
 	return true
@@ -2117,13 +2334,15 @@ local function ensureStorePrompt(storeInstance)
 	if not prompt then
 		prompt = Instance.new("ProximityPrompt")
 		prompt.Name = "StorePrompt"
-		prompt.ActionText = "Open Store"
-		prompt.ObjectText = "Store"
 		prompt.HoldDuration = 0
 		prompt.MaxActivationDistance = 10
 		prompt.RequiresLineOfSight = false
 		prompt.Parent = promptPart
 	end
+
+	local storeType = getStoreType(storeInstance)
+	prompt.ActionText = "Open Shop"
+	prompt.ObjectText = getStoreDisplayLabel(storeType)
 
 	if storePromptConnections[storeInstance] then
 		return
@@ -2133,17 +2352,26 @@ local function ensureStorePrompt(storeInstance)
 		grantStoreAccess(player, storeInstance)
 		pushUpdate(player)
 		if remotes.storeOpened then
-			remotes.storeOpened:FireClient(player, storeInstance.Name)
+			remotes.storeOpened:FireClient(player, {
+				name = storeInstance.Name,
+				storeType = getStoreType(storeInstance),
+			})
 		end
 	end)
 end
 
 local function ensureStores()
-	for _, storeInstance in ipairs(CollectionService:GetTagged(STORE_TAG)) do
+	for _, storeInstance in ipairs(CollectionService:GetTagged(SHOP_TAG)) do
+		ensureStorePrompt(storeInstance)
+	end
+	for _, storeInstance in ipairs(CollectionService:GetTagged(LEGACY_STORE_TAG)) do
 		ensureStorePrompt(storeInstance)
 	end
 
-	CollectionService:GetInstanceAddedSignal(STORE_TAG):Connect(function(storeInstance)
+	CollectionService:GetInstanceAddedSignal(SHOP_TAG):Connect(function(storeInstance)
+		ensureStorePrompt(storeInstance)
+	end)
+	CollectionService:GetInstanceAddedSignal(LEGACY_STORE_TAG):Connect(function(storeInstance)
 		ensureStorePrompt(storeInstance)
 	end)
 end
@@ -2623,6 +2851,19 @@ local function handleAction(player, payload)
 		return
 	end
 
+	if action == "BuyPawnItem" then
+		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+			sendNotice(player, "Invalid item")
+			return
+		end
+		if not (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) and not _hasPawnAccess(player) then
+			sendNotice(player, "Use a pawn shop first")
+			return
+		end
+		buyPawnItem(player, itemId)
+		return
+	end
+
 	if action == "BuyWeaponCase" then
 		local caseId = payload.caseId
 		if typeof(caseId) ~= "string" or not InventoryConfig.isWeaponCaseId(caseId) then
@@ -2642,11 +2883,28 @@ local function handleAction(player, payload)
 			sendNotice(player, "Invalid item")
 			return
 		end
-		if not (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) and not _hasStoreAccess(player) then
+		local category = InventoryConfig.getCategory(itemId)
+		local requiredStoreType = nil
+		if category == "ammo" then
+			requiredStoreType = "ammo"
+		elseif category == "fishing" then
+			requiredStoreType = "fishing"
+		elseif category == "hacking" then
+			requiredStoreType = "hacking"
+		end
+		if not (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) and not _hasStoreAccess(player, requiredStoreType) then
 			sendNotice(player, "Use a store first")
 			return
 		end
-		buyStoreRod(player, itemId)
+		if category == "ammo" then
+			buyStoreAmmo(player, itemId)
+		elseif category == "fishing" then
+			buyStoreRod(player, itemId)
+		elseif category == "hacking" then
+			buyStoreHackingItem(player, itemId)
+		else
+			sendNotice(player, "That item is not sold here")
+		end
 		return
 	end
 
@@ -2655,8 +2913,8 @@ local function handleAction(player, payload)
 			sendNotice(player, "Invalid item")
 			return
 		end
-		if not (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) and not _hasStoreAccess(player) then
-			sendNotice(player, "Use a store first")
+		if not (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) and not _hasStoreAccess(player, "fishing") then
+			sendNotice(player, "Use a fishing shop first")
 			return
 		end
 		sellFishItem(player, itemId, amount)
@@ -2672,27 +2930,13 @@ local function handleAction(player, payload)
 			return
 		end
 
-		-- Spawn as a physical drop 3 studs in front of the target player
-		local character = targetPlayer.Character
-		local root = character and character:FindFirstChild("HumanoidRootPart")
-		local spawnPos
-		if root then
-			local lookFlat = Vector3.new(root.CFrame.LookVector.X, 0, root.CFrame.LookVector.Z)
-			if lookFlat.Magnitude > 0.001 then
-				lookFlat = lookFlat.Unit
-			else
-				lookFlat = Vector3.new(0, 0, -1)
-			end
-			spawnPos = root.Position + lookFlat * 3
+		-- Grant item directly to inventory
+		local granted = addCarriedItem(targetPlayer, itemId, amount or 1)
+		if granted > 0 then
+			pushUpdate(targetPlayer)
+			sendNotice(targetPlayer, string.format("Received %s (x%d)", InventoryConfig.getDisplayName(itemId), granted))
 		else
-			spawnPos = Vector3.new(0, 5, 0)
-		end
-
-		local remaining = clampAmount(amount)
-		while remaining > 0 do
-			local stack = math.min(remaining, MAX_DROP_STACK)
-			createDropPart(itemId, stack, spawnPos)
-			remaining -= stack
+			sendNotice(targetPlayer, "Inventory full")
 		end
 		return
 	end

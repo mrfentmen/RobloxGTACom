@@ -1,700 +1,854 @@
--- Revolver Gun Client Script
--- Drop inside the Revolver Tool as a LocalScript.
--- Mirrors the pistol architecture: clip+reserve ammo, durability,
--- InventoryUpdated sync, and an E-key "Trigger Happy" special ability.
+-- Pistol Gun Script with Ammo Management
+-- Place this in a Tool named "Pistol" with the standard gun setup
 
 local Tool = script:FindFirstAncestorOfClass("Tool")
-if not Tool then return end
-
-local Handle = Tool:FindFirstChild("Handle")
-if not Handle then
-	warn("[RevolverGun] Missing Handle in " .. Tool:GetFullName())
+if not Tool then
 	return
 end
 
--- Suppress the default Roblox "ToolLunge" punch animation on click.
-Tool.ManualActivationOnly = true
+local Handle = Tool:FindFirstChild("Handle")
+if not Handle then
+	warn("[PistolGun] Missing Handle in tool " .. Tool:GetFullName())
+	return
+end
 
-local Players             = game:GetService("Players")
-local ReplicatedStorage   = game:GetService("ReplicatedStorage")
-local ContextActionService = game:GetService("ContextActionService")
-local Debris              = game:GetService("Debris")
-local RunService          = game:GetService("RunService")
-
-local Player    = Players.LocalPlayer
-local Mouse     = Player:GetMouse()
-local Camera    = Workspace.CurrentCamera
+local Player = game.Players.LocalPlayer
+local Mouse = Player:GetMouse()
+local Camera = Workspace.CurrentCamera
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CollectionService = game:GetService("CollectionService")
+local Debris = game:GetService("Debris")
 local Character = Player.Character or Player.CharacterAdded:Wait()
-local Humanoid  = Character:WaitForChild("Humanoid")
-
-local function refreshCharacterRefs()
-	Character = Player.Character or Character
-	if Character then
-		Humanoid = Character:FindFirstChildOfClass("Humanoid") or Humanoid
-	end
-end
-
-Player.CharacterAdded:Connect(function(newCharacter)
-	Character = newCharacter
-	Humanoid = newCharacter:WaitForChild("Humanoid")
-end)
-
+local Humanoid = Character:WaitForChild("Humanoid")
 local InventoryRemotes = require(ReplicatedStorage.Shared.InventoryRemotes)
+local CombatRemotes = require(ReplicatedStorage.Shared.CombatRemotes)
 
-local function loadWeaponSettings()
-	local moduleScript = Tool:FindFirstChild("Setting") or Tool:FindFirstChild("Settings")
-	if moduleScript and moduleScript:IsA("ModuleScript") then
-		local ok, loaded = pcall(require, moduleScript)
-		if ok and type(loaded) == "table" then
-			return loaded
+local function findNamedDescendant(root, targetName)
+	for _, descendant in ipairs(root:GetDescendants()) do
+		if descendant.Name == targetName then
+			return descendant
 		end
 	end
-
-	local cfg = Tool:FindFirstChild("Configurations")
-	if cfg and cfg:IsA("Folder") then
-		local converted = {}
-		for _, child in ipairs(cfg:GetChildren()) do
-			if child:IsA("NumberValue") or child:IsA("IntValue") then
-				converted[child.Name] = child.Value
-			elseif child:IsA("BoolValue") then
-				converted[child.Name] = child.Value
-			elseif child:IsA("StringValue") then
-				converted[child.Name] = child.Value
-			elseif child:IsA("Vector3Value") then
-				converted[child.Name] = child.Value
-			elseif child:IsA("Color3Value") then
-				converted[child.Name] = child.Value
-			end
-		end
-		return converted
-	end
-
-	return {}
+	return nil
 end
 
-local Module = loadWeaponSettings()
-Module.AmmoPerClip = tonumber(Module.AmmoPerClip) or 6
-Module.ReloadTime = tonumber(Module.ReloadTime) or 2
-Module.FireRate = tonumber(Module.FireRate) or 0.2
-Module.Spread = tonumber(Module.Spread) or 1.2
-Module.BaseDamage = tonumber(Module.BaseDamage) or 20
-Module.HeadshotEnabled = Module.HeadshotEnabled ~= false
-Module.HeadshotDamageMultiplier = tonumber(Module.HeadshotDamageMultiplier) or 2
-Module.MouseIconID = tostring(Module.MouseIconID or "251497633")
-Module.FireAnimationSpeed = tonumber(Module.FireAnimationSpeed) or 1
-Module.IdleAnimationSpeed = tonumber(Module.IdleAnimationSpeed) or 1
-Module.CameraShakingEnabled = Module.CameraShakingEnabled == true
-Module.Intensity = tonumber(Module.Intensity) or 0
-Module.MuzzleOffset = typeof(Module.MuzzleOffset) == "Vector3" and Module.MuzzleOffset or Vector3.new(0, 0.625, 1.25)
-Module.HitSoundIDs = type(Module.HitSoundIDs) == "table" and Module.HitSoundIDs or {}
-
-local VisualizeBullet  = Tool:FindFirstChild("VisualizeBullet")
-
-local WEAPON_ITEM_ID = Tool:GetAttribute("ItemId") or Tool:GetAttribute("InventoryItemId") or "revolver"
-local AMMO_TYPE      = "revolverammo"
-
-local CURSOR_NORMAL = "rbxassetid://251497633"
-local CURSOR_HIT    = "rbxassetid://70785856"
-
--- ─────────────────────────────────────────────────────────────────
---  Special ability – "Trigger Happy"
---  E key: for SPECIAL_DURATION seconds, halves fire-rate cooldown
---  and spread, but also halves damage (tradeoff).
---  After the duration, SPECIAL_RECHARGE seconds before it can be used again.
--- ─────────────────────────────────────────────────────────────────
-local SPECIAL_DURATION  = 10  -- seconds active
-local SPECIAL_RECHARGE  = 30  -- seconds cooldown after use
-
-local specialActive         = false
-local specialCooldownUntil  = 0
-local specialDamageMult     = 1
-local specialSpreadMult     = 1
-local specialFireRateMult   = 1
-
--- ─────────────────────────────────────────────────────────────────
---  Remote resolution
--- ─────────────────────────────────────────────────────────────────
-
--- InflictTarget and Hit live inside the GunScript_Server Script in the tool.
-local GunScript_Server = Tool:FindFirstChild("GunScript_Server")
-
-local function resolveFromServer(name)
-	local direct = Tool:FindFirstChild(name)
-	if direct and (direct:IsA("RemoteEvent") or direct:IsA("RemoteFunction")) then
-		return direct
+local VisualizeBullet = script.Parent:FindFirstChild("VisualizeBullet")
+	or Tool:FindFirstChild("VisualizeBullet")
+	or findNamedDescendant(Tool, "VisualizeBullet")
+local settingModule = Tool:FindFirstChild("Setting") or findNamedDescendant(Tool, "Setting")
+if not settingModule or not settingModule:IsA("ModuleScript") then
+	warn("[PistolGun] Missing Setting ModuleScript in tool " .. Tool:GetFullName())
+	return
+end
+local Module = require(settingModule)
+local combatFolder = ReplicatedStorage:WaitForChild(CombatRemotes.FolderName)
+local combatActionRemote = combatFolder:WaitForChild(CombatRemotes.Action)
+local USE_LEGACY_TOOL_DAMAGE = false
+local function resolveWeaponItemId()
+	local raw = Tool:GetAttribute("ItemId") or Tool:GetAttribute("InventoryItemId") or Tool.Name or "pistol"
+	if typeof(raw) ~= "string" then
+		return "pistol"
 	end
-	if GunScript_Server and GunScript_Server:FindFirstChild(name) then
-		return GunScript_Server:FindFirstChild(name)
+
+	local stripped = string.gsub(raw, "^%s*(.-)%s*$", "%1")
+	local lowered = string.lower(stripped)
+	local aliases = {
+		["desert eagle"] = "deserteagle",
+		["desert_eagle"] = "deserteagle",
+		["desert-eagle"] = "deserteagle",
+	}
+
+	return aliases[lowered] or lowered
+end
+local function hasAmmoRemotes(container)
+	return container
+		and container:FindFirstChild("UseAmmo")
+		and container:FindFirstChild("ChangeAmmoAndClip")
+end
+
+local function resolveRemoteContainer()
+	local preferred = {
+		Tool:FindFirstChild("GunScript_Server"),
+		Tool:FindFirstChild("PistolGunServer"),
+	}
+
+	for _, candidate in ipairs(preferred) do
+		if candidate and candidate:IsA("Script") and hasAmmoRemotes(candidate) then
+			return candidate
+		end
+	end
+
+	for _, child in ipairs(Tool:GetChildren()) do
+		if child:IsA("Script") and hasAmmoRemotes(child) then
+			return child
+		end
+	end
+
+	for _, descendant in ipairs(Tool:GetDescendants()) do
+		if descendant:IsA("Script") and hasAmmoRemotes(descendant) then
+			return descendant
+		end
+	end
+
+	return nil
+end
+
+local GunScript_Server = resolveRemoteContainer()
+local function resolveInflictTarget()
+	if GunScript_Server and GunScript_Server:FindFirstChild("InflictTarget") then
+		return GunScript_Server:FindFirstChild("InflictTarget")
+	end
+	if Tool:FindFirstChild("GunScript_Server") and Tool.GunScript_Server:FindFirstChild("InflictTarget") then
+		return Tool.GunScript_Server.InflictTarget
 	end
 	for _, child in ipairs(Tool:GetChildren()) do
-		if child:IsA("Script") and child:FindFirstChild(name) then
-			return child:FindFirstChild(name)
+		if child:IsA("Script") and child:FindFirstChild("InflictTarget") then
+			return child:FindFirstChild("InflictTarget")
+		end
+	end
+	for _, descendant in ipairs(Tool:GetDescendants()) do
+		if descendant:IsA("Script") and descendant:FindFirstChild("InflictTarget") then
+			return descendant:FindFirstChild("InflictTarget")
 		end
 	end
 	return nil
 end
 
-local function waitForServerRemote(name, timeoutSeconds)
-	local deadline = os.clock() + (timeoutSeconds or 6)
-	while os.clock() < deadline do
-		local remote = resolveFromServer(name)
-		if remote then
-			return remote
+local function resolveAmmoRemotes()
+	if GunScript_Server then
+		local useAmmo = GunScript_Server:FindFirstChild("UseAmmo")
+		local changeAmmo = GunScript_Server:FindFirstChild("ChangeAmmoAndClip")
+		local getAmmoState = GunScript_Server:FindFirstChild("GetAmmoState")
+		local getWeaponDurability = GunScript_Server:FindFirstChild("GetWeaponDurability")
+		local consumeWeaponDurability = GunScript_Server:FindFirstChild("ConsumeWeaponDurability")
+		if useAmmo and changeAmmo then
+			return useAmmo, changeAmmo, getAmmoState, getWeaponDurability, consumeWeaponDurability
 		end
-		task.wait(0.1)
 	end
-	return nil
+
+	local folder = ReplicatedStorage:FindFirstChild("PistolAmmoRemotes")
+	if folder then
+		local useAmmo = folder:FindFirstChild("UseAmmo")
+		local changeAmmo = folder:FindFirstChild("ChangeAmmoAndClip")
+		local getAmmoState = folder:FindFirstChild("GetAmmoState")
+		local getWeaponDurability = folder:FindFirstChild("GetWeaponDurability")
+		local consumeWeaponDurability = folder:FindFirstChild("ConsumeWeaponDurability")
+		if useAmmo and changeAmmo then
+			return useAmmo, changeAmmo, getAmmoState, getWeaponDurability, consumeWeaponDurability
+		end
+	end
+
+	return nil, nil, nil, nil, nil
 end
 
-local function getServerRemote(name)
-	return resolveFromServer(name)
-end
-
-local InflictTarget = getServerRemote("InflictTarget")
-local HitRemote     = getServerRemote("Hit")
-local LegacyFireRemote = Tool:FindFirstChild("Fire")
-
+local InflictTarget = resolveInflictTarget()
 if not InflictTarget then
-	warn("[RevolverGun] InflictTarget not found yet; waiting for GunScript_Server remotes")
+	warn("[PistolGun] Could not find InflictTarget remote in " .. Tool:GetFullName() .. "; continuing without damage remote")
 end
 
--- Ammo / durability remotes are resolved lazily to avoid startup delays.
-local ammoFolder = nil
-local UseAmmo = nil
-local ChangeAmmoAndClip = nil
-local GetAmmoState = nil
-local ReloadAmmoRemote = nil
-local GetWeaponDurability = nil
-local ConsumeWeaponDur = nil
-
-local function refreshAmmoRemotes()
-	if not ammoFolder then
-		ammoFolder = ReplicatedStorage:FindFirstChild("PistolAmmoRemotes")
-		if not ammoFolder then
-			return false
-		end
-	end
-
-	UseAmmo = UseAmmo or ammoFolder:FindFirstChild("UseAmmo")
-	ChangeAmmoAndClip = ChangeAmmoAndClip or ammoFolder:FindFirstChild("ChangeAmmoAndClip")
-	GetAmmoState = GetAmmoState or ammoFolder:FindFirstChild("GetAmmoState")
-	ReloadAmmoRemote = ReloadAmmoRemote or ammoFolder:FindFirstChild("ReloadAmmo")
-	GetWeaponDurability = GetWeaponDurability or ammoFolder:FindFirstChild("GetWeaponDurability")
-	ConsumeWeaponDur = ConsumeWeaponDur or ammoFolder:FindFirstChild("ConsumeWeaponDurability")
-
-	return GetAmmoState ~= nil and ChangeAmmoAndClip ~= nil
+local UseAmmo, ChangeAmmoAndClip, GetAmmoState, GetWeaponDurability, ConsumeWeaponDurability = resolveAmmoRemotes()
+if not UseAmmo or not ChangeAmmoAndClip then
+	warn("[PistolGun] Could not find ammo remotes (UseAmmo/ChangeAmmoAndClip) in tool or ReplicatedStorage.PistolAmmoRemotes")
+	return
 end
 
-local inventoryFolder = ReplicatedStorage:WaitForChild(InventoryRemotes.FolderName)
-local InventoryUpdated = inventoryFolder:WaitForChild(InventoryRemotes.Updated)
+local inventoryRemoteFolder = ReplicatedStorage:WaitForChild(InventoryRemotes.FolderName)
+local InventoryUpdated = inventoryRemoteFolder:WaitForChild(InventoryRemotes.Updated)
 
--- ─────────────────────────────────────────────────────────────────
---  Animations
--- ─────────────────────────────────────────────────────────────────
-local function ensureAnimationTrack(name, id)
-	if not id then return nil end
-	local anim = Tool:FindFirstChild(name)
-	if not anim then
-		anim = Instance.new("Animation")
-		anim.Name = name
-		anim.Parent = Tool
-	end
-	anim.AnimationId = "rbxassetid://" .. tostring(id)
-	return Humanoid:LoadAnimation(anim)
-end
-
-local IdleAnim   = ensureAnimationTrack("IdleAnim",   Module.IdleAnimationID)
-local FireAnim   = ensureAnimationTrack("FireAnim",   Module.FireAnimationID)
-local ReloadAnim = ensureAnimationTrack("ReloadAnim", Module.ReloadAnimationID)
-
--- ─────────────────────────────────────────────────────────────────
---  State
--- ─────────────────────────────────────────────────────────────────
-local Equipped       = false
-local Enabled        = true
-local Down           = false
-local Reloading      = false
-local ClipAmmo       = 0   -- rounds currently in the cylinder
-local InventoryAmmo  = 0   -- reserve in inventory
-local HasAmmo        = false
-local LastAmmoSyncAt = 0
-local NextFireAt     = 0   -- os.clock() timestamp before which we cannot fire
-local PiercedHumanoid = {}
-local HitCursorToken  = 0
-
-local function getStoredClipAmmo()
-	local raw = Tool:GetAttribute("ClipAmmo")
-	if typeof(raw) ~= "number" then
-		return 0
-	end
-	return math.clamp(math.floor(raw), 0, Module.AmmoPerClip)
-end
-
-local function storeClipAmmo()
-	Tool:SetAttribute("ClipAmmo", math.clamp(math.floor(ClipAmmo), 0, Module.AmmoPerClip))
-end
-
--- ─────────────────────────────────────────────────────────────────
---  GUI
--- ─────────────────────────────────────────────────────────────────
 local GUI
 local GUIOriginalParent
 local LoggedGUIPath = false
 
 local function resolveGUI()
-	if GUI and GUI.Parent then return GUI end
+	if GUI and GUI.Parent then
+		return GUI
+	end
+
 	GUI = script:FindFirstChild("GunGUI")
 	if not GUI then
-		for _, d in ipairs(Tool:GetDescendants()) do
-			if d.Name == "GunGUI" and d:IsA("ScreenGui") then GUI = d; break end
+		local legacyLocal = Tool:FindFirstChild("GunScript_Local")
+		if legacyLocal then
+			GUI = legacyLocal:FindFirstChild("GunGUI")
 		end
 	end
+
 	if not GUI then
-		for _, d in ipairs(Player.PlayerGui:GetDescendants()) do
-			if d:IsA("ScreenGui") and (d:GetAttribute("AmmoHud") == true or d.Name == "GunGUI") then
-				GUI = d; break
+		for _, tagged in ipairs(CollectionService:GetTagged("AmmoHud")) do
+			if tagged:IsA("ScreenGui") then
+				GUI = tagged
+				break
 			end
 		end
 	end
-	if GUI and not GUIOriginalParent then GUIOriginalParent = GUI.Parent end
+
+	if not GUI then
+		for _, descendant in ipairs(Tool:GetDescendants()) do
+			if descendant:IsA("ScreenGui") and descendant:GetAttribute("AmmoHud") == true then
+				GUI = descendant
+				break
+			end
+		end
+	end
+
+	if not GUI then
+		for _, descendant in ipairs(Tool:GetDescendants()) do
+			if descendant.Name == "GunGUI" and descendant:IsA("ScreenGui") then
+				GUI = descendant
+				break
+			end
+		end
+	end
+
+	if not GUI then
+		for _, descendant in ipairs(Player.PlayerGui:GetDescendants()) do
+			if descendant:IsA("ScreenGui") and (descendant:GetAttribute("AmmoHud") == true or descendant.Name == "GunGUI") then
+				GUI = descendant
+				break
+			end
+		end
+	end
+
+	if GUI and not GUIOriginalParent then
+		GUIOriginalParent = GUI.Parent
+	end
+
 	if GUI and not LoggedGUIPath then
 		LoggedGUIPath = true
-		print("[RevolverGun] HUD: " .. GUI:GetFullName())
+		print("[PistolGun] Using HUD: " .. GUI:GetFullName())
 	end
+
 	return GUI
 end
 
-local function UpdateGUI()
-	resolveGUI()
-	if not GUI then return end
-	local frame = GUI:FindFirstChild("Frame")
-	if not frame or not frame:FindFirstChild("Ammo") then return end
+local FireAnim
+local IdleAnim
+local ReloadAnim
+local Grip2
+local Handle2
+local HandleToFire = Handle
 
-	frame.Ammo.Fill:TweenSizeAndPosition(
-		UDim2.new(math.max(ClipAmmo / Module.AmmoPerClip, 0), 0, 1, 0),
-		UDim2.new(0, 0, 0, 0),
-		Enum.EasingDirection.Out, Enum.EasingStyle.Quint, 0.25, true
-	)
-	frame.Ammo.Current.Text   = tostring(ClipAmmo)
-	frame.Ammo.Max.Text       = tostring(InventoryAmmo)
-	frame.Ammo.Current.Visible   = not Reloading
-	frame.Ammo.Max.Visible       = not Reloading
-	frame.Ammo.Frame.Visible     = not Reloading
-	frame.Ammo.Reloading.Visible = Reloading
-	if frame:FindFirstChild("Clips") then frame.Clips.Visible = false end
-	frame.Size     = UDim2.new(0, 250, 0, 55)
-	frame.Position = UDim2.new(1, -260, 1, -65)
+-- Ammo type for this gun
+local AMMO_TYPE = "pistolammo"
+local MAX_AMMO_PER_SHOT = 1
+
+local function ensureAnimationTrack(animationName, animationId)
+	if animationId == nil then
+		return nil
+	end
+
+	local animObj = Tool:FindFirstChild(animationName)
+	if not animObj then
+		animObj = Instance.new("Animation")
+		animObj.Name = animationName
+		animObj.Parent = Tool
+	end
+
+	animObj.AnimationId = "rbxassetid://" .. tostring(animationId)
+	return Humanoid:LoadAnimation(animObj)
 end
 
--- ─────────────────────────────────────────────────────────────────
---  Inventory / durability sync
--- ─────────────────────────────────────────────────────────────────
+IdleAnim = ensureAnimationTrack("IdleAnim", Module.IdleAnimationID)
+FireAnim = ensureAnimationTrack("FireAnim", Module.FireAnimationID)
+ReloadAnim = ensureAnimationTrack("ReloadAnim", Module.ReloadAnimationID)
+
+local Equipped = false
+local Enabled = true
+local Down = false
+local Reloading = false
+local ClipAmmo = 0  -- Ammo currently in magazine
+local InventoryAmmo = 0  -- Reserve ammo in inventory
+local HasAmmo = false
+local LastAmmoSyncAt = 0
+
+local function getMagCapacity()
+	local magCapacity = Tool:GetAttribute("MagCapacity")
+	if typeof(magCapacity) == "number" and magCapacity > 0 then
+		return math.max(1, math.floor(magCapacity))
+	end
+
+	if typeof(Module.AmmoPerClip) == "number" and Module.AmmoPerClip ~= math.huge then
+		return math.max(1, math.floor(Module.AmmoPerClip))
+	end
+
+	return 1
+end
+
+local function syncClipAmmoFromTool(forceGui)
+	local ammoInMag = Tool:GetAttribute("AmmoInMag")
+	if typeof(ammoInMag) ~= "number" then
+		if forceGui then
+			UpdateGUI()
+		end
+		return false
+	end
+
+	local nextClipAmmo = math.clamp(math.floor(ammoInMag), 0, getMagCapacity())
+	local changed = nextClipAmmo ~= ClipAmmo
+	ClipAmmo = nextClipAmmo
+
+	if changed or forceGui then
+		UpdateGUI()
+	end
+
+	return changed
+end
+
+local PiercedHumanoid = {}
+
 local function syncInventoryAmmo(force)
-	refreshAmmoRemotes()
-	if not GetAmmoState then return end
+	if not GetAmmoState then
+		return false
+	end
+
 	local now = tick()
-	if not force and (now - LastAmmoSyncAt) < 0.25 then return end
+	if not force and (now - LastAmmoSyncAt) < 0.25 then
+		return false
+	end
 	LastAmmoSyncAt = now
-	local ok, amt = pcall(function() return GetAmmoState:InvokeServer(AMMO_TYPE) end)
-	if not ok or type(amt) ~= "number" then return end
-	local changed = amt ~= InventoryAmmo
-	InventoryAmmo = amt
-	HasAmmo = amt > 0
-	if changed or force then UpdateGUI() end
+
+	local ok, currentAmmo = pcall(function()
+		return GetAmmoState:InvokeServer(AMMO_TYPE)
+	end)
+	if not ok or type(currentAmmo) ~= "number" then
+		return false
+	end
+
+	local changed = (currentAmmo ~= InventoryAmmo)
+	InventoryAmmo = currentAmmo
+	HasAmmo = currentAmmo > 0
+
+	if changed or force then
+		UpdateGUI()
+	end
+
+	return changed
 end
 
 local function applyInventorySnapshot(snapshot)
-	if type(snapshot) ~= "table" or type(snapshot.carried) ~= "table" then return end
-	local next = tonumber(snapshot.carried[AMMO_TYPE]) or 0
-	if next == InventoryAmmo then return end
-	InventoryAmmo = next
-	HasAmmo = next > 0
-	if Equipped then UpdateGUI() end
+	if type(snapshot) ~= "table" then
+		return
+	end
+
+	local carried = snapshot.carried
+	if type(carried) ~= "table" then
+		return
+	end
+
+	local nextAmmo = tonumber(carried[AMMO_TYPE]) or 0
+	if nextAmmo == InventoryAmmo then
+		return
+	end
+
+	InventoryAmmo = nextAmmo
+	HasAmmo = nextAmmo > 0
+	if Equipped then
+		UpdateGUI()
+	end
 end
 
 local function syncWeaponDurability()
-	refreshAmmoRemotes()
-	if not GetWeaponDurability then return end
-	local ok, res = pcall(function() return GetWeaponDurability:InvokeServer(WEAPON_ITEM_ID) end)
-	if not ok or type(res) ~= "table" then return end
-	if type(res.maxDurability) == "number" then Tool:SetAttribute("MaxDurability", res.maxDurability) end
-	if type(res.durability)    == "number" then Tool:SetAttribute("Durability",    res.durability)    end
-	if type(res.broken)        == "boolean" then Tool:SetAttribute("Broken",        res.broken)        end
+	if not GetWeaponDurability or not GetWeaponDurability:IsA("RemoteFunction") then
+		return
+	end
+
+	local ok, payload = pcall(function()
+		return GetWeaponDurability:InvokeServer(resolveWeaponItemId())
+	end)
+	if not ok or type(payload) ~= "table" then
+		return
+	end
+
+	if type(payload.maxDurability) == "number" then
+		Tool:SetAttribute("MaxDurability", payload.maxDurability)
+	end
+	if type(payload.durability) == "number" then
+		Tool:SetAttribute("Durability", payload.durability)
+	end
+	if type(payload.broken) == "boolean" then
+		Tool:SetAttribute("Broken", payload.broken)
+	end
 end
 
--- ─────────────────────────────────────────────────────────────────
---  Helpers
--- ─────────────────────────────────────────────────────────────────
-local function waitHeartbeat(t)
-	if t then
-		local elapsed = 0
-		elapsed = elapsed + RunService.Heartbeat:Wait()
-		while elapsed < t do
-			elapsed = elapsed + RunService.Heartbeat:Wait()
+local function findFirstDescendantByName(root, targetName)
+	for _, descendant in ipairs(root:GetDescendants()) do
+		if descendant.Name == targetName then
+			return descendant
 		end
-	else
-		RunService.Heartbeat:Wait()
-	end
-end
-
-local function RayCast(Start, Dir, Range, Ignore)
-	local Hit, EndPos = Workspace:FindPartOnRay(Ray.new(Start, Dir * Range), Ignore)
-	if Hit then
-		local h = Hit.Parent:FindFirstChild("Humanoid")
-		if Hit.Transparency > 0.75
-			or Hit.Name == "Handle" or Hit.Name == "Effect" or Hit.Name == "Bullet"
-			or Hit.Name == "Laser" or string.lower(Hit.Name) == "water"
-			or (h and h.Health == 0)
-			or (h and PiercedHumanoid[h]) then
-			Hit, EndPos = RayCast(EndPos + Dir * 0.01, Dir, Range - (Start - EndPos).Magnitude, Ignore)
-		end
-	end
-	return Hit, EndPos
-end
-
-local function ShakeCamera()
-	if not Module.CameraShakingEnabled then return end
-	local Intensity = Module.Intensity
-	for _ = 1, 10 do
-		local rot    = Camera.CoordinateFrame - Camera.CoordinateFrame.p
-		local scroll = (Camera.CoordinateFrame.p - Camera.Focus.p).Magnitude
-		local ncf = CFrame.new(Camera.Focus.p) * rot * CFrame.fromEulerAnglesXYZ(
-			(-Intensity + math.random() * Intensity * 2) / 100,
-			(-Intensity + math.random() * Intensity * 2) / 100, 0)
-		Camera.CFrame = ncf * CFrame.new(0, 0, scroll)
-		waitHeartbeat()
-	end
-end
-
-local function findDescendantByName(root, name)
-	for _, d in ipairs(root:GetDescendants()) do
-		if d.Name == name then return d end
 	end
 	return nil
 end
 
 local function resolveEffect(name)
-	return script:FindFirstChild(name) or findDescendantByName(Tool, name)
+	local direct = script:FindFirstChild(name)
+	if direct then
+		return direct
+	end
+
+	local legacyLocal = Tool:FindFirstChild("GunScript_Local")
+	if legacyLocal then
+		local legacyEffect = legacyLocal:FindFirstChild(name)
+		if legacyEffect then
+			return legacyEffect
+		end
+	end
+
+	return findFirstDescendantByName(Tool, name)
 end
 
-local function triggerMuzzleFlash()
-	local function applyFlashObject(obj)
-		if obj:IsA("ParticleEmitter") then
-			obj:Emit(1)
-		end
+local function findFirstSoundByNames(root, names)
+	if not root then
+		return nil
+	end
 
-		if obj:IsA("PointLight") or obj:IsA("SpotLight") then
-			obj.Enabled = true
-			task.delay(0.05, function()
-				if obj and obj.Parent then
-					obj.Enabled = false
-				end
-			end)
-		end
-
-		if obj:IsA("Decal") or obj:IsA("Texture") then
-			obj.Transparency = 0
-			task.delay(0.05, function()
-				if obj and obj.Parent then
-					obj.Transparency = 1
-				end
-			end)
-		end
-
-		if obj:IsA("GuiObject") then
-			obj.Visible = true
-			task.delay(0.05, function()
-				if obj and obj.Parent then
-					obj.Visible = false
-				end
-			end)
-		end
-
-		if obj:IsA("Beam") or obj:IsA("Trail") then
-			obj.Enabled = true
-			task.delay(0.05, function()
-				if obj and obj.Parent then
-					obj.Enabled = false
-				end
-			end)
-		end
-
-		if obj.Name == "MuzzleEffect" then
-			pcall(function()
-				obj.Visible = true
-				obj.Rotation = math.random(-360, 360)
-			end)
-			task.delay(0.05, function()
-				if obj and obj.Parent then
-					pcall(function()
-						obj.Visible = false
-					end)
-				end
-			end)
+	for _, name in ipairs(names) do
+		local direct = root:FindFirstChild(name)
+		if direct and direct:IsA("Sound") then
+			return direct
 		end
 	end
 
-	local roots = {}
-	local flash = Tool:FindFirstChild("Flash")
-	if flash then
-		table.insert(roots, flash)
-	end
-
-	local muzzle = Tool:FindFirstChild("Muzzle")
-	if muzzle then
-		table.insert(roots, muzzle)
-		local muzzleFlash = muzzle:FindFirstChild("MuzzleFlash")
-		if muzzleFlash then
-			table.insert(roots, muzzleFlash)
-			local muzzleEffect = muzzleFlash:FindFirstChild("MuzzleEffect")
-			if muzzleEffect then
-				table.insert(roots, muzzleEffect)
+	for _, descendant in ipairs(root:GetDescendants()) do
+		if descendant:IsA("Sound") then
+			for _, name in ipairs(names) do
+				if descendant.Name == name then
+					return descendant
+				end
 			end
 		end
 	end
 
-	if #roots == 0 then
+	return nil
+end
+
+local function resolveFireSound(shootingHandle)
+	local soundNames = {"FireSound", "shoot", "Shoot", "ShootSound"}
+	return findFirstSoundByNames(shootingHandle, soundNames)
+		or findFirstSoundByNames(Tool, soundNames)
+end
+
+local function fireLocalBulletVisualizer(shootingHandle, endPos, muzzleEffect, hitEffect, hitSoundId, visualizerEnabled)
+	local bulletVisualizer = Tool:FindFirstChild("BulletVisualizerScript")
+	if not bulletVisualizer then
 		return
 	end
 
-	for _, root in ipairs(roots) do
-		applyFlashObject(root)
-		for _, obj in ipairs(root:GetDescendants()) do
-			applyFlashObject(obj)
-		end
+	local visualize = bulletVisualizer:FindFirstChild("Visualize")
+	if not visualize then
+		return
+	end
+
+	if visualize:IsA("BindableEvent") then
+		visualize:Fire(nil,
+			shootingHandle,
+			Module.MuzzleOffset,
+			endPos,
+			muzzleEffect,
+			hitEffect,
+			hitSoundId,
+			{Module.ExplosiveEnabled, Module.BlastRadius, Module.BlastPressure},
+			{Module.BulletSpeed, Module.BulletSize, Module.BulletColor, Module.BulletTransparency, Module.BulletMaterial, Module.FadeTime},
+			false,
+			visualizerEnabled)
+	elseif visualize:IsA("RemoteEvent") then
+		visualize:FireServer(shootingHandle,
+			Module.MuzzleOffset,
+			endPos,
+			muzzleEffect,
+			hitEffect,
+			hitSoundId,
+			{Module.ExplosiveEnabled, Module.BlastRadius, Module.BlastPressure},
+			{Module.BulletSpeed, Module.BulletSize, Module.BulletColor, Module.BulletTransparency, Module.BulletMaterial, Module.FadeTime},
+			false,
+			visualizerEnabled)
 	end
 end
 
 local function triggerCasingEject()
 	local model = Tool:FindFirstChild("Model")
-	if not model then return end
+	if not model then
+		return
+	end
+
 	local casing = model:FindFirstChild("casing")
-	if casing and casing:IsA("RemoteEvent") then casing:FireServer() end
+	if casing and casing:IsA("RemoteEvent") then
+		casing:FireServer()
+	end
+end
+
+local function triggerMuzzleFlash()
+	local flashRoot = Tool:FindFirstChild("Flash")
+	if not flashRoot then
+		return
+	end
+
+	for _, obj in ipairs(flashRoot:GetDescendants()) do
+		if obj:IsA("ParticleEmitter") then
+			obj:Emit(1)
+		elseif obj:IsA("PointLight") or obj:IsA("SpotLight") then
+			obj.Enabled = true
+			task.delay(0.05, function()
+				if obj and obj.Parent then
+					obj.Enabled = false
+				end
+			end)
+		end
+	end
 end
 
 local function playFallbackHitEffect(hitPos, hitEffect)
-	if not hitPos then return end
-	local marker = Instance.new("Part")
-	marker.Size = Vector3.one * 0.2
-	marker.Anchored = true; marker.CanCollide = false
-	marker.CanTouch = false; marker.CanQuery = false; marker.Transparency = 1
-	marker.CFrame = CFrame.new(hitPos); marker.Parent = Workspace
-	if hitEffect and hitEffect:IsA("ParticleEmitter") then
-		local e = hitEffect:Clone(); e.Parent = marker; e:Emit(5)
+	if not hitPos then
+		return
 	end
+
+	local marker = Instance.new("Part")
+	marker.Size = Vector3.new(0.2, 0.2, 0.2)
+	marker.Anchored = true
+	marker.CanCollide = false
+	marker.CanTouch = false
+	marker.CanQuery = false
+	marker.Transparency = 1
+	marker.CFrame = CFrame.new(hitPos)
+	marker.Parent = Workspace
+
+	if hitEffect and hitEffect:IsA("ParticleEmitter") then
+		local emitter = hitEffect:Clone()
+		emitter.Parent = marker
+		emitter:Emit(5)
+	end
+
 	Debris:AddItem(marker, 0.2)
 end
 
--- ─────────────────────────────────────────────────────────────────
---  Fire
--- ─────────────────────────────────────────────────────────────────
-local function Fire(ShootingHandle)
-	refreshCharacterRefs()
-	local PierceAvailable = Module.Piercing or 0
-	PiercedHumanoid = {}
-	InflictTarget = InflictTarget or getServerRemote("InflictTarget")
-	LegacyFireRemote = LegacyFireRemote or Tool:FindFirstChild("Fire")
-
-	if FireAnim then FireAnim:Play(nil, nil, Module.FireAnimationSpeed) end
-	local fireSound = ShootingHandle:FindFirstChild("FireSound") or ShootingHandle:FindFirstChild("Fire")
-	if fireSound and (not fireSound.Playing or not fireSound.Looped) then fireSound:Play() end
-	triggerMuzzleFlash()
-	triggerCasingEject()
-
-	if not Character then
-		return
-	end
-
-	local root = Character:FindFirstChild("HumanoidRootPart") or Character:FindFirstChild("Torso")
-	if not root then warn("[RevolverGun] Missing root part"); return end
-
-	if not InflictTarget then
-		InflictTarget = waitForServerRemote("InflictTarget", 2)
-	end
-
-	-- Compatibility path for legacy revolver setups that still use Fire remote
-	-- instead of InflictTarget client-raycast damage.
-	if not InflictTarget and LegacyFireRemote and LegacyFireRemote:IsA("RemoteEvent") then
-		warn("[RevolverGun] InflictTarget unavailable, using legacy Fire fallback")
-		LegacyFireRemote:FireServer(Mouse.Hit)
-		return
-	end
-
-	local Start   = (root.CFrame * CFrame.new(0, 1.5, 0)).p
-	local Spread  = Module.Spread * specialSpreadMult
-	local Direction = (CFrame.new(Start, Mouse.Hit.p) * CFrame.Angles(
-		math.rad(-Spread + math.random() * Spread * 2),
-		math.rad(-Spread + math.random() * Spread * 2), 0)).lookVector
-
-	local muzzleEffect = resolveEffect("MuzzleEffect")
-	local hitEffect    = resolveEffect("HitEffect")
-	local hitSoundId   = Module.HitSoundIDs and #Module.HitSoundIDs > 0
-		and Module.HitSoundIDs[math.random(1, #Module.HitSoundIDs)] or 0
-
-	while PierceAvailable >= 0 do
-		local Hit, EndPos = RayCast(Start, Direction, 5000, Character)
-
-		if Hit and Hit.Parent then
-			local candidateModel = Hit.Parent
-			local TargetHumanoid = candidateModel:FindFirstChildOfClass("Humanoid")
-			if not TargetHumanoid and candidateModel.Parent then
-				candidateModel = candidateModel.Parent
-				TargetHumanoid = candidateModel:FindFirstChildOfClass("Humanoid")
-			end
-			local TargetTorso = candidateModel and (candidateModel:FindFirstChild("HumanoidRootPart") or candidateModel:FindFirstChild("Torso"))
-			if TargetHumanoid and TargetHumanoid.Health > 0 and TargetTorso then
-				if InflictTarget then
-					local dmg = Module.BaseDamage * specialDamageMult
-					if Hit.Name == "Head" and Module.HeadshotEnabled then
-						dmg = dmg * Module.HeadshotDamageMultiplier
-					end
-					InflictTarget:FireServer(TargetHumanoid, TargetTorso, dmg,
-						Direction, Module.Knockback, Module.Lifesteal, Module.FlamingBullet)
-				else
-					warn("[RevolverGun] InflictTarget missing while firing")
-				end
-				PiercedHumanoid[TargetHumanoid] = true
-			end
+function wait(TimeToWait)
+	if TimeToWait ~= nil then
+		local TotalTime = 0
+		TotalTime = TotalTime + game:GetService("RunService").Heartbeat:wait()
+		while TotalTime < TimeToWait do
+			TotalTime = TotalTime + game:GetService("RunService").Heartbeat:wait()
 		end
-
-		PierceAvailable = Hit and (PierceAvailable - 1) or -1
-		local showVisualizer = PierceAvailable == -1 and (Module.VisualizerEnabled or false) or false
-
-		if VisualizeBullet then
-			VisualizeBullet:FireServer(ShootingHandle, Module.MuzzleOffset, EndPos,
-				muzzleEffect, hitEffect, hitSoundId,
-				{Module.ExplosiveEnabled, Module.BlastRadius, Module.BlastPressure},
-				{Module.BulletSpeed, Module.BulletSize, Module.BulletColor,
-				 Module.BulletTransparency, Module.BulletMaterial, Module.FadeTime},
-				true, showVisualizer)
-		end
-
-		if Hit then playFallbackHitEffect(EndPos, hitEffect) end
-		Start = EndPos + Direction * 0.01
+	else
+		game:GetService("RunService").Heartbeat:wait()
 	end
 end
 
--- ─────────────────────────────────────────────────────────────────
---  Reload  (full 6-round cylinder refill from reserve)
--- ─────────────────────────────────────────────────────────────────
-local function Reload()
-	syncInventoryAmmo(true)
-	refreshAmmoRemotes()
-	if not Equipped or Reloading or InventoryAmmo <= 0 then return end
-	if ClipAmmo >= Module.AmmoPerClip then
-		print("[RevolverGun] Cylinder already full")
+function RayCast(Start, Direction, Range, Ignore)
+	local Hit, EndPos = game.Workspace:FindPartOnRay(Ray.new(Start, Direction * Range), Ignore)
+	if Hit then
+		if (Hit.Transparency > 0.75
+			or Hit.Name == "Handle"
+			or Hit.Name == "Effect"
+			or Hit.Name == "Bullet"
+			or Hit.Name == "Laser"
+			or string.lower(Hit.Name) == "water"
+			or Hit.Name == "Rail"
+			or Hit.Name == "Arrow"
+			or (Hit.Parent:FindFirstChild("Humanoid") and Hit.Parent.Humanoid.Health == 0)
+			or (Hit.Parent:FindFirstChild("Humanoid") and PiercedHumanoid[Hit.Parent.Humanoid])) then
+			Hit, EndPos = RayCast(EndPos + (Direction * .01), Direction, Range - ((Start - EndPos).magnitude), Ignore)
+		end
+	end
+	return Hit, EndPos
+end
+
+function ShakeCamera()
+	if Module.CameraShakingEnabled then
+		local Intensity = Module.Intensity
+		for i = 1, 10 do
+			local cam_rot = Camera.CoordinateFrame - Camera.CoordinateFrame.p
+			local cam_scroll = (Camera.CoordinateFrame.p - Camera.Focus.p).magnitude
+			local ncf = CFrame.new(Camera.Focus.p) * cam_rot * CFrame.fromEulerAnglesXYZ((-Intensity + (math.random() * (Intensity * 2))) / 100, (-Intensity + (math.random() * (Intensity * 2))) / 100, 0)
+			Camera.CFrame = ncf * CFrame.new(0, 0, cam_scroll)
+			wait()
+		end
+	end
+end
+
+local function getAimRay(maxDistance)
+	local activeCamera = Workspace.CurrentCamera
+	if not activeCamera then
+		return nil, nil
+	end
+
+	local viewport = activeCamera.ViewportSize
+	local cursorX = (Mouse and Mouse.X) or (viewport.X * 0.5)
+	local cursorY = (Mouse and Mouse.Y) or (viewport.Y * 0.5)
+	local ray = activeCamera:ViewportPointToRay(cursorX, cursorY)
+
+	local direction = ray.Direction
+	if direction.Magnitude <= 0.001 then
+		direction = activeCamera.CFrame.LookVector
+	end
+	direction = direction.Unit
+
+	return ray.Origin + (direction * maxDistance), direction
+end
+
+function Fire(ShootingHandle)
+	local PierceAvailable = Module.Piercing
+	PiercedHumanoid = {}
+	if FireAnim then FireAnim:Play(nil, nil, Module.FireAnimationSpeed) end
+	local fireSound = resolveFireSound(ShootingHandle)
+	if fireSound and (not fireSound.Playing or not fireSound.Looped) then
+		fireSound:Play()
+	end
+	triggerMuzzleFlash()
+	triggerCasingEject()
+	
+	local rootPart = Character:FindFirstChild("HumanoidRootPart") or Character:FindFirstChild("Torso")
+	if not rootPart then
+		warn("[PistolGun] Missing root part for firing")
 		return
 	end
 
-	Reloading = true
-	UpdateGUI()
-	if ReloadAnim then ReloadAnim:Play(nil, nil, 1 / (Module.ReloadTime or 2)) end
-
-	local needed = Module.AmmoPerClip - ClipAmmo
-	if ReloadAmmoRemote and ReloadAmmoRemote:IsA("RemoteFunction") then
-		local loaded = ReloadAmmoRemote:InvokeServer(AMMO_TYPE, needed)
-		ClipAmmo = ClipAmmo + loaded
-		storeClipAmmo()
-		syncInventoryAmmo(true)
+	local Start = (rootPart.CFrame * CFrame.new(0, 1.5, 0)).p
+	local Spread = Module.Spread
+	local Direction = (CFrame.new(Start, Mouse.Hit.p) * CFrame.Angles(math.rad(-Spread + (math.random() * (Spread * 2))), math.rad(-Spread + (math.random() * (Spread * 2))), 0)).lookVector
+	local muzzleEffect = resolveEffect("MuzzleEffect")
+	local hitEffect = resolveEffect("HitEffect")
+	local hitSoundId = nil
+	if Module.HitSoundIDs and #Module.HitSoundIDs > 0 then
+		local candidate = Module.HitSoundIDs[math.random(1, #Module.HitSoundIDs)]
+		if typeof(candidate) == "number" and candidate > 0 then
+			hitSoundId = candidate
+		elseif typeof(candidate) == "string" and candidate ~= "" and candidate ~= "0" then
+			hitSoundId = candidate
+		end
 	end
+	
+	while PierceAvailable >= 0 do
+		local Hit, EndPos = RayCast(Start, Direction, 5000, Character)
+		
+		if Hit and Hit.Parent then
+			local TargetHumanoid = Hit.Parent:FindFirstChild("Humanoid")
+			local TargetTorso = Hit.Parent:FindFirstChild("HumanoidRootPart")
+			
+			if TargetHumanoid and TargetHumanoid.Health > 0 and TargetTorso then
+				if USE_LEGACY_TOOL_DAMAGE and InflictTarget then
+					InflictTarget:FireServer(TargetHumanoid,
+						TargetTorso,
+						(Hit.Name == "Head" and Module.HeadshotEnabled) and Module.BaseDamage * Module.HeadshotDamageMultiplier or Module.BaseDamage,
+						Direction,
+						Module.Knockback,
+						Module.Lifesteal,
+						Module.FlamingBullet)
+					PiercedHumanoid[TargetHumanoid] = true
+				end
+			end
+		end
+		
+		PierceAvailable = Hit and (PierceAvailable - 1) or -1
+		local visualizerEnabled = PierceAvailable == -1 and Module.VisualizerEnabled or false
 
+		if visualizerEnabled then
+			fireLocalBulletVisualizer(ShootingHandle, EndPos, muzzleEffect, hitEffect, hitSoundId, visualizerEnabled)
+
+			if VisualizeBullet then
+				VisualizeBullet:FireServer(ShootingHandle,
+				Module.MuzzleOffset,
+				EndPos,
+				muzzleEffect,
+				hitEffect,
+				hitSoundId,
+				{Module.ExplosiveEnabled, Module.BlastRadius, Module.BlastPressure},
+				{Module.BulletSpeed, Module.BulletSize, Module.BulletColor, Module.BulletTransparency, Module.BulletMaterial, Module.FadeTime},
+				true,
+				visualizerEnabled)
+			end
+		end
+
+		if Hit then
+			playFallbackHitEffect(EndPos, hitEffect)
+		end
+		
+		Start = EndPos + (Direction * 0.01)
+	end
+end
+
+function Reload()
+	syncInventoryAmmo(true)
+	local magCapacity = getMagCapacity()
+
+	if not Equipped or Reloading or InventoryAmmo <= 0 then
+		if InventoryAmmo <= 0 then
+			print("[PistolGun] Cannot reload - no ammo in inventory")
+		end
+		return
+	end
+	
+	-- Check if clip is already full
+	if ClipAmmo >= magCapacity then
+		print("[PistolGun] Clip already full")
+		return
+	end
+	
+	Reloading = true
+	print("[PistolGun] Starting reload...")
+	
+	if ReloadAnim then
+		ReloadAnim:Play(nil, nil, 1 / (Module.ReloadTime or 2))
+	end
+	
+	-- How much ammo to add to clip
+	local amountNeeded = magCapacity - ClipAmmo
+	
+	-- Get the Reload remote from the same place as UseAmmo
+	local GunScript_Server = resolveRemoteContainer()
+	if GunScript_Server then
+		ReloadAmmo = GunScript_Server:FindFirstChild("ReloadAmmo")
+	end
+	
+	if not ReloadAmmo then
+		local folder = ReplicatedStorage:FindFirstChild("PistolAmmoRemotes")
+		if folder then
+			ReloadAmmo = folder:FindFirstChild("ReloadAmmo")
+		end
+	end
+	
+	if ReloadAmmo and ReloadAmmo:IsA("RemoteFunction") then
+		local ammoLoaded = ReloadAmmo:InvokeServer(AMMO_TYPE, amountNeeded)
+		
+		task.wait(0.05)
+		syncInventoryAmmo(true)
+		syncClipAmmoFromTool(false)
+		
+		print("[PistolGun] ✓ Reload complete. ClipAmmo=" .. ClipAmmo .. ", InventoryAmmo=" .. InventoryAmmo)
+	else
+		print("[PistolGun] ReloadAmmo remote not found")
+	end
+	
 	task.wait(Module.ReloadTime or 2)
 	Reloading = false
 	UpdateGUI()
 end
 
--- ─────────────────────────────────────────────────────────────────
---  Special ability
--- ─────────────────────────────────────────────────────────────────
-local function activateSpecial()
-	if specialActive or os.clock() < specialCooldownUntil then
-		print("[RevolverGun] Special not ready")
+function UpdateGUI()
+	resolveGUI()
+	if not GUI or not GUI:FindFirstChild("Frame") or not GUI.Frame:FindFirstChild("Ammo") then
 		return
 	end
-	specialActive       = true
-	specialDamageMult   = 0.5  -- less damage per shot
-	specialSpreadMult   = 0.5  -- tighter grouping
-	specialFireRateMult = 0.5  -- shorter cooldown between shots
-	print("[RevolverGun] Trigger Happy ACTIVE for " .. SPECIAL_DURATION .. "s")
 
-	task.delay(SPECIAL_DURATION, function()
-		specialActive         = false
-		specialDamageMult     = 1
-		specialSpreadMult     = 1
-		specialFireRateMult   = 1
-		specialCooldownUntil  = os.clock() + SPECIAL_RECHARGE
-		print("[RevolverGun] Trigger Happy ended. Recharging for " .. SPECIAL_RECHARGE .. "s")
-	end)
+	local magCapacity = getMagCapacity()
+
+	-- Display clip/reserve format (e.g., "8/30")
+	GUI.Frame.Ammo.Fill:TweenSizeAndPosition(UDim2.new(math.max(ClipAmmo / magCapacity, 0), 0, 1, 0), UDim2.new(0, 0, 0, 0), Enum.EasingDirection.Out, Enum.EasingStyle.Quint, 0.25, true)
+	GUI.Frame.Ammo.Current.Text = tostring(ClipAmmo)
+	GUI.Frame.Ammo.Max.Text = tostring(InventoryAmmo)
+
+	GUI.Frame.Ammo.Current.Visible = not Reloading
+	GUI.Frame.Ammo.Max.Visible = not Reloading
+	GUI.Frame.Ammo.Frame.Visible = not Reloading
+	GUI.Frame.Ammo.Reloading.Visible = Reloading
+	
+	if GUI.Frame:FindFirstChild("Clips") then
+		GUI.Frame.Clips.Visible = false
+	end
+
+	GUI.Frame.Size = UDim2.new(0, 250, 0, 55)
+	GUI.Frame.Position = UDim2.new(1, -260, 1, -65)
 end
 
-local function onSpecialAction(_, inputState)
-	if inputState ~= Enum.UserInputState.Begin then return end
-	activateSpecial()
-end
-
--- ─────────────────────────────────────────────────────────────────
---  Input
--- ─────────────────────────────────────────────────────────────────
 Mouse.Button1Down:connect(function()
 	Down = true
-	refreshCharacterRefs()
-	if not Equipped or not Enabled or Reloading or Humanoid.Health <= 0 then return end
-	if os.clock() < NextFireAt then return end
+	if Equipped and Enabled and Down and not Reloading and Humanoid.Health > 0 then
+		syncInventoryAmmo(false)
+		syncWeaponDurability()
 
-	syncInventoryAmmo(false)
-	syncWeaponDurability()
-
-	if Tool:GetAttribute("Broken") == true then
-		print("[RevolverGun] Cannot fire – weapon is broken")
-		return
-	end
-
-	if ClipAmmo <= 0 then
-		if InventoryAmmo > 0 then Reload() else print("[RevolverGun] No ammo") end
-		return
-	end
-
-	Enabled = false
-
-	-- Durability check
-	refreshAmmoRemotes()
-	if ConsumeWeaponDur and ConsumeWeaponDur:IsA("RemoteFunction") then
-		local ok, res = pcall(function() return ConsumeWeaponDur:InvokeServer(WEAPON_ITEM_ID, 1) end)
-		if not ok or type(res) ~= "table" or res.success ~= true then
-			if type(res) == "table" and res.broken == true then Tool:SetAttribute("Broken", true) end
-			print("[RevolverGun] Cannot fire – durability depleted")
-			Enabled = true
-			syncWeaponDurability()
+		if Tool:GetAttribute("Broken") == true then
+			print("[PistolGun] Cannot fire - weapon is broken")
 			return
 		end
-		if type(res.maxDurability) == "number" then Tool:SetAttribute("MaxDurability", res.maxDurability) end
-		if type(res.durability)    == "number" then Tool:SetAttribute("Durability",    res.durability)    end
-		if type(res.broken)        == "boolean" then Tool:SetAttribute("Broken",        res.broken)        end
+
+		-- Check if we need to reload
+		if ClipAmmo <= 0 then
+			if InventoryAmmo > 0 then
+				print("[PistolGun] Clip empty - reloading")
+				Reload()
+				return
+			else
+				print("[PistolGun] Cannot fire - no ammo in clip or inventory")
+				return
+			end
+		end
+		
+		Enabled = false
+
+		if ConsumeWeaponDurability and ConsumeWeaponDurability:IsA("RemoteFunction") then
+			local ok, durabilityResult = pcall(function()
+				return ConsumeWeaponDurability:InvokeServer(resolveWeaponItemId(), 1)
+			end)
+
+			if not ok or type(durabilityResult) ~= "table" or durabilityResult.success ~= true then
+				if type(durabilityResult) == "table" and durabilityResult.broken == true then
+					Tool:SetAttribute("Broken", true)
+				end
+				print("[PistolGun] Cannot fire - durability depleted")
+				Enabled = true
+				syncWeaponDurability()
+				return
+			end
+
+			if type(durabilityResult.maxDurability) == "number" then
+				Tool:SetAttribute("MaxDurability", durabilityResult.maxDurability)
+			end
+			if type(durabilityResult.durability) == "number" then
+				Tool:SetAttribute("Durability", durabilityResult.durability)
+			end
+			if type(durabilityResult.broken) == "boolean" then
+				Tool:SetAttribute("Broken", durabilityResult.broken)
+			end
+		end
+		
+		-- Fire without server ammo check (clip-based system)
+		print("[PistolGun] Firing - ClipAmmo=" .. ClipAmmo .. ", InventoryAmmo=" .. InventoryAmmo)
+		task.spawn(ShakeCamera)
+		local aimPosition, aimDirection = getAimRay(260)
+		combatActionRemote:FireServer({
+			action = "ShootPistol",
+			aimPosition = aimPosition,
+			aimDirection = aimDirection,
+		})
+		Fire(HandleToFire)
+		
+		-- Decrement clip ammo only
+		ClipAmmo = math.max(ClipAmmo - 1, 0)
+		UpdateGUI()
+		
+		print("[PistolGun] ✓ Fire successful. ClipAmmo=" .. ClipAmmo)
+		
+		-- Auto-reload if clip is now empty but inventory has ammo
+		if ClipAmmo == 0 and InventoryAmmo > 0 then
+			print("[PistolGun] Clip empty - auto-reload next")
+		end
+		
+		Enabled = true
+	elseif Equipped and ClipAmmo <= 0 and InventoryAmmo <= 0 then
+		print("[PistolGun] Cannot fire - no ammo in inventory or clip")
 	end
-
-	-- Fire
-	task.spawn(ShakeCamera)
-	Fire(Handle)
-	ClipAmmo = ClipAmmo - 1
-	storeClipAmmo()
-	-- Fire rate cooldown (halved while special is active)
-	NextFireAt = os.clock() + Module.FireRate * specialFireRateMult
-	UpdateGUI()
-
-	if ClipAmmo == 0 and InventoryAmmo > 0 then
-		print("[RevolverGun] Cylinder empty – press R to reload")
-	end
-
-	Enabled = true
 end)
 
 Mouse.Button1Up:connect(function()
 	Down = false
 end)
 
--- ─────────────────────────────────────────────────────────────────
---  Equip / Unequip
--- ─────────────────────────────────────────────────────────────────
+ChangeAmmoAndClip.OnClientEvent:connect(function(AmmoLeft, HasInventoryAmmo)
+	InventoryAmmo = AmmoLeft
+	HasAmmo = HasInventoryAmmo
+	syncClipAmmoFromTool(false)
+	UpdateGUI()
+end)
+
+Tool:GetAttributeChangedSignal("AmmoInMag"):Connect(function()
+	if Equipped then
+		syncClipAmmoFromTool(true)
+	end
+end)
+
+Tool:GetAttributeChangedSignal("MagCapacity"):Connect(function()
+	if Equipped then
+		syncClipAmmoFromTool(true)
+	end
+end)
+
 Tool.Equipped:connect(function(TempMouse)
 	for _, child in ipairs(Tool:GetChildren()) do
 		if child:IsA("LocalScript") and child ~= script then
@@ -702,99 +856,66 @@ Tool.Equipped:connect(function(TempMouse)
 		end
 	end
 
-	Equipped     = true
-	ClipAmmo     = getStoredClipAmmo()
-	-- Keep last known reserve visible while server sync catches up.
-	NextFireAt   = 0
+	Equipped = true
+	ClipAmmo = 0  -- Start with empty clip
+	InventoryAmmo = 0
+	HasAmmo = false
+	syncInventoryAmmo(true)
+	syncClipAmmoFromTool(false)
+	syncWeaponDurability()
+	
 	UpdateGUI()
-
+	print("[PistolGun] Tool equipped. ClipAmmo=" .. ClipAmmo .. ", InventoryAmmo=" .. InventoryAmmo .. ", HasAmmo=" .. tostring(HasAmmo))
 	resolveGUI()
-	if GUI and Module.AmmoPerClip ~= math.huge then
+	if not GUI then
+		local fromPlayerGui = Player.PlayerGui:FindFirstChild("GunGUI")
+		if fromPlayerGui and fromPlayerGui:IsA("ScreenGui") then
+			GUI = fromPlayerGui
+			if not GUIOriginalParent then
+				GUIOriginalParent = fromPlayerGui.Parent
+			end
+		end
+	end
+	if not GUI then
+		warn("[PistolGun] GunGUI not found on equip; HUD updates skipped")
+	end
+	if GUI and getMagCapacity() ~= math.huge then
 		GUI.Parent = Player.PlayerGui
 	end
-
-	ContextActionService:BindAction("ActivateSpecial", onSpecialAction, true, Enum.KeyCode.E)
-	ContextActionService:SetImage("ActivateSpecial", Tool.TextureId)
-	ContextActionService:SetPosition("ActivateSpecial", UDim2.new(0.72, -25, 0.20, -25))
-
-	TempMouse.Icon = CURSOR_NORMAL
-	if IdleAnim then IdleAnim:Play(nil, nil, Module.IdleAnimationSpeed or 1) end
-
-	-- Run remote invokes asynchronously so equip feels instant.
-	task.spawn(function()
-		syncInventoryAmmo(true)
-		syncWeaponDurability()
-		UpdateGUI()
-	end)
-
-	TempMouse.KeyDown:connect(function(key)
-		if string.lower(key) == "r" and Equipped and not Reloading and InventoryAmmo > 0 then
-			Reload()
+	TempMouse.Icon = "rbxassetid://" .. Module.MouseIconID
+	if IdleAnim then
+		IdleAnim:Play(nil, nil, Module.IdleAnimationSpeed or 1)
+	end
+	
+	TempMouse.KeyDown:connect(function(Key)
+		if string.lower(Key) == "r" then
+			if Equipped and not Reloading and InventoryAmmo > 0 then
+				Reload()
+			end
 		end
 	end)
 end)
 
 Tool.Unequipped:connect(function()
-	Equipped            = false
-	storeClipAmmo()
-	specialActive       = false
-	specialDamageMult   = 1
-	specialSpreadMult   = 1
-	specialFireRateMult = 1
-	ContextActionService:UnbindAction("ActivateSpecial")
-	if IdleAnim then IdleAnim:Stop() end
-	if GUI then GUI.Parent = GUIOriginalParent or script end
-	Mouse.Icon = ""
+	Equipped = false
+	if IdleAnim then
+		IdleAnim:Stop()
+	end
+	if GUI then
+		GUI.Parent = GUIOriginalParent or script
+	end
 end)
 
 Humanoid.Died:connect(function()
 	Equipped = false
-	storeClipAmmo()
-	ContextActionService:UnbindAction("ActivateSpecial")
-	if IdleAnim then IdleAnim:Stop() end
-	if GUI then GUI.Parent = GUIOriginalParent or script end
+	if IdleAnim then
+		IdleAnim:Stop()
+	end
+	if GUI then
+		GUI.Parent = GUIOriginalParent or script
+	end
 end)
 
--- ─────────────────────────────────────────────────────────────────
---  Remote events from server
--- ─────────────────────────────────────────────────────────────────
-
--- Inventory snapshot pushed after safe deposit/withdraw
 InventoryUpdated.OnClientEvent:Connect(function(snapshot)
 	applyInventorySnapshot(snapshot)
-end)
-
--- Hitmarker cursor feedback from GunScript_Server
-local hitBound = false
-local function bindHitRemote()
-	if hitBound then
-		return
-	end
-	HitRemote = HitRemote or getServerRemote("Hit")
-	if not HitRemote then
-		return
-	end
-	hitBound = true
-	HitRemote.OnClientEvent:Connect(function()
-		HitCursorToken += 1
-		local token = HitCursorToken
-		Mouse.Icon = CURSOR_HIT
-		local hitmark = Handle:FindFirstChild("Hitmark")
-		if hitmark then hitmark:Play() end
-		task.delay(0.075, function()
-			if token ~= HitCursorToken then
-				return
-			end
-			Mouse.Icon = Equipped and CURSOR_NORMAL or ""
-		end)
-	end)
-end
-
-bindHitRemote()
-task.spawn(function()
-	local deadline = os.clock() + 10
-	while not hitBound and os.clock() < deadline do
-		bindHitRemote()
-		task.wait(0.2)
-	end
 end)

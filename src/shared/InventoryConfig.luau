@@ -10,9 +10,9 @@ InventoryConfig.WeaponCases = {
 		walletPrice = 625,
 		developerProductId = nil,
 		rewards = {
-			{ itemId = "fist", weight = 40 },
-			{ itemId = "knife", weight = 35 },
-			{ itemId = "pistol", weight = 25 },
+			{ itemId = "sandal", weight = 40 },
+			{ itemId = "glock",  weight = 35 },
+			{ itemId = "uzi",    weight = 25 },
 		},
 	},
 	gangcase = {
@@ -21,10 +21,10 @@ InventoryConfig.WeaponCases = {
 		walletPrice = 1875,
 		developerProductId = nil,
 		rewards = {
-			{ itemId = "blunt", weight = 35 },
-			{ itemId = "knife", weight = 30 },
-			{ itemId = "pistol", weight = 20 },
-			{ itemId = "ar", weight = 15 },
+			{ itemId = "bat",  weight = 35 },
+			{ itemId = "mp5",  weight = 35 },
+			{ itemId = "tec9", weight = 30 },
+			{ itemId = "hammer", weight = 40 },
 		},
 	},
 	tacticalcase = {
@@ -33,10 +33,10 @@ InventoryConfig.WeaponCases = {
 		walletPrice = 5000,
 		developerProductId = nil,
 		rewards = {
-			{ itemId = "ar", weight = 35 },
-			{ itemId = "shotgun", weight = 25 },
-			{ itemId = "sword", weight = 20 },
-			{ itemId = "pistol", weight = 20 },
+			{ itemId = "revolver", weight = 30 },
+			{ itemId = "pump",     weight = 30 },
+			{ itemId = "m4a1",     weight = 25 },
+			{ itemId = "scarl",    weight = 15 },
 		},
 	},
 	crimeordcase = {
@@ -45,10 +45,9 @@ InventoryConfig.WeaponCases = {
 		walletPrice = 12500,
 		developerProductId = nil,
 		rewards = {
-			{ itemId = "ar", weight = 30 },
-			{ itemId = "sniper", weight = 25 },
-			{ itemId = "shotgun", weight = 25 },
-			{ itemId = "sword", weight = 20 },
+			{ itemId = "ak47",        weight = 40 },
+			{ itemId = "deserteagle", weight = 35 },
+			{ itemId = "sniper",      weight = 25 },
 		},
 	},
 	viparsenacase = {
@@ -57,10 +56,9 @@ InventoryConfig.WeaponCases = {
 		walletPrice = 31250,
 		developerProductId = nil,
 		rewards = {
-			{ itemId = "sniper", weight = 35 },
-			{ itemId = "shotgun", weight = 25 },
-			{ itemId = "ar", weight = 25 },
-			{ itemId = "sword", weight = 15 },
+			{ itemId = "silencedpistol", weight = 40 },
+			{ itemId = "doublebarrel",   weight = 35 },
+			{ itemId = "rpg",            weight = 25 },
 		},
 	},
 }
@@ -87,6 +85,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "burglary",
 		maxStack = 20,
+		baseValue = 120,
 	},
 	hackchip = {
 		displayName = "Hack Chip",
@@ -94,6 +93,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "hacking",
 		maxStack = 10,
+		baseValue = 2500,
 	},
 	signalbooster = {
 		displayName = "Signal Booster",
@@ -101,6 +101,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "hacking",
 		maxStack = 10,
+		baseValue = 5000,
 	},
 	decryptor = {
 		displayName = "Decryptor",
@@ -108,6 +109,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "hacking",
 		maxStack = 10,
+		baseValue = 9000,
 	},
 	quantumspike = {
 		displayName = "Quantum Spike",
@@ -115,6 +117,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "hacking",
 		maxStack = 10,
+		baseValue = 15000,
 	},
 	ultimatedeck = {
 		displayName = "Ultimate Deck",
@@ -122,6 +125,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "hacking",
 		maxStack = 10,
+		baseValue = 25000,
 	},
 	fishingrod_basic = {
 		displayName = "Basic Rod",
@@ -216,51 +220,31 @@ InventoryConfig.Items = {
 		dropColor = Color3.fromRGB(255, 176, 60),
 		itemType = "tool",
 		category = "ammo",
-		maxStack = 30,
+		maxStack = 50,
 		requireFreeSlotForAdd = true,
 		useRule = "requires_equipped_weapon",
 		requiredWeaponItemId = "pistol",
+		requiredWeaponItemIds = {"pistol", "glock", "deserteagle", "revolver", "m1911", "silencedpistol"},
 		baseValue = 450,
-	},
-	revolverammo = {
-		displayName = ".357 Rounds",
-		dropColor = Color3.fromRGB(210, 140, 50),
-		itemType = "tool",
-		category = "ammo",
-		maxStack = 30,
-		requireFreeSlotForAdd = true,
-		useRule = "requires_equipped_weapon",
-		requiredWeaponItemId = "revolver",
-		baseValue = 500,
 	},
 	shotgunammo = {
 		displayName = "12 Gauge Shells",
 		dropColor = Color3.fromRGB(220, 80, 40),
 		itemType = "tool",
 		category = "ammo",
-		maxStack = 8,
+		maxStack = 50,
 		requireFreeSlotForAdd = true,
 		useRule = "requires_equipped_weapon",
 		requiredWeaponItemId = "shotgun",
+		requiredWeaponItemIds = {"shotgun", "pump", "tactical", "doublebarrel"},
 		baseValue = 600,
-	},
-	arammo = {
-		displayName = "5.56mm Ammo",
-		dropColor = Color3.fromRGB(100, 180, 80),
-		itemType = "tool",
-		category = "ammo",
-		maxStack = 30,
-		requireFreeSlotForAdd = true,
-		useRule = "requires_equipped_weapon",
-		requiredWeaponItemId = "ar",
-		baseValue = 750,
 	},
 	smgammo = {
 		displayName = "SMG Ammo",
 		dropColor = Color3.fromRGB(180, 150, 60),
 		itemType = "tool",
 		category = "ammo",
-		maxStack = 30,
+		maxStack = 50,
 		requireFreeSlotForAdd = true,
 		useRule = "requires_equipped_weapon",
 		requiredWeaponItemIds = {"uzi", "mp5", "tec9"},
@@ -271,7 +255,7 @@ InventoryConfig.Items = {
 		dropColor = Color3.fromRGB(100, 180, 80),
 		itemType = "tool",
 		category = "ammo",
-		maxStack = 30,
+		maxStack = 50,
 		requireFreeSlotForAdd = true,
 		useRule = "requires_equipped_weapon",
 		requiredWeaponItemIds = {"m4a1", "ak47", "scarl"},
@@ -282,7 +266,7 @@ InventoryConfig.Items = {
 		dropColor = Color3.fromRGB(200, 100, 50),
 		itemType = "tool",
 		category = "ammo",
-		maxStack = 1,
+		maxStack = 10,
 		requireFreeSlotForAdd = true,
 		useRule = "requires_equipped_weapon",
 		requiredWeaponItemIds = {"grenade", "molotov", "brick", "rpg"},
@@ -293,7 +277,7 @@ InventoryConfig.Items = {
 		dropColor = Color3.fromRGB(140, 200, 230),
 		itemType = "tool",
 		category = "ammo",
-		maxStack = 5,
+		maxStack = 50,
 		requireFreeSlotForAdd = true,
 		useRule = "requires_equipped_weapon",
 		requiredWeaponItemId = "sniper",
@@ -449,16 +433,6 @@ InventoryConfig.Items = {
 		baseValue = 1400,
 		repairCostPerDurability = 3,
 	},
-	ar = {
-		displayName = "Assault Rifle",
-		dropColor = Color3.fromRGB(80, 110, 70),
-		itemType = "tool",
-		category = "weapon",
-		maxStack = 1,
-		maxDurability = 300,
-		baseValue = 1200,
-		repairCostPerDurability = 3,
-	},
 	sniper = {
 		displayName = "Sniper Rifle",
 		dropColor = Color3.fromRGB(60, 80, 110),
@@ -517,6 +491,16 @@ InventoryConfig.Items = {
 		maxStack = 1,
 		maxDurability = 180,
 		baseValue = 325,
+		repairCostPerDurability = 1,
+	},
+	hammer = {
+		displayName = "Hammer",
+		dropColor = Color3.fromRGB(110, 90, 70),
+		itemType = "tool",
+		category = "weapon",
+		maxStack = 1,
+		maxDurability = 200,
+		baseValue = 350,
 		repairCostPerDurability = 1,
 	},
 	knife = {
@@ -711,6 +695,26 @@ function InventoryConfig.getRequiredWeaponItemId(itemId)
 		return nil
 	end
 	return item.requiredWeaponItemId
+end
+
+function InventoryConfig.getRequiredWeaponItemIds(itemId)
+	local item = InventoryConfig.Items[itemId]
+	if not item or typeof(item.requiredWeaponItemIds) ~= "table" then
+		return nil
+	end
+
+	local output = {}
+	for _, weaponItemId in ipairs(item.requiredWeaponItemIds) do
+		if typeof(weaponItemId) == "string" and weaponItemId ~= "" then
+			table.insert(output, weaponItemId)
+		end
+	end
+
+	if #output == 0 then
+		return nil
+	end
+
+	return output
 end
 
 function InventoryConfig.requiresFreeSlotForAdd(itemId)

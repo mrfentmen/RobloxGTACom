@@ -63,18 +63,48 @@ Tag:
 Prompt behavior:
 - Opens pawn UI.
 
-## Store
+## Ammo Shop
 
 Purpose:
-- Buy fishing rods and sell fish.
+- Buy ammo bundles for weapons.
 
-Tag:
-- Store
+Tags (both required):
+- `shop`
+- `ammo`
+
+Legacy fallback:
+- Tag `Store` alone also opens the ammo shop (backwards-compatible).
 
 Prompt behavior:
-- Opens store UI.
+- Opens store UI (ammo panel only).
+- Buy ammo (action BuyStoreItem).
+
+## Fishing Shop
+
+Purpose:
+- Buy fishing rods and sell caught fish.
+
+Tags (both required):
+- `shop`
+- `fishing`
+
+Prompt behavior:
+- Opens store UI (rods + sell fish panels).
 - Buy rods (action BuyStoreItem).
 - Sell fish (action SellFish).
+
+## Hacking Shop
+
+Purpose:
+- Buy hacking tools (Hack Chip, Signal Booster, Decryptor, Quantum Spike, Ultimate Deck).
+
+Tags (both required):
+- `shop`
+- `hacking`
+
+Prompt behavior:
+- Opens store UI (hacking gear buy panel + owned counts panel).
+- Buy tools (action BuyStoreItem).
 
 ## Fishing Area
 
@@ -99,5 +129,7 @@ Runtime behavior:
 5. Verify action flow:
 - WeaponVendor: case purchase
 - RepairTable: repair only
-- PawnShop: pawn weapons
-- Store: buy rods and sell fish
+- PawnShop: pawn weapons + buy lockpicks
+- Ammo shop (`shop` + `ammo`): buy ammo bundles
+- Fishing shop (`shop` + `fishing`): buy rods, sell fish
+- Hacking shop (`shop` + `hacking`): buy hacking tools
