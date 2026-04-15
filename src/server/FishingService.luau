@@ -13,13 +13,17 @@ local FishingService = {}
 
 local sessionsByUserId = {}
 local remotes = {}
-local sendUpdate -- forward declaration
+
 local ROD_DURABILITY_ATTR = "Durability"
 local ROD_MAX_DURABILITY_ATTR = "MaxDurability"
 local ROD_BROKEN_ATTR = "Broken"
 
 local function now()
 	return os.clock()
+end
+
+local function sendUpdate(player, payload)
+	remotes.updated:FireClient(player, payload)
 end
 
 local function clampRodDurability(itemId, durability)
@@ -59,7 +63,7 @@ local function applyRodWear(player, rodTool, rodItemId, amount)
 	})
 
 	if nextDurability <= 0 then
-		return false, "Your rod snapped from the stress"
+		return false, "Your rod snapped"
 	end
 
 	return true, nil
@@ -183,32 +187,7 @@ local function findNearestFishingArea(rootPosition)
 			end
 		end
 	end
-	return best, bestDistance
-end
-
-local function buildSession(player, rodItemId, areaType)
-	local randomSource = Random.new(math.floor(now() * 1000) + player.UserId)
-	local biteWindow = randomSource:NextNumber(FishingConfig.MIN_BITE_SECONDS, FishingConfig.MAX_BITE_SECONDS)
-	biteWindow += math.abs(math.noise(now() * 0.45, player.UserId * 0.001)) * 1.8
-	return {
-		phase = "waiting_bite",
-		rodItemId = rodItemId,
-		areaType = areaType,
-		biteAt = now() + biteWindow,
-		biteWindow = biteWindow,
-		reelTimeLeft = 0,
-		castCooldownUntil = now() + FishingConfig.CAST_COOLDOWN_SECONDS,
-		fishItemId = nil,
-		randomSource = randomSource,
-		hookDistance = 0,
-		maxHookDistance = 0,
-		fishStamina = 0,
-		fishMaxStamina = 0,
-		tension = 0,
-		tensionMax = FishingConfig.getRodTensionCapacity(rodItemId),
-		reelPower = 0,
-		lastUpdateSentAt = 0,
-	}
+	return best
 end
 
 local function getSession(player)
@@ -223,28 +202,6 @@ local function clearSession(player)
 	sessionsByUserId[player.UserId] = nil
 end
 
-sendUpdate = function(player, payload)
-	remotes.updated:FireClient(player, payload)
-end
-
-local function failSession(player, reason)
-	local previous = getSession(player)
-	if previous then
-		if previous.phase == "hooked" then
-			local rodTool, rodItemId = getEquippedRod(player)
-			if rodTool and rodItemId == previous.rodItemId then
-				local failWear = FishingConfig.getRodWearOnCatch(previous.rodItemId) * FishingConfig.getRodFailWearMultiplier(previous.rodItemId)
-				applyRodWear(player, rodTool, previous.rodItemId, failWear)
-			end
-		end
-		clearSession(player)
-		sendUpdate(player, {
-			action = "Escaped",
-			reason = reason,
-		})
-	end
-end
-
 local function ensureStarterRod(player)
 	local hasAnyRod = false
 	for itemId in pairs(FishingConfig.RodByItemId) do
@@ -257,6 +214,52 @@ local function ensureStarterRod(player)
 	if not hasAnyRod then
 		InventoryService.GrantCarriedItem(player, FishingConfig.getStarterRodItemId(), 1)
 	end
+end
+
+local function buildSession(player, rodItemId, areaType)
+	local randomSource = Random.new(math.floor(now() * 1000) + player.UserId)
+	local biteWindow = randomSource:NextNumber(FishingConfig.MIN_BITE_SECONDS, FishingConfig.MAX_BITE_SECONDS)
+	biteWindow += math.abs(math.noise(now() * 0.4, player.UserId * 0.001)) * 1.4
+
+	return {
+		phase = "waiting_bite",
+		rodItemId = rodItemId,
+		areaType = areaType,
+		biteAt = now() + biteWindow,
+		biteWindow = biteWindow,
+		castCooldownUntil = now() + FishingConfig.CAST_COOLDOWN_SECONDS,
+		randomSource = randomSource,
+		holding = false,
+		linePosition = 0.5,
+		lineVelocity = 0,
+		windowEndsAt = 0,
+		greenCenter = 0.5,
+		greenSize = 0.3,
+		yellowCenter = 0.5,
+		yellowSize = 0.1,
+		lastUpdateSentAt = 0,
+	}
+end
+
+local function failSession(player, reason)
+	local session = getSession(player)
+	if not session then
+		return
+	end
+
+	if session.phase == "bite_window" then
+		local rodTool, rodItemId = getEquippedRod(player)
+		if rodTool and rodItemId == session.rodItemId then
+			local failWear = FishingConfig.getRodWearOnCatch(session.rodItemId) * FishingConfig.getRodFailWearMultiplier(session.rodItemId)
+			applyRodWear(player, rodTool, session.rodItemId, failWear)
+		end
+	end
+
+	clearSession(player)
+	sendUpdate(player, {
+		action = "Escaped",
+		reason = reason,
+	})
 end
 
 local function validateCast(player, payload)
@@ -309,11 +312,54 @@ local function validateCast(player, payload)
 		return false, "Cast inside the fishing area"
 	end
 
-	return true, nil, rodTool, rodItemId, areaType, targetPosition, root.Position
+	return true, nil, rodTool, rodItemId, areaType
+end
+
+local function resolveBiteWindow(player, session)
+	local inGreen = FishingConfig.isInZone(session.linePosition, session.greenCenter, session.greenSize)
+	local inYellow = FishingConfig.isInZone(session.linePosition, session.yellowCenter, session.yellowSize)
+
+	if not inGreen then
+		failSession(player, "The fish slipped away")
+		return
+	end
+
+	local zone = inYellow and "yellow" or "green"
+	local luckBonus = inYellow and FishingConfig.YELLOW_LUCK_BONUS or FishingConfig.GREEN_LUCK_BONUS
+
+	local fishItemId = FishingConfig.rollFishWithLuck(session.areaType, session.rodItemId, luckBonus, session.randomSource)
+	local sizeId, sizeLabel = FishingConfig.rollFishSizeLabel(session.areaType, session.rodItemId, luckBonus, session.randomSource)
+
+	local granted = InventoryService.GrantCarriedItem(player, fishItemId, 1)
+	if granted <= 0 then
+		sendUpdate(player, { action = "InventoryFull" })
+		clearSession(player)
+		return
+	end
+
+	local rodTool, rodItemId = getEquippedRod(player)
+	if rodTool and rodItemId == session.rodItemId then
+		applyRodWear(player, rodTool, session.rodItemId, FishingConfig.getRodWearOnCatch(session.rodItemId))
+	end
+
+	JobService.AddXp(player, "fishing", FishingConfig.CATCH_XP)
+
+	sendUpdate(player, {
+		action = "CatchResolved",
+		zone = zone,
+		luckBonus = luckBonus,
+		fishItemId = fishItemId,
+		fishName = InventoryConfig.getDisplayName(fishItemId),
+		sizeId = sizeId,
+		sizeLabel = sizeLabel,
+		xp = FishingConfig.CATCH_XP,
+	})
+
+	clearSession(player)
 end
 
 local function onCast(player, payload)
-	local ok, reason, rodTool, rodItemId, areaType, targetPosition, rootPosition = validateCast(player, payload)
+	local ok, reason, rodTool, rodItemId, areaType = validateCast(player, payload)
 	if not ok then
 		sendUpdate(player, { action = "CastDenied", reason = reason })
 		return
@@ -326,45 +372,22 @@ local function onCast(player, payload)
 	end
 
 	local session = buildSession(player, rodItemId, areaType)
-	session.maxHookDistance = math.clamp((targetPosition - rootPosition).Magnitude, FishingConfig.MIN_HOOK_DISTANCE, FishingConfig.MAX_HOOK_DISTANCE)
-	session.hookDistance = session.maxHookDistance
 	setSession(player, session)
+
 	sendUpdate(player, {
 		action = "CastAccepted",
 		areaType = areaType,
 		biteWindow = session.biteWindow,
-		maxHookDistance = session.maxHookDistance,
 	})
 end
 
-local function onReelInput(player)
+local function onSetHolding(player, payload)
 	local session = getSession(player)
-	if not session or session.phase ~= "hooked" then
+	if not session or session.phase ~= "bite_window" then
 		return
 	end
 
-	session.reelPower = math.min(100, session.reelPower + FishingConfig.REEL_CLICK_POWER)
-end
-
-local function sendFightUpdate(player, session, fishStats)
-	local staminaRatio = 0
-	if session.fishMaxStamina > 0 then
-		staminaRatio = math.clamp(session.fishStamina / session.fishMaxStamina, 0, 1)
-	end
-
-	sendUpdate(player, {
-		action = "FightUpdate",
-		distance = session.hookDistance,
-		maxDistance = session.maxHookDistance,
-		timeLeft = session.reelTimeLeft,
-		tension = session.tension,
-		tensionMax = session.tensionMax,
-		stamina = session.fishStamina,
-		staminaMax = session.fishMaxStamina,
-		noiseStrength = staminaRatio,
-		resistanceMin = fishStats.minResistance,
-		resistanceMax = fishStats.maxResistance,
-	})
+	session.holding = payload.isHolding == true
 end
 
 local function handleAction(player, payload)
@@ -375,8 +398,8 @@ local function handleAction(player, payload)
 	local action = payload.action
 	if action == "Cast" then
 		onCast(player, payload)
-	elseif action == "ReelInput" then
-		onReelInput(player)
+	elseif action == "SetHolding" then
+		onSetHolding(player, payload)
 	elseif action == "Cancel" then
 		failSession(player, "Cancelled")
 	end
@@ -384,109 +407,64 @@ end
 
 local function heartbeatUpdate(dt)
 	local timeNow = now()
+
 	for _, player in ipairs(Players:GetPlayers()) do
 		local session = getSession(player)
-		if session then
-			if session.phase == "waiting_bite" then
-				if timeNow >= session.biteAt then
-					session.phase = "hooked"
-					session.fishItemId = FishingConfig.rollFish(session.areaType, session.rodItemId, session.randomSource)
-					local fishStats = FishingConfig.getFishFightStats(session.fishItemId)
-					session.fishMaxStamina = fishStats.stamina
-					session.fishStamina = fishStats.stamina
-					session.reelPower = 0
-					session.tension = 0
-					session.tensionMax = FishingConfig.getRodTensionCapacity(session.rodItemId)
-					session.reelTimeLeft = FishingConfig.getFightSecondsForDistance(session.maxHookDistance)
-					session.lastUpdateSentAt = 0
-					sendUpdate(player, {
-						action = "FishHooked",
-						timeLeft = session.reelTimeLeft,
-						fishItemId = session.fishItemId,
-						fishName = InventoryConfig.getDisplayName(session.fishItemId),
-						maxDistance = session.maxHookDistance,
-						tensionMax = session.tensionMax,
-					})
-				end
-			elseif session.phase == "hooked" then
-				local fishStats = FishingConfig.getFishFightStats(session.fishItemId)
-				local staminaRatio = 0
-				if session.fishMaxStamina > 0 then
-					staminaRatio = math.clamp(session.fishStamina / session.fishMaxStamina, 0, 1)
-				end
+		if not session then
+			continue
+		end
 
-				local noiseValue = math.abs(math.noise(timeNow * 1.7, player.UserId * 0.007, staminaRatio * 7.2))
-				local fishPull = fishStats.minResistance + ((fishStats.maxResistance - fishStats.minResistance) * staminaRatio)
-				fishPull *= 0.85 + (noiseValue * 0.4)
+		if session.phase == "waiting_bite" then
+			if timeNow >= session.biteAt then
+				local zones = FishingConfig.buildBiteZones(session.randomSource)
+				session.phase = "bite_window"
+				session.windowEndsAt = timeNow + FishingConfig.MINIGAME_WINDOW_SECONDS
+				session.holding = false
+				session.linePosition = 0.5
+				session.lineVelocity = 0
+				session.greenCenter = zones.greenCenter
+				session.greenSize = zones.greenSize
+				session.yellowCenter = zones.yellowCenter
+				session.yellowSize = zones.yellowSize
+				session.lastUpdateSentAt = 0
 
-				session.reelPower = math.max(0, session.reelPower - (FishingConfig.REEL_POWER_DECAY * dt))
-				local netPull = session.reelPower - fishPull
+				sendUpdate(player, {
+					action = "BiteStarted",
+					duration = FishingConfig.MINIGAME_WINDOW_SECONDS,
+					linePosition = session.linePosition,
+					greenCenter = session.greenCenter,
+					greenSize = session.greenSize,
+					yellowCenter = session.yellowCenter,
+					yellowSize = session.yellowSize,
+				})
+			end
+		elseif session.phase == "bite_window" then
+			local accel = session.holding and FishingConfig.LINE_HOLD_ACCEL or FishingConfig.LINE_RELEASE_ACCEL
+			session.lineVelocity += accel * dt
+			session.lineVelocity *= math.exp(-FishingConfig.LINE_DAMPING * dt)
+			session.linePosition += session.lineVelocity * dt
 
-				if netPull > 0 then
-					session.hookDistance = math.max(FishingConfig.CATCH_DISTANCE, session.hookDistance - (netPull * dt))
-					session.fishStamina = math.max(0, session.fishStamina - (netPull * FishingConfig.FISH_STAMINA_FATIGUE_RATE * fishStats.fatigueMultiplier * dt))
-				else
-					session.hookDistance = math.min(FishingConfig.MAX_LINE_DISTANCE, session.hookDistance + (math.abs(netPull) * 0.36 * dt))
-					session.fishStamina = math.min(session.fishMaxStamina, session.fishStamina + (FishingConfig.FISH_STAMINA_RECOVER_RATE * dt))
-				end
+			if session.linePosition <= 0 then
+				session.linePosition = 0
+				session.lineVelocity = 0
+			elseif session.linePosition >= 1 then
+				session.linePosition = 1
+				session.lineVelocity = 0
+			end
 
-				local overPull = math.max(0, netPull - fishPull)
-				session.tension += (session.reelPower * FishingConfig.TENSION_FROM_REEL * dt)
-				session.tension += (fishPull * FishingConfig.TENSION_FROM_FISH * dt)
-				session.tension += (overPull * FishingConfig.TENSION_FROM_OVERPULL * dt)
-				session.tension = math.max(0, session.tension - (FishingConfig.BASE_TENSION_RECOVERY * dt))
+			local timeLeft = math.max(0, session.windowEndsAt - timeNow)
+			if (timeNow - session.lastUpdateSentAt) >= FishingConfig.MINIGAME_UPDATE_RATE then
+				session.lastUpdateSentAt = timeNow
+				sendUpdate(player, {
+					action = "MinigameUpdate",
+					linePosition = session.linePosition,
+					timeLeft = timeLeft,
+					isHolding = session.holding,
+				})
+			end
 
-				session.reelTimeLeft -= dt
-
-				if session.tension >= session.tensionMax then
-					local rodTool, rodItemId = getEquippedRod(player)
-					if rodTool and rodItemId == session.rodItemId then
-						local severeWear = FishingConfig.getRodWearOnCatch(session.rodItemId) * FishingConfig.getRodFailWearMultiplier(session.rodItemId)
-						applyRodWear(player, rodTool, session.rodItemId, severeWear)
-					end
-					clearSession(player)
-					sendUpdate(player, { action = "LineSnapped", reason = "Line snapped from high tension" })
-					continue
-				end
-
-				if session.hookDistance <= FishingConfig.CATCH_DISTANCE then
-					local fishItemId = session.fishItemId
-					local granted = InventoryService.GrantCarriedItem(player, fishItemId, 1)
-					if granted > 0 then
-						local rodTool, rodItemId = getEquippedRod(player)
-						if rodTool and rodItemId == session.rodItemId then
-							applyRodWear(player, rodTool, session.rodItemId, FishingConfig.getRodWearOnCatch(session.rodItemId))
-						end
-						JobService.AddXp(player, "fishing", FishingConfig.CATCH_XP)
-						sendUpdate(player, {
-							action = "Caught",
-							fishItemId = fishItemId,
-							fishName = InventoryConfig.getDisplayName(fishItemId),
-							xp = FishingConfig.CATCH_XP,
-						})
-					else
-						sendUpdate(player, {
-							action = "InventoryFull",
-						})
-					end
-					clearSession(player)
-					continue
-				end
-
-				if session.reelTimeLeft <= 0 then
-					failSession(player, "The fish escaped")
-					continue
-				end
-
-				if session.hookDistance >= FishingConfig.MAX_LINE_DISTANCE then
-					failSession(player, "The fish ran too far")
-					continue
-				end
-
-				if (timeNow - session.lastUpdateSentAt) >= FishingConfig.HOOKED_UPDATE_RATE then
-					session.lastUpdateSentAt = timeNow
-					sendFightUpdate(player, session, fishStats)
-				end
+			if timeNow >= session.windowEndsAt then
+				resolveBiteWindow(player, session)
 			end
 		end
 	end

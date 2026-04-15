@@ -1,8 +1,11 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CollectionService = game:GetService("CollectionService")
+local RunService = game:GetService("RunService")
+local ProximityPromptService = game:GetService("ProximityPromptService")
 
 local BurglaryConfig = require(ReplicatedStorage.Shared.BurglaryConfig)
+local BurglaryRemotes = require(ReplicatedStorage.Shared.BurglaryRemotes)
 local JobConfig = require(ReplicatedStorage.Shared.JobConfig)
 local InventoryService = require(script.Parent.InventoryService)
 local MoneyService = require(script.Parent.MoneyService)
@@ -10,78 +13,27 @@ local JobService = require(script.Parent.JobService)
 
 local BurglaryService = {}
 
+local remotes = {}
+local activeSessionsByUserId = {}
 local doorPromptConnections = {}
-local safePromptConnections = {}
-local registerPromptConnections = {}
-local pickpocketPromptConnections = {}
-local openDoorScriptConnections = {}
-
-local houseAccessByUserId = {}
-local doorCooldownByPart = {}
-local safeCooldownByPart = {}
-local registerCooldownByPart = {}
-local pickpocketCooldownByPair = {}
-local openDoorBreachedByScript = {}
-local registerRefillLoopStarted = false
-
-local ATTR_REGISTER_MONEY = "RegisterMoney"
-local ATTR_REGISTER_MAX_MONEY = "RegisterMaxMoney"
+local npcPromptConnections = {}
+local cooldownByKey = {}
+local globalPickpocketPromptConnection = nil
 
 local function now()
 	return os.clock()
 end
 
-local function cleanupPlayer(player)
-	houseAccessByUserId[player.UserId] = nil
-	pickpocketPromptConnections[player.UserId] = nil
-
-	-- Clean up pickpocket cooldowns involving this player
-	local keysToRemove = {}
-	for key, _ in pairs(pickpocketCooldownByPair) do
-		if string.find(key, "_" .. player.UserId) or string.find(key, player.UserId .. "_") then
-			table.insert(keysToRemove, key)
-		end
-	end
-	for _, key in ipairs(keysToRemove) do
-		pickpocketCooldownByPair[key] = nil
-	end
+local function sendUpdate(player, payload)
+	remotes.updated:FireClient(player, payload)
 end
 
-local function normalizeHouseId(raw)
-	if typeof(raw) == "string" and raw ~= "" then
-		return raw
-	end
-	if typeof(raw) == "number" then
-		return tostring(math.floor(raw))
-	end
-	return nil
+local function clearSession(player)
+	activeSessionsByUserId[player.UserId] = nil
 end
 
-local function findAncestorHouseId(instance)
-	local current = instance
-	while current do
-		local byAttr = normalizeHouseId(current:GetAttribute("BurglaryHouseId"))
-		if byAttr then
-			return byAttr
-		end
-		if current:IsA("Model") and current:GetAttribute("IsBurglaryHouse") == true then
-			return current.Name
-		end
-		current = current.Parent
-	end
-	return nil
-end
-
-local function getAreaType(instance)
-	local attr = instance:GetAttribute("BurglaryAreaType")
-	if typeof(attr) == "string" then
-		return BurglaryConfig.normalizeAreaType(attr)
-	end
-	local fallback = instance:GetAttribute("AreaType")
-	if typeof(fallback) == "string" then
-		return BurglaryConfig.normalizeAreaType(fallback)
-	end
-	return "low"
+local function getSession(player)
+	return activeSessionsByUserId[player.UserId]
 end
 
 local function getTheftJobId()
@@ -114,6 +66,18 @@ local function hasRequiredTheftTier(player)
 	return getJobTier(activeJobId) >= getJobTier(requiredJobId)
 end
 
+local function getAreaType(instance)
+	local attr = instance:GetAttribute("BurglaryAreaType")
+	if typeof(attr) == "string" then
+		return BurglaryConfig.normalizeAreaType(attr)
+	end
+	local fallback = instance:GetAttribute("AreaType")
+	if typeof(fallback) == "string" then
+		return BurglaryConfig.normalizeAreaType(fallback)
+	end
+	return "low"
+end
+
 local function hasAreaAccess(player, instance)
 	local theftJobId = getTheftJobId()
 	local level = JobService.GetJobLevel(player, theftJobId)
@@ -124,822 +88,416 @@ local function hasAreaAccess(player, instance)
 	return level >= BurglaryConfig.getAreaUnlockLevel(areaType), areaType, level, "level_locked"
 end
 
-local function hasHouseAccess(player, houseId)
-	local byHouse = houseAccessByUserId[player.UserId]
-	if not byHouse or not houseId then
-		return false
+local function getPromptPart(instance)
+	if instance:IsA("BasePart") then
+		return instance
 	end
-	local expiresAt = byHouse[houseId]
-	return typeof(expiresAt) == "number" and now() <= expiresAt
-end
-
-local function requiresPurchaseClaim(instance)
-	local current = instance
-	while current do
-		if current:GetAttribute("RequirePurchaseForOwnership") == true then
-			return true
+	if instance:IsA("Model") then
+		-- For humanoid models (NPCs/players), prefer visible body parts
+		if instance:FindFirstChild("Head") then
+			print(string.format("[BURGLARY DEBUG] getPromptPart: Using Head for %s", instance.Name))
+			return instance:FindFirstChild("Head")
 		end
-		current = current.Parent
+		if instance:FindFirstChild("Torso") then
+			print(string.format("[BURGLARY DEBUG] getPromptPart: Using Torso for %s", instance.Name))
+			return instance:FindFirstChild("Torso")
+		end
+		if instance:FindFirstChild("UpperTorso") then
+			print(string.format("[BURGLARY DEBUG] getPromptPart: Using UpperTorso for %s", instance.Name))
+			return instance:FindFirstChild("UpperTorso")
+		end
+		-- Fallback: any visible part except HumanoidRootPart
+		for _, part in ipairs(instance:GetDescendants()) do
+			if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+				print(string.format("[BURGLARY DEBUG] getPromptPart: Using fallback %s for %s", part.Name, instance.Name))
+				return part
+			end
+		end
+		-- Last resort: use PrimaryPart if set
+		if instance.PrimaryPart then
+			print(string.format("[BURGLARY DEBUG] getPromptPart: Using PrimaryPart %s for %s", instance.PrimaryPart.Name, instance.Name))
+			return instance.PrimaryPart
+		end
+		-- Final fallback: first BasePart found
+		local fallback = instance:FindFirstChildWhichIsA("BasePart", true)
+		print(string.format("[BURGLARY DEBUG] getPromptPart: Using final fallback %s for %s", fallback and fallback.Name or "nil", instance.Name))
+		return fallback
 	end
-	return false
+	return nil
 end
 
-local function grantHouseAccess(player, houseId)
-	if not houseId then
-		return
+local function getRoot(player)
+	if not player.Character then
+		return nil
 	end
-	if not houseAccessByUserId[player.UserId] then
-		houseAccessByUserId[player.UserId] = {}
-	end
-	houseAccessByUserId[player.UserId][houseId] = now() + BurglaryConfig.HOUSE_ACCESS_SECONDS
+	return player.Character:FindFirstChild("HumanoidRootPart")
 end
 
-local function isOnCooldown(map, key)
-	local expiresAt = map[key]
+local function isOnCooldown(key)
+	local expiresAt = cooldownByKey[key]
 	if typeof(expiresAt) ~= "number" then
 		return false
 	end
 	return now() < expiresAt
 end
 
-local function setCooldown(map, key, seconds)
-	map[key] = now() + seconds
+local function setCooldown(key, seconds)
+	cooldownByKey[key] = now() + seconds
 end
 
-local function getPromptPart(instance)
-	if instance:IsA("BasePart") then
-		return instance
-	end
-	if instance:IsA("Model") then
-		if instance.PrimaryPart then
-			return instance.PrimaryPart
-		end
-		return instance:FindFirstChildWhichIsA("BasePart", true)
-	end
-	return nil
-end
-
-local getConfiguredOwnerUserId
-
-local function hasAncestorTag(instance, tagName)
-	local current = instance
-	while current do
-		if CollectionService:HasTag(current, tagName) then
-			return true
-		end
-		current = current.Parent
-	end
-	return false
-end
-
-local function findOwnedDoorUserId(instance)
-	if hasAncestorTag(instance, BurglaryConfig.Tags.TestDoor) then
-		return nil
-	end
-
-	local current = instance
-	while current do
-		local ownerUserId = getConfiguredOwnerUserId(current)
-		if ownerUserId then
-			return ownerUserId
-		end
-		current = current.Parent
-	end
-	return nil
-end
-
-local function resolvePromptPartForDoorScript(scriptInstance)
-	local parent = scriptInstance.Parent
-	if not parent then
-		return nil
-	end
-
-	local direct = parent:FindFirstChild("Base")
-	if direct and direct:IsA("BasePart") then
-		return direct
-	end
-
-	return parent:FindFirstChildWhichIsA("BasePart", true)
-end
-
-local function disableTaggedOpenDoorPrompts(scope)
-	if not scope then
-		return
-	end
-
-	for _, descendant in ipairs(scope:GetDescendants()) do
-		if descendant:IsA("ProximityPrompt") and CollectionService:HasTag(descendant, BurglaryConfig.Tags.OpenDoorPrompt) then
-			descendant.Enabled = false
-		end
-	end
-end
-
-local function findTaggedOpenDoorScript(instance)
-	local current = instance
-	while current do
-		for _, descendant in ipairs(current:GetDescendants()) do
-			if descendant:IsA("Script") and CollectionService:HasTag(descendant, BurglaryConfig.Tags.OpenDoorScript) then
-				return descendant
-			end
-		end
-		current = current.Parent
-	end
-	return nil
-end
-
-local function findTaggedOpenDoorPrompts(instance)
-	local current = instance
-	while current do
-		local matches = {}
-		for _, descendant in ipairs(current:GetDescendants()) do
-			if descendant:IsA("ProximityPrompt") and CollectionService:HasTag(descendant, BurglaryConfig.Tags.OpenDoorPrompt) then
-				table.insert(matches, descendant)
-			end
-		end
-		if #matches > 0 then
-			return matches
-		end
-		current = current.Parent
-	end
-	return {}
-end
-
-local function findTaggedOpenDoorScripts(instance)
-	local current = instance
-	while current do
-		local matches = {}
-		for _, descendant in ipairs(current:GetDescendants()) do
-			if descendant:IsA("Script") and CollectionService:HasTag(descendant, BurglaryConfig.Tags.OpenDoorScript) then
-				table.insert(matches, descendant)
-			end
-		end
-		if #matches > 0 then
-			return matches
-		end
-		current = current.Parent
-	end
-	return {}
-end
-
-local function markDoorBreachedFromInstance(instance, breacherUserId)
-	if typeof(breacherUserId) ~= "number" or breacherUserId <= 0 then
-		return
-	end
-
-	for _, scriptInstance in ipairs(findTaggedOpenDoorScripts(instance)) do
-		openDoorBreachedByScript[scriptInstance] = breacherUserId
-	end
-end
-
-local function setTaggedOpenDoorPromptsEnabled(instance, enabled)
-	for _, prompt in ipairs(findTaggedOpenDoorPrompts(instance)) do
-		prompt.Enabled = enabled
-	end
-end
-
-local function setBurglaryDoorPromptEnabled(instance, enabled)
-	local current = instance
-	while current do
-		local foundAny = false
-		for _, descendant in ipairs(current:GetDescendants()) do
-			if descendant:IsA("ProximityPrompt") and descendant.Name == "BurglaryDoorPrompt" then
-				descendant.Enabled = enabled
-				if enabled then
-					descendant.ActionText = "Pick Lock"
-				end
-				foundAny = true
-			end
-		end
-		if foundAny then
-			return
-		end
-		current = current.Parent
-	end
-end
-
-local function setNonBurglaryDoorPromptsEnabled(instance, enabled)
-	local current = instance
-	while current do
-		local foundAny = false
-		for _, descendant in ipairs(current:GetDescendants()) do
-			if descendant:IsA("ProximityPrompt") and descendant.Name ~= "BurglaryDoorPrompt" then
-				descendant.Enabled = enabled
-				foundAny = true
-			end
-		end
-		if foundAny then
-			return
-		end
-		current = current.Parent
-	end
-end
-
-local function openBreachedDoorsFromInstance(instance)
-	setBurglaryDoorPromptEnabled(instance, false)
-	setTaggedOpenDoorPromptsEnabled(instance, true)
-end
-
-local function syncDoorPromptMode(instance)
-	local isTestDoor = hasAncestorTag(instance, BurglaryConfig.Tags.TestDoor)
-	local ownerUserId = findOwnedDoorUserId(instance)
-
-	if isTestDoor then
-		setTaggedOpenDoorPromptsEnabled(instance, false)
-		setBurglaryDoorPromptEnabled(instance, true)
-		return
-	end
-
-	if ownerUserId then
-		setTaggedOpenDoorPromptsEnabled(instance, true)
-		setBurglaryDoorPromptEnabled(instance, false)
-		return
-	end
-
-	setTaggedOpenDoorPromptsEnabled(instance, false)
-	setBurglaryDoorPromptEnabled(instance, true)
-end
-
-local function revokeHouseAccessForOthers(houseId, ownerUserId)
-	if not houseId then
-		return
-	end
-
-	for userId, byHouse in pairs(houseAccessByUserId) do
-		if userId ~= ownerUserId and typeof(byHouse) == "table" then
-			byHouse[houseId] = nil
-		end
-	end
-end
-
-local function ensureOwnedDoorScript(scriptInstance)
-	if not scriptInstance:IsA("Script") then
-		return
-	end
-
-	syncDoorPromptMode(scriptInstance)
-
-	if openDoorScriptConnections[scriptInstance] then
-		return
-	end
-
-	local prompts = findTaggedOpenDoorPrompts(scriptInstance)
-	if #prompts == 0 then
-		return
-	end
-
-	local connections = {}
-	for _, prompt in ipairs(prompts) do
-		table.insert(connections, prompt.Triggered:Connect(function(player)
-			local ownerUser = findOwnedDoorUserId(scriptInstance)
-			if not ownerUser or player.UserId ~= ownerUser then
-				return
-			end
-
-			local actionTextLower = string.lower(prompt.ActionText or "")
-			local wasCloseAction = string.find(actionTextLower, "close", 1, true) ~= nil
-			if not wasCloseAction then
-				return
-			end
-
-			task.defer(function()
-				openDoorBreachedByScript[scriptInstance] = nil
-				local houseId = findAncestorHouseId(scriptInstance)
-				revokeHouseAccessForOthers(houseId, ownerUser)
-				syncDoorPromptMode(scriptInstance)
-			end)
-		end))
-	end
-
-	openDoorScriptConnections[scriptInstance] = connections
-end
-
-local function applyBurglaryPayoutBonus(player, amount)
-	local theftJobId = getTheftJobId()
-	local level = JobService.GetJobLevel(player, theftJobId)
-	local bonusPercent = JobConfig.getPayoutBonusPercent(theftJobId, level)
-	return math.max(0, math.floor((amount * (1 + (bonusPercent / 100))) + 0.5)), bonusPercent
-end
-
-local function sumStolenMap(stolen)
-	local total = 0
-	for _, amount in pairs(stolen) do
-		total += amount
-	end
-	return total
-end
-
-local function isLockpickEquipped(player)
-	local character = player.Character
-	if not character then
-		return false
-	end
-
-	for _, child in ipairs(character:GetChildren()) do
-		if child:IsA("Tool") then
-			local itemId = child:GetAttribute("ItemId")
-				or child:GetAttribute("InventoryItemId")
-			if typeof(itemId) == "string" and string.lower(itemId) == string.lower(BurglaryConfig.LOCKPICK_ITEM_ID) then
-				return true
-			end
-			if string.lower(child.Name) == string.lower(BurglaryConfig.LOCKPICK_ITEM_ID) then
-				return true
-			end
-		end
-	end
-
-	return false
-end
-
-local function consumeLockpick(player)
-	local theftJobId = getTheftJobId()
-	if not hasRequiredTheftTier(player) then
-		return false, string.format("Need %s tier or higher to lockpick and steal", getTheftTreeDisplayName())
-	end
-
-	local level = JobService.GetJobLevel(player, theftJobId)
-	local unlockLevel = BurglaryConfig.LOCKPICK_UNLOCK_LEVEL or 1
-	if level < unlockLevel then
-		return false, string.format("Unlock %s level %d to use lockpicks", getTheftTreeDisplayName(), unlockLevel)
-	end
-
+local function isLockpickAvailable(player)
 	if InventoryService.GetCarriedCount(player, BurglaryConfig.LOCKPICK_ITEM_ID) <= 0 then
-		return false, "You need a lockpick"
-	end
-
-	if not isLockpickEquipped(player) then
-		return false, "Equip your lockpick first"
-	end
-
-	if not InventoryService.TryConsumeCarried(player, BurglaryConfig.LOCKPICK_ITEM_ID, 1) then
-		return false, "You need a lockpick"
-	end
-
-	return true, nil
-end
-
-local function rollBurglaryActionSuccess(player, actionType, areaType)
-	local theftJobId = getTheftJobId()
-	local level = JobService.GetJobLevel(player, theftJobId)
-	local successChance = BurglaryConfig.getActionSuccessChance(actionType, areaType, level)
-	local seed = math.floor(now() * 1000) + player.UserId + #tostring(actionType)
-	local randomSource = Random.new(seed)
-	return randomSource:NextNumber() <= successChance, successChance
-end
-
-local function computeRegisterMaxMoney(areaType)
-	local range = BurglaryConfig.getCashRange(areaType)
-	local multiplied = range.max * BurglaryConfig.REGISTER_MAX_MONEY_MULTIPLIER
-	return math.max(range.max, math.floor(multiplied + 0.5))
-end
-
-local function initializeRegisterMoney(registerInstance, areaType)
-	local maxMoney = registerInstance:GetAttribute(ATTR_REGISTER_MAX_MONEY)
-	if typeof(maxMoney) ~= "number" or maxMoney <= 0 then
-		maxMoney = computeRegisterMaxMoney(areaType)
-		registerInstance:SetAttribute(ATTR_REGISTER_MAX_MONEY, maxMoney)
-	end
-
-	local currentMoney = registerInstance:GetAttribute(ATTR_REGISTER_MONEY)
-	if typeof(currentMoney) ~= "number" or currentMoney < 0 then
-		currentMoney = math.floor(maxMoney * BurglaryConfig.REGISTER_STARTING_FILL_FRACTION + 0.5)
-		registerInstance:SetAttribute(ATTR_REGISTER_MONEY, currentMoney)
-	end
-
-	if currentMoney > maxMoney then
-		currentMoney = maxMoney
-		registerInstance:SetAttribute(ATTR_REGISTER_MONEY, currentMoney)
-	end
-
-	return currentMoney, maxMoney
-end
-
-local function getRegisterMoney(registerInstance, areaType)
-	local currentMoney, _ = initializeRegisterMoney(registerInstance, areaType)
-	return currentMoney
-end
-
-local function takeRegisterMoney(registerInstance, areaType)
-	local currentMoney, _ = initializeRegisterMoney(registerInstance, areaType)
-	if currentMoney <= 0 then
-		return 0
-	end
-
-	local range = BurglaryConfig.getCashRange(areaType)
-	local wanted = math.random(range.min, range.max)
-	local taken = math.min(currentMoney, wanted)
-	registerInstance:SetAttribute(ATTR_REGISTER_MONEY, currentMoney - taken)
-	return taken
-end
-
-local function refillRegisterMoney(registerInstance)
-	if not registerInstance or not registerInstance.Parent then
-		return
-	end
-
-	local areaType = getAreaType(registerInstance)
-	local currentMoney, maxMoney = initializeRegisterMoney(registerInstance, areaType)
-	if currentMoney >= maxMoney then
-		return
-	end
-
-	local range = BurglaryConfig.getCashRange(areaType)
-	local refillAmount = math.max(1, math.floor(range.max * BurglaryConfig.REGISTER_REFILL_FRACTION + 0.5))
-	local nextValue = math.min(maxMoney, currentMoney + refillAmount)
-	registerInstance:SetAttribute(ATTR_REGISTER_MONEY, nextValue)
-end
-
-local function showRegisterEmptyPrompt(registerInstance)
-	local promptPart = getPromptPart(registerInstance)
-	if not promptPart then
-		return
-	end
-
-	local prompt = promptPart:FindFirstChild("BurglaryRegisterPrompt")
-	if not prompt or not prompt:IsA("ProximityPrompt") then
-		return
-	end
-
-	prompt.ActionText = "Empty"
-	task.delay(1.0, function()
-		if prompt.Parent then
-			prompt.ActionText = "Rob Register"
-		end
-	end)
-end
-
-local function showPromptFailure(instance, promptName, defaultActionText, failureText)
-	local promptPart = getPromptPart(instance)
-	if not promptPart then
-		return
-	end
-
-	local prompt = promptPart:FindFirstChild(promptName)
-	if not prompt or not prompt:IsA("ProximityPrompt") then
-		return
-	end
-
-	prompt.ActionText = failureText
-	task.delay(1.0, function()
-		if prompt.Parent then
-			prompt.ActionText = defaultActionText
-		end
-	end)
-end
-
-local function startRegisterRefillLoop()
-	if registerRefillLoopStarted then
-		return
-	end
-	registerRefillLoopStarted = true
-
-	task.spawn(function()
-		while true do
-			task.wait(BurglaryConfig.REGISTER_REFILL_SECONDS)
-			for registerInstance, connection in pairs(registerPromptConnections) do
-				if not registerInstance or not registerInstance.Parent then
-					if connection then
-						connection:Disconnect()
-					end
-					registerPromptConnections[registerInstance] = nil
-				else
-					refillRegisterMoney(registerInstance)
-				end
-			end
-		end
-	end)
-end
-
-getConfiguredOwnerUserId = function(instance)
-	local attr = instance:GetAttribute("owner")
-	if typeof(attr) == "number" and attr > 0 then
-		return attr
-	end
-	if typeof(attr) == "string" then
-		local asNumber = tonumber(attr)
-		if asNumber and asNumber > 0 then
-			return asNumber
-		end
-
-		local wantedName = string.lower(attr)
-		for _, candidate in ipairs(Players:GetPlayers()) do
-			if string.lower(candidate.Name) == wantedName then
-				return candidate.UserId
-			end
-		end
-	end
-
-	local fallback = instance:GetAttribute("OwnerUserId")
-	if typeof(fallback) == "number" and fallback > 0 then
-		return fallback
-	end
-	if typeof(fallback) == "string" then
-		local asNumber = tonumber(fallback)
-		if asNumber and asNumber > 0 then
-			return asNumber
-		end
-	end
-
-	local ownerName = instance:GetAttribute("OwnerName")
-	if typeof(ownerName) == "string" and ownerName ~= "" then
-		local wantedName = string.lower(ownerName)
-		for _, candidate in ipairs(Players:GetPlayers()) do
-			if string.lower(candidate.Name) == wantedName then
-				return candidate.UserId
-			end
-		end
-	end
-
-	return nil
-end
-
-local function getSafeOwnerUserId(safeInstance)
-	if CollectionService:HasTag(safeInstance, BurglaryConfig.Tags.TestSafe) then
-		return BurglaryConfig.TEST_SAFE_OWNER_USER_ID or 123456789
-	end
-	return getConfiguredOwnerUserId(safeInstance)
-end
-
-local function getPickpocketCooldownKey(pickpocker, victim)
-	return string.format("%d_%d", pickpocker.UserId, victim.UserId)
-end
-
-local function shouldEnablePickpocketPrompt(victimPlayer)
-	if not victimPlayer or not victimPlayer.Parent then
-		return false
-	end
-	if victimPlayer:GetAttribute("IsDowned") == true then
 		return false
 	end
 	return true
 end
 
-local function updatePickpocketPrompt(victimPlayer, prompt)
-	if not prompt then
-		return
+local function consumeLockpick(player)
+	if not InventoryService.TryConsumeCarried(player, BurglaryConfig.LOCKPICK_ITEM_ID, 1) then
+		return false
 	end
-	prompt.ObjectText = victimPlayer.Name
-	prompt.Enabled = shouldEnablePickpocketPrompt(victimPlayer)
+	return true
 end
 
-local function tryPickpocket(pickpocker, victim)
-	-- Check if victim is still in game
-	if not victim or not victim.Parent then
+local function failStart(player, reason)
+	sendUpdate(player, {
+		action = "StartDenied",
+		reason = reason,
+	})
+end
+
+local function buildSession(player, actionType, sourceKey, areaType, sourceRef)
+	local rng = Random.new(math.floor(now() * 1000) + player.UserId)
+	local zones = BurglaryConfig.buildStopZones(rng)
+
+	return {
+		actionType = actionType,
+		sourceKey = sourceKey,
+		sourceRef = sourceRef,
+		areaType = areaType,
+		phase = "running",
+		linePosition = rng:NextNumber(),
+		direction = rng:NextNumber() < 0.5 and -1 or 1,
+		speed = BurglaryConfig.getLineSpeed(actionType),
+		greenCenter = zones.greenCenter,
+		greenSize = zones.greenSize,
+		yellowCenter = zones.yellowCenter,
+		yellowSize = zones.yellowSize,
+		startedAt = now(),
+		endsAt = now() + BurglaryConfig.Minigame.durationSeconds,
+		lastUpdateSentAt = 0,
+		rng = rng,
+	}
+end
+
+local function startMinigame(player, actionType, sourceKey, areaType, sourceRef)
+	if getSession(player) then
+		failStart(player, "Finish your current burglary attempt first")
 		return
 	end
 
-	if not hasRequiredTheftTier(pickpocker) then
-		InventoryService.SendNotice(pickpocker, string.format("Need %s tier or higher to steal", getTheftTreeDisplayName()))
-		return
+	local session = buildSession(player, actionType, sourceKey, areaType, sourceRef)
+	activeSessionsByUserId[player.UserId] = session
+
+	sendUpdate(player, {
+		action = "MinigameStarted",
+		actionType = actionType,
+		duration = BurglaryConfig.Minigame.durationSeconds,
+		linePosition = session.linePosition,
+		greenCenter = session.greenCenter,
+		greenSize = session.greenSize,
+		yellowCenter = session.yellowCenter,
+		yellowSize = session.yellowSize,
+	})
+end
+
+local function validateHouseAttempt(player, doorInstance)
+	local root = getRoot(player)
+	if not root then
+		print("[BURGLARY DEBUG] House validation FAILED: No character root")
+		return false, "No character"
 	end
 
-	-- Check if pickpocker has minimum level
+	local promptPart = getPromptPart(doorInstance)
+	if not promptPart then
+		print("[BURGLARY DEBUG] House validation FAILED: No prompt part on door")
+		return false, "Invalid door"
+	end
+
+	local distance = (promptPart.Position - root.Position).Magnitude
+	if distance > 14 then
+		print(string.format("[BURGLARY DEBUG] House validation FAILED: Distance %.1f > 14 studs", distance))
+		return false, "Move closer"
+	end
+
+	local hasAccess, areaType, _, accessReason = hasAreaAccess(player, doorInstance)
+	print(string.format("[BURGLARY DEBUG] House area check: hasAccess=%s, areaType=%s, reason=%s", tostring(hasAccess), areaType, accessReason))
+	if not hasAccess then
+		if accessReason == "inactive_job" then
+			print("[BURGLARY DEBUG] House validation FAILED: Job inactive")
+			return false, string.format("Need %s active to burgle", getTheftTreeDisplayName())
+		end
+		print(string.format("[BURGLARY DEBUG] House validation FAILED: Level too low for %s area", areaType))
+		return false, string.format("Need %s level %d for this area", getTheftTreeDisplayName(), BurglaryConfig.getAreaUnlockLevel(areaType))
+	end
+
+	local hasLockpick = isLockpickAvailable(player)
+	print(string.format("[BURGLARY DEBUG] Lockpick check: %s", tostring(hasLockpick)))
+	if not hasLockpick then
+		print("[BURGLARY DEBUG] House validation FAILED: No lockpick")
+		return false, "You need a lockpick"
+	end
+
 	local theftJobId = getTheftJobId()
-	local level = JobService.GetJobLevel(pickpocker, theftJobId)
-	if level < BurglaryConfig.PICKPOCKET_UNLOCK_LEVEL then
-		InventoryService.SendNotice(pickpocker, string.format("Need %s level %d to pickpocket", getTheftTreeDisplayName(), BurglaryConfig.PICKPOCKET_UNLOCK_LEVEL))
-		return
+	local level = JobService.GetJobLevel(player, theftJobId)
+	if level < (BurglaryConfig.LOCKPICK_UNLOCK_LEVEL or 1) then
+		print("[BURGLARY DEBUG] House validation FAILED: Level too low for lockpick unlock")
+		return false, string.format("Unlock %s level %d for lockpicks", getTheftTreeDisplayName(), BurglaryConfig.LOCKPICK_UNLOCK_LEVEL or 1)
 	end
 
-	-- Check cooldown (per victim pair)
-	local cooldownKey = getPickpocketCooldownKey(pickpocker, victim)
-	if isOnCooldown(pickpocketCooldownByPair, cooldownKey) then
-		return
-	end
-
-	-- Determine success (65% base rate)
-	local successRoll = math.random()
-	local success = successRoll <= BurglaryConfig.PICKPOCKET_SUCCESS_RATE
-
-	setCooldown(pickpocketCooldownByPair, cooldownKey, BurglaryConfig.PICKPOCKET_COOLDOWN_SECONDS)
-
-	if success then
-		-- Steal random items from victim (up to PICKPOCKET_MAX_ITEMS types)
-		local victimCarried = InventoryService.GetCarried(victim)
-		local victimItems = {}
-		local itemCount = 0
-
-		for itemId, amount in pairs(victimCarried) do
-			if amount > 0 then
-				table.insert(victimItems, itemId)
-				itemCount += 1
-			end
-		end
-
-		if itemCount > 0 then
-			-- Shuffle and pick random items
-			for i = 1, math.random(1, math.min(BurglaryConfig.PICKPOCKET_MAX_ITEMS, itemCount)) do
-				if #victimItems == 0 then
-					break
-				end
-				local randomIdx = math.random(1, #victimItems)
-				local itemId = table.remove(victimItems, randomIdx)
-				local victimAmount = victimCarried[itemId] or 0
-
-				if victimAmount > 0 then
-					-- Steal 1 to 3 of this item
-					local stealAmount = math.random(1, math.min(3, victimAmount))
-					InventoryService.TryConsumeCarried(victim, itemId, stealAmount)
-					InventoryService.AddCarried(pickpocker, itemId, stealAmount)
-				end
-			end
-		end
-
-		-- Steal cash from victim wallet  
-		local range = BurglaryConfig.PICKPOCKET_CASH_RANGE
-		local cashSteal = Random.new(math.floor(now() * 1000) + pickpocker.UserId + victim.UserId):NextInteger(range.min, range.max)
-		local victimSnapshot = MoneyService.GetSnapshot(victim)
-		local actualCash = math.min(cashSteal, victimSnapshot.walletMoney)
-
-		if actualCash > 0 then
-			MoneyService.RemoveMoney(victim, actualCash, "wallet")
-			local stolen, _ = applyBurglaryPayoutBonus(pickpocker, actualCash)
-			MoneyService.AddMoney(pickpocker, stolen)
-		end
-
-		-- Award XP and bonus
-		JobService.AddXp(pickpocker, theftJobId, BurglaryConfig.XP.Pickpocket)
-	end
-	-- Failure: cooldown applied but no items/cash stolen
+	print("[BURGLARY DEBUG] House validation PASSED")
+	return true, nil, areaType
 end
 
-local function lootDoor(player, houseInstance)
-	if not hasAncestorTag(houseInstance, BurglaryConfig.Tags.TestDoor) then
-		local claimedOwner = getConfiguredOwnerUserId(houseInstance)
-		if not claimedOwner then
-			return
-		end
-	end
-
-	local ownerUserId = getConfiguredOwnerUserId(houseInstance)
-	if ownerUserId == player.UserId then
-		local houseId = findAncestorHouseId(houseInstance) or houseInstance.Name
-		grantHouseAccess(player, houseId)
+local function startHouseAttempt(player, doorInstance)
+	print(string.format("[BURGLARY DEBUG] House attempt by %s on %s", player.Name, doorInstance.Name))
+	local sourceKey = string.format("house:%s", doorInstance:GetFullName())
+	local cooldownKey = string.format("%d:%s", player.UserId, sourceKey)
+	if isOnCooldown(cooldownKey) then
+		print("[BURGLARY DEBUG] House BLOCKED: On cooldown")
+		failStart(player, "Door is cooling down")
 		return
 	end
 
-	if isOnCooldown(doorCooldownByPart, houseInstance) then
-		return
-	end
-
-	local hasAccess, areaType, _, accessReason = hasAreaAccess(player, houseInstance)
-	if not hasAccess then
-		local reason
-		if accessReason == "inactive_job" then
-			reason = string.format("Need %s tier or higher to lockpick and steal", getTheftTreeDisplayName())
-		else
-			local requiredLevel = BurglaryConfig.getAreaUnlockLevel(areaType)
-			reason = string.format("Need %s level %d to lockpick here", getTheftTreeDisplayName(), requiredLevel)
-		end
+	local ok, reason, areaType = validateHouseAttempt(player, doorInstance)
+	if not ok then
+		print(string.format("[BURGLARY DEBUG] House validation failed: %s", reason))
+		failStart(player, reason)
 		InventoryService.SendNotice(player, reason)
-		showPromptFailure(houseInstance, "BurglaryDoorPrompt", "Pick Lock", reason)
 		return
 	end
 
-	local consumed, consumeReason = consumeLockpick(player)
-	if not consumed then
-		local reason = consumeReason or "You need a lockpick"
-		InventoryService.SendNotice(player, reason)
-		showPromptFailure(houseInstance, "BurglaryDoorPrompt", "Pick Lock", reason)
+	if not consumeLockpick(player) then
+		print("[BURGLARY DEBUG] House FAILED: Could not consume lockpick")
+		local lockpickReason = "You need a lockpick"
+		failStart(player, lockpickReason)
+		InventoryService.SendNotice(player, lockpickReason)
 		return
 	end
 
-	local succeeded, successChance = rollBurglaryActionSuccess(player, "door", areaType)
-	if not succeeded then
-		setCooldown(doorCooldownByPart, houseInstance, BurglaryConfig.DOOR_COOLDOWN_SECONDS)
-		local failText = string.format("Lockpick failed (%.0f%% success)", successChance * 100)
-		InventoryService.SendNotice(player, failText)
-		showPromptFailure(houseInstance, "BurglaryDoorPrompt", "Pick Lock", "Failed")
-		return
-	end
-
-	setCooldown(doorCooldownByPart, houseInstance, BurglaryConfig.DOOR_COOLDOWN_SECONDS)
-	local houseId = findAncestorHouseId(houseInstance) or houseInstance.Name
-	grantHouseAccess(player, houseId)
-
-	markDoorBreachedFromInstance(houseInstance, player.UserId)
-	openBreachedDoorsFromInstance(houseInstance)
-
-	JobService.AddXp(player, getTheftJobId(), BurglaryConfig.XP.LockpickHouse)
+	print("[BURGLARY DEBUG] House starting minigame...")
+	setCooldown(cooldownKey, BurglaryConfig.Cooldowns.houseSeconds)
+	startMinigame(player, BurglaryConfig.ActionType.House, sourceKey, areaType, doorInstance)
 end
 
-local function lootSafe(player, safeInstance)
-	if isOnCooldown(safeCooldownByPart, safeInstance) then
-		return
+local function getModelWorldPosition(model)
+	local root = getPromptPart(model)
+	if root then
+		return root.Position
 	end
-
-	local hasAccess, areaType, _, accessReason = hasAreaAccess(player, safeInstance)
-	if not hasAccess then
-		local reason
-		if accessReason == "inactive_job" then
-			reason = string.format("Need %s tier or higher to lockpick and steal", getTheftTreeDisplayName())
-		else
-			local requiredLevel = BurglaryConfig.getAreaUnlockLevel(areaType)
-			reason = string.format("Need %s level %d to lockpick here", getTheftTreeDisplayName(), requiredLevel)
-		end
-		InventoryService.SendNotice(player, reason)
-		showPromptFailure(safeInstance, "BurglarySafePrompt", "Rob Safe", reason)
-		return
-	end
-
-	local houseId = findAncestorHouseId(safeInstance)
-	if houseId and not hasHouseAccess(player, houseId) then
-		return
-	end
-
-	local ownerUserId = getSafeOwnerUserId(safeInstance)
-	if not ownerUserId then
-		InventoryService.SendNotice(player, "This safe has no owner")
-		return
-	end
-
-	local consumed, consumeReason = consumeLockpick(player)
-	if not consumed then
-		local reason = consumeReason or "You need a lockpick"
-		InventoryService.SendNotice(player, reason)
-		showPromptFailure(safeInstance, "BurglarySafePrompt", "Rob Safe", reason)
-		return
-	end
-
-	local succeeded, successChance = rollBurglaryActionSuccess(player, "safe", areaType)
-	if not succeeded then
-		setCooldown(safeCooldownByPart, safeInstance, BurglaryConfig.SAFE_COOLDOWN_SECONDS)
-		local failText = string.format("Safe crack failed (%.0f%% success)", successChance * 100)
-		InventoryService.SendNotice(player, failText)
-		showPromptFailure(safeInstance, "BurglarySafePrompt", "Rob Safe", "Failed")
-		return
-	end
-
-	setCooldown(safeCooldownByPart, safeInstance, BurglaryConfig.SAFE_COOLDOWN_SECONDS)
-
-	local success, reason, stolen = InventoryService.StealFromSafeOwner(player, ownerUserId, BurglaryConfig.SAFE_MAX_ITEM_TYPES_STOLEN)
-	if success then
-		local totalStacks = sumStolenMap(stolen)
-		if totalStacks > 0 then
-			JobService.AddXp(player, getTheftJobId(), BurglaryConfig.XP.LootSafe)
-		end
-	elseif typeof(reason) == "string" and reason ~= "" and reason ~= "Safe is empty" then
-		InventoryService.SendNotice(player, reason)
-	end
-
-	InventoryService.OpenSafeForPlayer(player, safeInstance, BurglaryConfig.SAFE_BURGLAR_OPEN_SECONDS)
+	return nil
 end
 
-local function lootRegister(player, registerInstance)
-	if isOnCooldown(registerCooldownByPart, registerInstance) then
-		return
+local function validatePickpocketAttempt(player, npcModel)
+	local root = getRoot(player)
+	if not root then
+		print("[BURGLARY DEBUG] Pickpocket validation FAILED: No character root")
+		return false, "No character"
 	end
 
-	local hasAccess, areaType, _, accessReason = hasAreaAccess(player, registerInstance)
+	local npcPos = getModelWorldPosition(npcModel)
+	if not npcPos then
+		print("[BURGLARY DEBUG] Pickpocket validation FAILED: Invalid NPC position")
+		return false, "Invalid target"
+	end
+
+	local distance = (npcPos - root.Position).Magnitude
+	if distance > 10 then
+		print(string.format("[BURGLARY DEBUG] Pickpocket validation FAILED: Distance %.1f > 10 studs", distance))
+		return false, "Move closer"
+	end
+
+	local hasAccess, areaType, _, accessReason = hasAreaAccess(player, npcModel)
+	print(string.format("[BURGLARY DEBUG] Pickpocket area check: hasAccess=%s, areaType=%s, reason=%s", tostring(hasAccess), areaType, accessReason))
 	if not hasAccess then
-		local reason
 		if accessReason == "inactive_job" then
-			reason = string.format("Need %s tier or higher to lockpick and steal", getTheftTreeDisplayName())
-		else
-			local requiredLevel = BurglaryConfig.getAreaUnlockLevel(areaType)
-			reason = string.format("Need %s level %d to lockpick here", getTheftTreeDisplayName(), requiredLevel)
+			print("[BURGLARY DEBUG] Pickpocket validation FAILED: Job inactive")
+			return false, string.format("Need %s active to pickpocket", getTheftTreeDisplayName())
 		end
+		print(string.format("[BURGLARY DEBUG] Pickpocket validation FAILED: Level required for %s area", areaType))
+		return false, string.format("Need %s level %d for this area", getTheftTreeDisplayName(), BurglaryConfig.getAreaUnlockLevel(areaType))
+	end
+
+	local theftJobId = getTheftJobId()
+	local level = JobService.GetJobLevel(player, theftJobId)
+	print(string.format("[BURGLARY DEBUG] Pickpocket level check: level=%d, PickpocketUnlockLevel=%d", level, BurglaryConfig.PickpocketUnlockLevel or 1))
+	if level < (BurglaryConfig.PickpocketUnlockLevel or 1) then
+		print("[BURGLARY DEBUG] Pickpocket validation FAILED: Level too low")
+		return false, string.format("Need %s level %d to pickpocket", getTheftTreeDisplayName(), BurglaryConfig.PickpocketUnlockLevel or 1)
+	end
+
+	print("[BURGLARY DEBUG] Pickpocket validation PASSED")
+	return true, nil, areaType
+end
+
+local function startPickpocketAttempt(player, npcModel)
+	print(string.format("[BURGLARY DEBUG] Pickpocket attempt by %s on %s", player.Name, npcModel.Name))
+	local sourceKey = string.format("pickpocket:%s", npcModel:GetFullName())
+	local cooldownKey = string.format("%d:%s", player.UserId, sourceKey)
+	if isOnCooldown(cooldownKey) then
+		print("[BURGLARY DEBUG] Pickpocket BLOCKED: On cooldown")
+		failStart(player, "Target is cooling down")
+		return
+	end
+
+	local ok, reason, areaType = validatePickpocketAttempt(player, npcModel)
+	if not ok then
+		print(string.format("[BURGLARY DEBUG] Pickpocket validation failed: %s", reason))
+		failStart(player, reason)
 		InventoryService.SendNotice(player, reason)
-		showPromptFailure(registerInstance, "BurglaryRegisterPrompt", "Rob Register", reason)
 		return
 	end
 
-	local houseId = findAncestorHouseId(registerInstance)
-	if houseId and not hasHouseAccess(player, houseId) then
+	print("[BURGLARY DEBUG] Pickpocket starting minigame...")
+	setCooldown(cooldownKey, BurglaryConfig.Cooldowns.pickpocketSeconds)
+	startMinigame(player, BurglaryConfig.ActionType.Pickpocket, sourceKey, areaType, npcModel)
+end
+
+local function resolveFailure(player, session, reason)
+	if not session then
 		return
 	end
 
-	local availableMoney = getRegisterMoney(registerInstance, areaType)
-	if availableMoney <= 0 then
-		showRegisterEmptyPrompt(registerInstance)
+	print(string.format("[BURGLARY DEBUG] Failure resolved: %s", reason))
+	clearSession(player)
+	sendUpdate(player, {
+		action = "Failed",
+		actionType = session.actionType,
+		reason = reason,
+	})
+end
+
+local function resolveSuccess(player, session, zone)
+	local luckBonus = zone == "yellow" and BurglaryConfig.Minigame.yellowLuckBonus or BurglaryConfig.Minigame.greenLuckBonus
+	local reward = BurglaryConfig.rollReward(session.actionType, session.areaType, luckBonus, session.rng)
+	print(string.format("[BURGLARY DEBUG] Success resolved: zone=%s, money=%d, tierId=%s, xp=25", zone, reward.money, reward.tierId))
+	if reward.money > 0 then
+		MoneyService.AddMoney(player, reward.money)
+	end
+
+	local theftJobId = getTheftJobId()
+	local xp = BurglaryConfig.XP[session.actionType] or 25
+	JobService.AddXp(player, theftJobId, xp)
+
+	clearSession(player)
+	sendUpdate(player, {
+		action = "Resolved",
+		actionType = session.actionType,
+		zone = zone,
+		luckBonus = luckBonus,
+		tierId = reward.tierId,
+		money = reward.money,
+		xp = xp,
+	})
+end
+
+local function onStop(player)
+	local session = getSession(player)
+	if not session or session.phase ~= "running" then
+		print(string.format("[BURGLARY DEBUG] Stop action: No session or wrong phase"))
 		return
 	end
 
-	local consumed, consumeReason = consumeLockpick(player)
-	if not consumed then
-		local reason = consumeReason or "You need a lockpick"
-		InventoryService.SendNotice(player, reason)
-		showPromptFailure(registerInstance, "BurglaryRegisterPrompt", "Rob Register", reason)
+	local inGreen = BurglaryConfig.isInZone(session.linePosition, session.greenCenter, session.greenSize)
+	local inYellow = BurglaryConfig.isInZone(session.linePosition, session.yellowCenter, session.yellowSize)
+
+	print(string.format("[BURGLARY DEBUG] Stop action: linePosition=%.3f, inGreen=%s, inYellow=%s", session.linePosition, tostring(inGreen), tostring(inYellow)))
+
+	if not inGreen then
+		print("[BURGLARY DEBUG] FAILURE: Missed the timing")
+		resolveFailure(player, session, "Missed the timing")
 		return
 	end
 
-	local succeeded, successChance = rollBurglaryActionSuccess(player, "register", areaType)
-	if not succeeded then
-		setCooldown(registerCooldownByPart, registerInstance, BurglaryConfig.REGISTER_COOLDOWN_SECONDS)
-		local failText = string.format("Register crack failed (%.0f%% success)", successChance * 100)
-		InventoryService.SendNotice(player, failText)
-		showPromptFailure(registerInstance, "BurglaryRegisterPrompt", "Rob Register", "Failed")
+	local zone = inYellow and "yellow" or "green"
+	print(string.format("[BURGLARY DEBUG] SUCCESS: Zone=%s", zone))
+	resolveSuccess(player, session, zone)
+end
+
+local function handleAction(player, payload)
+	if typeof(payload) ~= "table" then
 		return
 	end
 
-	setCooldown(registerCooldownByPart, registerInstance, BurglaryConfig.REGISTER_COOLDOWN_SECONDS)
-
-	local baseRoll = takeRegisterMoney(registerInstance, areaType)
-	if baseRoll <= 0 then
-		return
+	local action = payload.action
+	if action == "Stop" then
+		onStop(player)
+	elseif action == "Cancel" then
+		resolveFailure(player, getSession(player), "Cancelled")
 	end
-	local payout = applyBurglaryPayoutBonus(player, baseRoll)
-	MoneyService.AddMoney(player, payout)
-	JobService.AddXp(player, getTheftJobId(), BurglaryConfig.XP.LootRegister)
+end
+
+local function heartbeatUpdate(dt)
+	local timeNow = now()
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		local session = getSession(player)
+		if not session then
+			continue
+		end
+
+		if session.phase ~= "running" then
+			continue
+		end
+
+		session.linePosition += session.direction * session.speed * dt
+		if session.linePosition >= 1 then
+			session.linePosition = 1
+			session.direction = -1
+		elseif session.linePosition <= 0 then
+			session.linePosition = 0
+			session.direction = 1
+		end
+
+		local timeLeft = math.max(0, session.endsAt - timeNow)
+		if (timeNow - session.lastUpdateSentAt) >= BurglaryConfig.Minigame.updateRate then
+			session.lastUpdateSentAt = timeNow
+			sendUpdate(player, {
+				action = "MinigameUpdate",
+				linePosition = session.linePosition,
+				timeLeft = timeLeft,
+			})
+		end
+
+		if timeNow >= session.endsAt then
+			resolveFailure(player, session, "Too slow")
+		end
+	end
+end
+
+local function isNpcCandidate(model)
+	if not model:IsA("Model") then
+		print(string.format("[BURGLARY DEBUG] %s is not a Model", model.Name))
+		return false
+	end
+	if Players:GetPlayerFromCharacter(model) then
+		print(string.format("[BURGLARY DEBUG] %s is a player character, skipping", model.Name))
+		return false
+	end
+	if not model:FindFirstChildOfClass("Humanoid") then
+		print(string.format("[BURGLARY DEBUG] %s has no Humanoid, skipping", model.Name))
+		return false
+	end
+	if CollectionService:HasTag(model, BurglaryConfig.Tags.PickpocketNpc) then
+		print(string.format("[BURGLARY DEBUG] %s has PickpocketNpc tag ✓", model.Name))
+		return true
+	end
+	if model:GetAttribute("IsPickpocketNpc") == true then
+		print(string.format("[BURGLARY DEBUG] %s has IsPickpocketNpc attribute ✓", model.Name))
+		return true
+	end
+	print(string.format("[BURGLARY DEBUG] %s is a Model with Humanoid but missing NPC tags/attributes", model.Name))
+	return false
 end
 
 local function ensureDoorPrompt(doorInstance)
@@ -956,16 +514,15 @@ local function ensureDoorPrompt(doorInstance)
 	if not prompt then
 		prompt = Instance.new("ProximityPrompt")
 		prompt.Name = "BurglaryDoorPrompt"
-		prompt.ActionText = "Pick Lock"
-		prompt.ObjectText = "House Door"
-		prompt.HoldDuration = 1.2
+		prompt.ActionText = "Lockpick House"
+		prompt.ObjectText = "Burglary"
+		prompt.HoldDuration = 0.5
 		prompt.MaxActivationDistance = 10
 		prompt.RequiresLineOfSight = false
 		prompt.Parent = promptPart
-	end
-
-	if hasAncestorTag(doorInstance, BurglaryConfig.Tags.TestDoor) then
-		setNonBurglaryDoorPromptsEnabled(doorInstance, false)
+	else
+		prompt.ActionText = "Lockpick House"
+		prompt.ObjectText = "Burglary"
 	end
 
 	if doorPromptConnections[doorInstance] then
@@ -973,72 +530,59 @@ local function ensureDoorPrompt(doorInstance)
 	end
 
 	doorPromptConnections[doorInstance] = prompt.Triggered:Connect(function(player)
-		lootDoor(player, doorInstance)
+		startHouseAttempt(player, doorInstance)
 	end)
 end
 
-local function ensureSafePrompt(safeInstance)
-	local promptPart = getPromptPart(safeInstance)
-	if not promptPart then
+local function ensureNpcPickpocketPrompt(npcModel)
+	print(string.format("[BURGLARY DEBUG] Checking NPC: %s", npcModel.Name))
+	if not isNpcCandidate(npcModel) then
+		print(string.format("[BURGLARY DEBUG] NPC %s is NOT a valid candidate (no humanoid or is player)", npcModel.Name))
 		return
 	end
 
-	local prompt = promptPart:FindFirstChild("BurglarySafePrompt")
+	print(string.format("[BURGLARY DEBUG] NPC %s is a valid candidate", npcModel.Name))
+	local promptPart = getPromptPart(npcModel)
+	if not promptPart then
+		print(string.format("[BURGLARY DEBUG] NPC %s has no prompt part", npcModel.Name))
+		return
+	end
+
+	print(string.format("[BURGLARY DEBUG] Creating/updating pickpocket prompt on %s", npcModel.Name))
+	local prompt = promptPart:FindFirstChild("BurglaryPickpocketPrompt")
 	if prompt and not prompt:IsA("ProximityPrompt") then
 		prompt:Destroy()
 		prompt = nil
 	end
 	if not prompt then
 		prompt = Instance.new("ProximityPrompt")
-		prompt.Name = "BurglarySafePrompt"
-		prompt.ActionText = "Rob Safe"
-		prompt.ObjectText = "Safe"
-		prompt.HoldDuration = 1.6
-		prompt.MaxActivationDistance = 10
+		prompt.Name = "BurglaryPickpocketPrompt"
+		prompt.ActionText = "Pickpocket"
+		prompt.ObjectText = npcModel.Name
+		prompt.HoldDuration = 0
+		prompt.MaxActivationDistance = 8
 		prompt.RequiresLineOfSight = false
+		prompt.KeyboardKeyCode = Enum.KeyCode.E
 		prompt.Parent = promptPart
-	end
-
-	if safePromptConnections[safeInstance] then
-		return
-	end
-
-	safePromptConnections[safeInstance] = prompt.Triggered:Connect(function(player)
-		lootSafe(player, safeInstance)
-	end)
-end
-
-local function ensureRegisterPrompt(registerInstance)
-	local promptPart = getPromptPart(registerInstance)
-	if not promptPart then
-		return
-	end
-
-	local prompt = promptPart:FindFirstChild("BurglaryRegisterPrompt")
-	if prompt and not prompt:IsA("ProximityPrompt") then
-		prompt:Destroy()
-		prompt = nil
-	end
-	if not prompt then
-		prompt = Instance.new("ProximityPrompt")
-		prompt.Name = "BurglaryRegisterPrompt"
-		prompt.ActionText = "Rob Register"
-		prompt.ObjectText = "Cash Register"
-		prompt.HoldDuration = 1.3
-		prompt.MaxActivationDistance = 10
+		print(string.format("[BURGLARY DEBUG] Created new pickpocket prompt on %s (part: %s, prompt parent: %s)", npcModel.Name, promptPart.Name, prompt.Parent.Name))
+	else
+		prompt.ActionText = "Pickpocket"
+		prompt.ObjectText = npcModel.Name
+		prompt.HoldDuration = 0
+		prompt.MaxActivationDistance = 8
 		prompt.RequiresLineOfSight = false
-		prompt.Parent = promptPart
+		prompt.KeyboardKeyCode = Enum.KeyCode.E
+		print(string.format("[BURGLARY DEBUG] Updated existing pickpocket prompt on %s", npcModel.Name))
 	end
 
-	initializeRegisterMoney(registerInstance, getAreaType(registerInstance))
-
-	if registerPromptConnections[registerInstance] then
+	-- Pickpocket prompts are routed through a single global ProximityPromptService hook.
+	-- This avoids per-prompt connection edge cases when NPC rigs are rebuilt/reparented.
+	if npcPromptConnections[npcModel] then
+		print(string.format("[BURGLARY DEBUG] NPC %s already registered for global pickpocket handling", npcModel.Name))
 		return
 	end
-
-	registerPromptConnections[registerInstance] = prompt.Triggered:Connect(function(player)
-		lootRegister(player, registerInstance)
-	end)
+	npcPromptConnections[npcModel] = true
+	print(string.format("[BURGLARY DEBUG] Registered %s for global pickpocket handling", npcModel.Name))
 end
 
 local function ensureBurglaryDoors()
@@ -1049,142 +593,119 @@ local function ensureBurglaryDoors()
 		ensureDoorPrompt(instance)
 	end
 
-	CollectionService:GetInstanceAddedSignal(BurglaryConfig.Tags.Door):Connect(function(instance)
-		ensureDoorPrompt(instance)
-	end)
-	CollectionService:GetInstanceAddedSignal(BurglaryConfig.Tags.TestDoor):Connect(function(instance)
-		ensureDoorPrompt(instance)
-	end)
-
 	for _, descendant in ipairs(workspace:GetDescendants()) do
 		if descendant:IsA("BasePart") and descendant:GetAttribute("IsBurglaryDoor") == true then
 			ensureDoorPrompt(descendant)
 		end
 	end
+
+	CollectionService:GetInstanceAddedSignal(BurglaryConfig.Tags.Door):Connect(ensureDoorPrompt)
+	CollectionService:GetInstanceAddedSignal(BurglaryConfig.Tags.TestDoor):Connect(ensureDoorPrompt)
 end
 
-local function ensureBurglarySafes()
-	for _, instance in ipairs(CollectionService:GetTagged(BurglaryConfig.Tags.Safe)) do
-		ensureSafePrompt(instance)
+local function ensurePickpocketNpcs()
+	print("[BURGLARY DEBUG] Scanning for pickpocket NPCs...")
+	
+	local taggedCount = 0
+	for _, instance in ipairs(CollectionService:GetTagged(BurglaryConfig.Tags.PickpocketNpc)) do
+		taggedCount = taggedCount + 1
+		print(string.format("[BURGLARY DEBUG] Found tagged NPC: %s (isModel=%s)", instance.Name, tostring(instance:IsA("Model"))))
+		if instance:IsA("Model") then
+			ensureNpcPickpocketPrompt(instance)
+		end
 	end
-	for _, instance in ipairs(CollectionService:GetTagged(BurglaryConfig.Tags.TestSafe)) do
-		ensureSafePrompt(instance)
-	end
+	print(string.format("[BURGLARY DEBUG] Found %d tagged PickpocketNpc instances", taggedCount))
 
-	CollectionService:GetInstanceAddedSignal(BurglaryConfig.Tags.Safe):Connect(function(instance)
-		ensureSafePrompt(instance)
-	end)
-	CollectionService:GetInstanceAddedSignal(BurglaryConfig.Tags.TestSafe):Connect(function(instance)
-		ensureSafePrompt(instance)
-	end)
-end
-
-local function ensureCashRegisters()
-	for _, instance in ipairs(CollectionService:GetTagged(BurglaryConfig.Tags.Register)) do
-		ensureRegisterPrompt(instance)
-	end
-
-	CollectionService:GetInstanceAddedSignal(BurglaryConfig.Tags.Register):Connect(function(instance)
-		ensureRegisterPrompt(instance)
-	end)
-
+	local attributeCount = 0
 	for _, descendant in ipairs(workspace:GetDescendants()) do
-		if descendant:IsA("BasePart") then
-			local lowerName = string.lower(descendant.Name)
-			if descendant:GetAttribute("IsCashRegister") == true or lowerName == "cashregister" or lowerName == "register" then
-				ensureRegisterPrompt(descendant)
-			end
+		if descendant:IsA("Model") and descendant:GetAttribute("IsPickpocketNpc") == true then
+			attributeCount = attributeCount + 1
+			print(string.format("[BURGLARY DEBUG] Found NPC by attribute: %s", descendant.Name))
+			ensureNpcPickpocketPrompt(descendant)
 		end
 	end
-end
+	print(string.format("[BURGLARY DEBUG] Found %d NPCs by IsPickpocketNpc attribute", attributeCount))
 
-local function ensurePickpocketPrompt(victimPlayer)
-	if not victimPlayer or not victimPlayer.Character then
-		return
-	end
-
-	local humanoidRootPart = victimPlayer.Character:FindFirstChild("HumanoidRootPart")
-	if not humanoidRootPart then
-		return
-	end
-
-	local prompt = humanoidRootPart:FindFirstChild("PickpocketPrompt")
-	if prompt and not prompt:IsA("ProximityPrompt") then
-		prompt:Destroy()
-		prompt = nil
-	end
-	if not prompt then
-		prompt = Instance.new("ProximityPrompt")
-		prompt.Name = "PickpocketPrompt"
-		prompt.ActionText = "Pickpocket"
-		prompt.ObjectText = victimPlayer.Name
-		prompt.HoldDuration = 1.5
-		prompt.MaxActivationDistance = 6
-		prompt.RequiresLineOfSight = true
-		prompt.Parent = humanoidRootPart
-	end
-
-	updatePickpocketPrompt(victimPlayer, prompt)
-
-	local connKey = victimPlayer.UserId
-	if pickpocketPromptConnections[connKey] then
-		pickpocketPromptConnections[connKey]:Disconnect()
-		pickpocketPromptConnections[connKey] = nil
-	end
-
-	pickpocketPromptConnections[connKey] = prompt.Triggered:Connect(function(pickpocker)
-		if pickpocker ~= victimPlayer then
-			tryPickpocket(pickpocker, victimPlayer)
+	CollectionService:GetInstanceAddedSignal(BurglaryConfig.Tags.PickpocketNpc):Connect(function(instance)
+		print(string.format("[BURGLARY DEBUG] New PickpocketNpc tagged: %s", instance.Name))
+		if instance:IsA("Model") then
+			ensureNpcPickpocketPrompt(instance)
 		end
 	end)
-
-	victimPlayer:GetAttributeChangedSignal("IsDowned"):Connect(function()
-		updatePickpocketPrompt(victimPlayer, prompt)
-	end)
+	
+	print("[BURGLARY DEBUG] Pickpocket NPC setup complete")
 end
 
-local function setupPickpocketForPlayer(player)
-	player.CharacterAdded:Connect(function()
-		task.wait(0.1)
-		ensurePickpocketPrompt(player)
-	end)
-
-	if player.Character then
-		ensurePickpocketPrompt(player)
+local function cleanupPlayer(player)
+	clearSession(player)
+	for key, _ in pairs(cooldownByKey) do
+		if string.sub(key, 1, #tostring(player.UserId)) == tostring(player.UserId) then
+			cooldownByKey[key] = nil
+		end
 	end
-end
-
-local function ensureAllPlayersHavePickpockets()
-	for _, player in ipairs(Players:GetPlayers()) do
-		setupPickpocketForPlayer(player)
-	end
-
-	Players.PlayerAdded:Connect(function(player)
-		setupPickpocketForPlayer(player)
-	end)
-end
-
-local function ensureOwnedDoorScripts()
-	for _, instance in ipairs(CollectionService:GetTagged(BurglaryConfig.Tags.OpenDoorScript)) do
-		ensureOwnedDoorScript(instance)
-	end
-
-	CollectionService:GetInstanceAddedSignal(BurglaryConfig.Tags.OpenDoorScript):Connect(function(instance)
-		ensureOwnedDoorScript(instance)
-	end)
 end
 
 function BurglaryService.Init()
-	ensureBurglaryDoors()
-	ensureBurglarySafes()
-	ensureCashRegisters()
-	startRegisterRefillLoop()
-	ensureAllPlayersHavePickpockets()
-	ensureOwnedDoorScripts()
+	local folder = ReplicatedStorage:FindFirstChild(BurglaryRemotes.FolderName)
+	if folder and not folder:IsA("Folder") then
+		folder:Destroy()
+		folder = nil
+	end
+	if not folder then
+		folder = Instance.new("Folder")
+		folder.Name = BurglaryRemotes.FolderName
+		folder.Parent = ReplicatedStorage
+	end
 
-	Players.PlayerRemoving:Connect(function(player)
-		cleanupPlayer(player)
-	end)
+	local actionRemote = folder:FindFirstChild(BurglaryRemotes.Action)
+	if actionRemote and not actionRemote:IsA("RemoteEvent") then
+		actionRemote:Destroy()
+		actionRemote = nil
+	end
+	if not actionRemote then
+		actionRemote = Instance.new("RemoteEvent")
+		actionRemote.Name = BurglaryRemotes.Action
+		actionRemote.Parent = folder
+	end
+
+	local updatedRemote = folder:FindFirstChild(BurglaryRemotes.Updated)
+	if updatedRemote and not updatedRemote:IsA("RemoteEvent") then
+		updatedRemote:Destroy()
+		updatedRemote = nil
+	end
+	if not updatedRemote then
+		updatedRemote = Instance.new("RemoteEvent")
+		updatedRemote.Name = BurglaryRemotes.Updated
+		updatedRemote.Parent = folder
+	end
+
+	remotes.action = actionRemote
+	remotes.updated = updatedRemote
+
+	actionRemote.OnServerEvent:Connect(handleAction)
+	RunService.Heartbeat:Connect(heartbeatUpdate)
+	if not globalPickpocketPromptConnection then
+		globalPickpocketPromptConnection = ProximityPromptService.PromptTriggered:Connect(function(prompt, player)
+			if not prompt or prompt.Name ~= "BurglaryPickpocketPrompt" then
+				return
+			end
+
+			local npcModel = prompt:FindFirstAncestorOfClass("Model")
+			if not npcModel then
+				print("[BURGLARY DEBUG] Global pickpocket trigger ignored: no ancestor model")
+				return
+			end
+
+			print(string.format("[BURGLARY DEBUG] Global pickpocket trigger on %s by %s", npcModel.Name, player.Name))
+			startPickpocketAttempt(player, npcModel)
+		end)
+		print("[BURGLARY DEBUG] Global pickpocket prompt handler connected")
+	end
+
+	ensureBurglaryDoors()
+	ensurePickpocketNpcs()
+
+	Players.PlayerRemoving:Connect(cleanupPlayer)
 end
 
 return BurglaryService

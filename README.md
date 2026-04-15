@@ -21,6 +21,8 @@ For more help, check out [the Rojo documentation](https://rojo.space/docs).
 - Ammo system and gun rollout guide: [docs/AMMO_SYSTEM.md](docs/AMMO_SYSTEM.md)
 - Inventory and money setup: [docs/Inventory-Money-Setup.md](docs/Inventory-Money-Setup.md)
 - Fishing mechanics setup: [docs/Fishing-Mechanics-Setup.md](docs/Fishing-Mechanics-Setup.md)
+- Hacking mechanics setup: [docs/Hacking-Mechanics-Setup.md](docs/Hacking-Mechanics-Setup.md)
+- Luck system overview: [docs/Luck-System.md](docs/Luck-System.md)
 - Map builder tag checklist: [docs/Map-Builder-Tag-Checklist.md](docs/Map-Builder-Tag-Checklist.md)
 
 ## Inventory and Safe System

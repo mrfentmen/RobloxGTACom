@@ -1,23 +1,37 @@
 # Hacking Mechanics Setup and Usage
 
-This document explains how ATM hacking is configured and how it works in-game based on the current scripts.
+This document explains the GDD-based hacking memory minigame and how to set it up in-game.
 
 ## Files involved
 - src/shared/HackingConfig.luau
+- src/shared/HackingRemotes.luau
 - src/server/HackingService.luau
+- src/client/Hacking.client.luau
+- src/server/MoneyService.luau
 - src/server/JobService.luau
 - src/shared/JobConfig.luau
-- src/server/MoneyService.luau
-- src/server/init.server.luau
 
 ## 1. Core concept
 
-Hacking supports:
-- Hacking from inside the ATM UI (normal ATM use + optional Hack action)
-- Required hacking tools by ATM tier (must be carried and equipped)
-- Area-based level unlocks
-- Hacking payout bonuses from job progression
-- Per-ATM cooldowns
+Hacking is now a memory-sequence minigame launched from ATM UI.
+
+Flow summary:
+- Player opens ATM and starts hack sequence
+- One allowed hacking tool is consumed immediately
+- Sequence is shown briefly
+- Sequence disappears
+- Player repeats digits in the same order
+
+Result summary:
+- Correct full sequence: success, reward + XP
+- Wrong input: fail
+- Timeout: fail
+
+Luck summary:
+- Luck affects reward tier quality only
+- Luck does not directly multiply payout
+
+## 2. ATM setup in Studio
 
 ATM tier tags (recommended):
 - LowATM
@@ -26,45 +40,31 @@ ATM tier tags (recommended):
 - BankATM
 
 Fallback behavior:
-- Any ATM machine used by MoneyService (`IsATM = true` or part name `ATM`) can be hacked from the ATM UI.
-- If no ATM tier tag is present, area falls back to `HackingAreaType` or `AreaType`, then defaults to `low`.
-
-## 2. ATM setup in Studio
-
-For best control, tag each ATM with exactly one of these tags:
-- LowATM
-- MiddleATM
-- HighATM
-- BankATM
+- Any ATM used by MoneyService can be hacked from ATM UI
+- ATM detection fallback: IsATM attribute or ATM part name
+- Area fallback: HackingAreaType, then AreaType, then low
 
 ATM UI behavior:
-- Player uses normal ATM prompt (`Use ATM`).
-- ATM UI opens.
-- If ATM is hack-capable, a `Hack` button appears in the ATM UI.
-- Pressing `Hack` attempts the server-side hack with tier/level/tool checks.
+- Player uses Use ATM prompt
+- ATM UI opens
+- If ATM is hack-capable, Start Hack Sequence button appears
 
 ## 3. Area and level setup
 
-ATM level unlocks from the GDD:
+Area unlock levels:
 - low: 1
 - middle: 10
 - high: 20
 - bank: 40
 
-If you need an attribute fallback instead of tags, supported values are:
-- low
-- middle
-- high
-- bank
-
-Supported aliases:
+Supported area aliases:
 - mid -> middle
 - highclass -> high
 - bankdistrict -> bank
 
-## 4. Required hacking tools
+## 4. Hacking tools (consumables)
 
-Tool progression from the GDD is represented by these item ids:
+Tool IDs:
 - hackchip
 - signalbooster
 - decryptor
@@ -72,116 +72,115 @@ Tool progression from the GDD is represented by these item ids:
 - ultimatedeck
 
 Allowed tools by ATM tier:
-- LowATM: hackchip, signalbooster, decryptor, quantumspike, ultimatedeck
-- MiddleATM: signalbooster, decryptor, quantumspike, ultimatedeck
-- HighATM: decryptor, quantumspike, ultimatedeck
-- BankATM: quantumspike, ultimatedeck
+- low: hackchip or better
+- middle: signalbooster or better
+- high: decryptor or better
+- bank: quantumspike or better
 
-Tool checks on hack attempt:
-- Player must carry at least one allowed tool for that ATM tier.
-- An allowed tool for that ATM tier must be equipped in hand.
+Consumption behavior:
+- Tools are one-time use
+- A tool is consumed at attempt start
+- Tool is consumed on both success and failure
 
-Tool setup:
-- Tools do not need CollectionService tags.
-- Set Tool attribute `InventoryItemId` to one of the hacking item ids above.
-- Optional fallback attribute: `ItemId`
-- Optional fallback: Tool Name matching the item id
+Tool requirements:
+- Tool must be carried in inventory
+- Equip-in-hand is not required
 
-Failure messages include:
-- Need [ToolName] or better to hack this ATM
-- Equip [ToolName] or better to hack
+## 5. Minigame mechanics
 
-## 5. Job gating
+Reveal phase:
+- Server sends a short digit sequence
+- Sequence stays visible for revealSeconds
 
-Hacking checks two things:
-- Active job must be Hacking
-- Hacking level must meet the ATM tier requirement
+Input phase:
+- Sequence is hidden
+- Player inputs digits in order
+- Input window duration depends on area tier
 
-Failure messages:
-- Need Hacking tier to hack ATMs
-- Need Hacking level X
+Default sequence lengths:
+- low: 4
+- middle: 5
+- high: 6
+- bank: 7
 
-## 6. Payout and XP
+Default digits:
+- 1 through 4
 
-Base payout ranges:
-- low: 400-800
-- middle: 1200-1800
-- high: 2000-3500
-- bank: 6000-11000
+Input keys:
+- Number keys 1-4
+- Numpad 1-4
 
-Final payout:
-- Base roll with hacking payout bonus from JobConfig
-- Bonus grows by level milestones in your job system
+Cancel key:
+- Escape
+
+## 6. Rewards, luck, and XP
+
+Reward logic:
+- Success rolls from area reward tiers
+- Job payout bonus is applied after tier roll
+
+Luck logic:
+- Faster completion gives higher luck bonus
+- Higher luck shifts tier weights toward better tiers
+- Luck changes reward probability, not direct money multiplier
 
 XP:
-- Hacking XP granted per successful ATM hack: 35
-
-## 6.1 Hacking luck and fail chance
-
-ATM hacks now use a luck-based success roll before payout.
-
-Configured in `src/shared/HackingConfig.luau`:
-- `SuccessChanceByArea`
-- `LUCK_BONUS_PER_LEVEL`
-- `MAX_LUCK_BONUS`
-- `MIN_SUCCESS_CHANCE`
-- `MAX_SUCCESS_CHANCE`
-
-Formula used by the server:
-- `baseChance = SuccessChanceByArea[areaType]`
-- `bonus = min(MAX_LUCK_BONUS, max(0, level - 1) * LUCK_BONUS_PER_LEVEL)`
-- `finalChance = clamp(baseChance + bonus, MIN_SUCCESS_CHANCE, MAX_SUCCESS_CHANCE)`
-
-Result:
-- Roll succeeds if random <= `finalChance`.
-- On failure, no payout and no XP are granted.
-- ATM cooldown still applies to failed attempts.
+- Hacking XP per success: 35
 
 ## 7. Cooldowns and anti-spam
 
 Per-ATM cooldown:
 - 35 seconds
 
-If player tries while cooling down:
-- Prompt action text temporarily shows `Cooldown`
+Session rules:
+- One active hacking session per player
+- Cannot start a second hack until current one resolves
 
 ## 8. Runtime flow
 
-1. Player triggers normal `Use ATM` prompt.
-2. Server opens ATM UI and includes hack capability info for that ATM.
-3. Player presses `Hack` in ATM UI.
-4. Server checks cooldown.
-5. Server checks active job and hacking level for the ATM tier.
-6. Server checks the required hacking tool for that ATM tier.
-7. Server rolls luck-based success chance for the hack attempt.
-8. If successful, server rolls payout for that ATM tier.
-9. Money is added to player wallet and hacking XP is granted.
-10. ATM enters cooldown (applies to both success and failure).
+1. Player opens ATM UI
+2. Player clicks Start Hack Sequence
+3. Server validates ATM, area, level, cooldown, tool inventory
+4. Server consumes one allowed tool
+5. Server starts minigame and sends sequence
+6. Client shows reveal phase
+7. Client sends InputStep actions for each digit
+8. Server validates each step
+9. On complete sequence, server resolves success and reward
+10. On wrong input or timeout, server resolves failure
 
-## 9. Init wiring
+## 9. Initialization wiring
 
-Hacking service is started in:
-- src/server/init.server.luau
+Hacking service startup:
+- Called from src/server/init.server.luau
+- HackingService.Init() creates remotes and registers ATM hack provider
 
-Specifically:
-- `HackingService.Init()` is called during server startup.
+Money service integration:
+- MoneyService still owns ATM UI open/hack button flow
+- HackingService handles hack session logic and resolution
 
 ## 10. Quick troubleshooting
 
-If Hack button does not appear in ATM UI:
-- Verify you can open that ATM normally with `Use ATM`
-- Verify ATM is a BasePart with `IsATM = true` (or named `ATM`)
-- Verify `HackingService` is initialized in `init.server.luau`
-- Optional: add one of the ATM tier tags for explicit tier control
+Hack button does not appear:
+- Verify ATM opens normally with Use ATM
+- Verify ATM is recognized by MoneyService ATM detection
+- Verify HackingService.Init() runs on server startup
 
-If player cannot hack:
-- Verify active job is `hacking`
-- Verify hacking level meets the ATM tier requirement
-- Verify player has a valid tool for that ATM tier in inventory
-- Verify a valid tool for that ATM tier is equipped
-- Verify the ATM is not on cooldown
+Cannot start hack:
+- Check active job is hacking
+- Check hacking level unlock for area
+- Check ATM cooldown is not active
+- Check player has required tool tier in carried inventory
 
-If payout seems wrong:
-- Verify the ATM tag matches the intended tier
-- Verify range values in `src/shared/HackingConfig.luau`
-- Verify hacking payout bonus in `src/shared/JobConfig.luau`
+Minigame appears but input does nothing:
+- Verify src/client/Hacking.client.luau is present and running
+- Verify HackingRemotes folder exists in ReplicatedStorage
+- Verify key input is 1-4 or numpad 1-4
+
+Rewards seem too low/high:
+- Tune RewardTiersByArea in src/shared/HackingConfig.luau
+- Tune hacking payout bonus milestones in src/shared/JobConfig.luau
+
+Tool consumption unexpected:
+- Tools are consumable by design
+- Consumption occurs at attempt start, not at completion

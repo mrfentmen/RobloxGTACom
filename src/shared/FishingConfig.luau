@@ -11,28 +11,21 @@ FishingConfig.MAX_CAST_DISTANCE = 70
 FishingConfig.START_DISTANCE = 26
 FishingConfig.MIN_CHARGE_TIME = 0.12
 FishingConfig.MAX_CHARGE_TIME = 1.9
-FishingConfig.MIN_BITE_SECONDS = 2.6
-FishingConfig.MAX_BITE_SECONDS = 8.2
-FishingConfig.REEL_SECONDS = 7.5
+FishingConfig.MIN_BITE_SECONDS = 2.8
+FishingConfig.MAX_BITE_SECONDS = 7.8
 FishingConfig.CATCH_XP = 40
 FishingConfig.CAST_COOLDOWN_SECONDS = 0.6
-FishingConfig.HOOKED_UPDATE_RATE = 0.1
-FishingConfig.MIN_FIGHT_SECONDS = 6
-FishingConfig.MAX_FIGHT_SECONDS = 22
-FishingConfig.FIGHT_SECONDS_PER_STUD = 0.23
-FishingConfig.MIN_HOOK_DISTANCE = 12
-FishingConfig.MAX_HOOK_DISTANCE = 70
-FishingConfig.CATCH_DISTANCE = 2.8
-FishingConfig.MAX_LINE_DISTANCE = 95
-FishingConfig.REEL_CLICK_POWER = 11
-FishingConfig.REEL_POWER_DECAY = 8
-FishingConfig.FISH_STAMINA_FATIGUE_RATE = 2.6
-FishingConfig.FISH_STAMINA_RECOVER_RATE = 0.4
-FishingConfig.BASE_TENSION_RECOVERY = 5
-FishingConfig.TENSION_FROM_REEL = 0.45
-FishingConfig.TENSION_FROM_FISH = 0.75
-FishingConfig.TENSION_FROM_OVERPULL = 0.65
-FishingConfig.TENSION_WARNING_RATIO = 0.75
+
+FishingConfig.MINIGAME_WINDOW_SECONDS = 3.2
+FishingConfig.MINIGAME_UPDATE_RATE = 0.08
+FishingConfig.LINE_HOLD_ACCEL = 1.95
+FishingConfig.LINE_RELEASE_ACCEL = -1.55
+FishingConfig.LINE_DAMPING = 3.8
+FishingConfig.GREEN_ZONE_MIN_SIZE = 0.22
+FishingConfig.GREEN_ZONE_MAX_SIZE = 0.34
+FishingConfig.YELLOW_ZONE_RATIO = 0.35
+FishingConfig.GREEN_LUCK_BONUS = 0.4
+FishingConfig.YELLOW_LUCK_BONUS = 1.2
 
 FishingConfig.AreaUnlockLevel = {
 	low = 1,
@@ -52,50 +45,45 @@ FishingConfig.RodByItemId = {
 		requiredLevel = 1,
 		luck = 1,
 		maxDurability = 110,
-		tensionCapacity = 100,
 		wearPerCast = 1,
 		wearOnCatch = 2,
-		failWearMultiplier = 3.2,
+		failWearMultiplier = 2.5,
 	},
 	fishingrod_2 = {
 		displayName = "Rod II",
 		requiredLevel = 10,
 		luck = 1.5,
 		maxDurability = 140,
-		tensionCapacity = 118,
 		wearPerCast = 1,
 		wearOnCatch = 2,
-		failWearMultiplier = 2.7,
+		failWearMultiplier = 2.3,
 	},
 	fishingrod_3 = {
 		displayName = "Rod III",
 		requiredLevel = 20,
 		luck = 2,
 		maxDurability = 180,
-		tensionCapacity = 138,
 		wearPerCast = 1,
 		wearOnCatch = 2,
-		failWearMultiplier = 2.2,
+		failWearMultiplier = 2.1,
 	},
 	fishingrod_4 = {
 		displayName = "Rod IV",
 		requiredLevel = 30,
 		luck = 2.5,
 		maxDurability = 230,
-		tensionCapacity = 162,
 		wearPerCast = 1,
 		wearOnCatch = 2,
-		failWearMultiplier = 1.75,
+		failWearMultiplier = 1.8,
 	},
 	fishingrod_ultimate = {
 		displayName = "Ultimate Rod",
 		requiredLevel = 40,
 		luck = 3,
 		maxDurability = 320,
-		tensionCapacity = 190,
 		wearPerCast = 1,
 		wearOnCatch = 2,
-		failWearMultiplier = 1.35,
+		failWearMultiplier = 1.5,
 	},
 }
 
@@ -108,43 +96,19 @@ FishingConfig.FishByItemId = {
 	fish_mythical = { displayName = "Mythical Fish", weight = 2, value = 1000, tier = 6, rarity = "legendary" },
 }
 
-FishingConfig.FishFightByRarity = {
-	common = {
-		minResistance = 5,
-		maxResistance = 9,
-		stamina = 70,
-		fatigueMultiplier = 1.25,
-	},
-	uncommon = {
-		minResistance = 7,
-		maxResistance = 12,
-		stamina = 90,
-		fatigueMultiplier = 1.12,
-	},
-	rare = {
-		minResistance = 9,
-		maxResistance = 15,
-		stamina = 120,
-		fatigueMultiplier = 1,
-	},
-	epic = {
-		minResistance = 12,
-		maxResistance = 19,
-		stamina = 160,
-		fatigueMultiplier = 0.88,
-	},
-	legendary = {
-		minResistance = 15,
-		maxResistance = 24,
-		stamina = 210,
-		fatigueMultiplier = 0.76,
-	},
+FishingConfig.SizeRolls = {
+	{ id = "small", display = "Small", weight = 46, tier = 1 },
+	{ id = "healthy", display = "Healthy", weight = 30, tier = 2 },
+	{ id = "large", display = "Large", weight = 16, tier = 3 },
+	{ id = "huge", display = "Huge", weight = 6, tier = 4 },
+	{ id = "trophy", display = "Trophy", weight = 2, tier = 5 },
 }
 
 function FishingConfig.normalizeAreaType(value)
 	if typeof(value) ~= "string" then
 		return "low"
 	end
+
 	local folded = string.lower(value)
 	if folded == "mid" then
 		return "middle"
@@ -155,6 +119,7 @@ function FishingConfig.normalizeAreaType(value)
 	if FishingConfig.AreaUnlockLevel[folded] then
 		return folded
 	end
+
 	return "low"
 end
 
@@ -196,14 +161,6 @@ function FishingConfig.getRodMaxDurability(itemId)
 	return math.max(1, math.floor(rod.maxDurability))
 end
 
-function FishingConfig.getRodTensionCapacity(itemId)
-	local rod = FishingConfig.RodByItemId[itemId]
-	if not rod or typeof(rod.tensionCapacity) ~= "number" then
-		return 100
-	end
-	return math.max(30, math.floor(rod.tensionCapacity))
-end
-
 function FishingConfig.getRodWearPerCast(itemId)
 	local rod = FishingConfig.RodByItemId[itemId]
 	if not rod or typeof(rod.wearPerCast) ~= "number" then
@@ -228,56 +185,106 @@ function FishingConfig.getRodFailWearMultiplier(itemId)
 	return math.max(1, rod.failWearMultiplier)
 end
 
-function FishingConfig.getFishFightStats(itemId)
-	local fish = FishingConfig.FishByItemId[itemId]
-	if not fish then
-		return FishingConfig.FishFightByRarity.common
-	end
-
-	local rarity = fish.rarity
-	if typeof(rarity) ~= "string" then
-		rarity = "common"
-	end
-
-	return FishingConfig.FishFightByRarity[rarity] or FishingConfig.FishFightByRarity.common
-end
-
-function FishingConfig.getFightSecondsForDistance(distance)
-	if typeof(distance) ~= "number" then
-		return FishingConfig.MIN_FIGHT_SECONDS
-	end
-	local clampedDistance = math.clamp(distance, FishingConfig.MIN_HOOK_DISTANCE, FishingConfig.MAX_HOOK_DISTANCE)
-	local value = FishingConfig.MIN_FIGHT_SECONDS + (clampedDistance * FishingConfig.FIGHT_SECONDS_PER_STUD)
-	return math.clamp(value, FishingConfig.MIN_FIGHT_SECONDS, FishingConfig.MAX_FIGHT_SECONDS)
-end
-
 function FishingConfig.getStarterRodItemId()
 	return "fishingrod_basic"
 end
 
-function FishingConfig.rollFish(areaType, rodItemId, rng)
+function FishingConfig.isInZone(position, center, size)
+	if typeof(position) ~= "number" then
+		return false
+	end
+	local half = (size or 0) * 0.5
+	return math.abs(position - (center or 0.5)) <= half
+end
+
+function FishingConfig.buildBiteZones(rng)
 	local randomSource = typeof(rng) == "Random" and rng or Random.new()
-	local luck = FishingConfig.getAreaLuck(areaType) * FishingConfig.getRodLuck(rodItemId)
-	local weighted = {}
+	local greenSize = randomSource:NextNumber(FishingConfig.GREEN_ZONE_MIN_SIZE, FishingConfig.GREEN_ZONE_MAX_SIZE)
+	local greenHalf = greenSize * 0.5
+	local greenCenter = randomSource:NextNumber(greenHalf, 1 - greenHalf)
+
+	local yellowSize = greenSize * FishingConfig.YELLOW_ZONE_RATIO
+	local yellowHalf = yellowSize * 0.5
+	local offsetRange = math.max(0, greenHalf - yellowHalf)
+	local yellowCenter = greenCenter + randomSource:NextNumber(-offsetRange, offsetRange)
+	yellowCenter = math.clamp(yellowCenter, yellowHalf, 1 - yellowHalf)
+
+	return {
+		greenCenter = greenCenter,
+		greenSize = greenSize,
+		yellowCenter = yellowCenter,
+		yellowSize = yellowSize,
+	}
+end
+
+function FishingConfig.getLuckScore(areaType, rodItemId, luckBonus)
+	luckBonus = typeof(luckBonus) == "number" and luckBonus or 0
+	local score = FishingConfig.getAreaLuck(areaType) + FishingConfig.getRodLuck(rodItemId) + luckBonus
+	return math.max(0.1, score)
+end
+
+local function weightedRoll(entries, rng)
+	local randomSource = typeof(rng) == "Random" and rng or Random.new()
 	local totalWeight = 0
 
-	for itemId, fish in pairs(FishingConfig.FishByItemId) do
-		local tierBoost = 1 + ((fish.tier - 1) * (luck - 1) * 0.24)
-		local weight = math.max(1, math.floor((fish.weight * tierBoost) + 0.5))
-		totalWeight += weight
-		table.insert(weighted, { itemId = itemId, weight = weight })
+	for _, entry in ipairs(entries) do
+		totalWeight += math.max(1, math.floor(entry.weight + 0.5))
 	end
 
-	local pick = randomSource:NextInteger(1, totalWeight)
+	local pick = randomSource:NextInteger(1, math.max(1, totalWeight))
 	local running = 0
-	for _, entry in ipairs(weighted) do
-		running += entry.weight
+	for _, entry in ipairs(entries) do
+		running += math.max(1, math.floor(entry.weight + 0.5))
 		if pick <= running then
-			return entry.itemId
+			return entry
 		end
 	end
 
-	return "fish_small"
+	return entries[1]
+end
+
+function FishingConfig.rollFishWithLuck(areaType, rodItemId, luckBonus, rng)
+	local randomSource = typeof(rng) == "Random" and rng or Random.new()
+	local luckScore = FishingConfig.getLuckScore(areaType, rodItemId, luckBonus)
+	local tierMultiplier = 1 + math.clamp((luckScore - 2) * 0.16, 0, 1.35)
+
+	local weighted = {}
+	for itemId, fish in pairs(FishingConfig.FishByItemId) do
+		local weight = fish.weight * (tierMultiplier ^ math.max(0, (fish.tier or 1) - 1))
+		table.insert(weighted, {
+			itemId = itemId,
+			weight = weight,
+		})
+	end
+
+	local picked = weightedRoll(weighted, randomSource)
+	return picked and picked.itemId or "fish_small"
+end
+
+function FishingConfig.rollFishSizeLabel(areaType, rodItemId, luckBonus, rng)
+	local randomSource = typeof(rng) == "Random" and rng or Random.new()
+	local luckScore = FishingConfig.getLuckScore(areaType, rodItemId, luckBonus)
+	local tierMultiplier = 1 + math.clamp((luckScore - 2) * 0.14, 0, 1.15)
+
+	local weighted = {}
+	for _, entry in ipairs(FishingConfig.SizeRolls) do
+		table.insert(weighted, {
+			id = entry.id,
+			display = entry.display,
+			weight = entry.weight * (tierMultiplier ^ math.max(0, entry.tier - 1)),
+		})
+	end
+
+	local picked = weightedRoll(weighted, randomSource)
+	if not picked then
+		return "small", "Small"
+	end
+
+	return picked.id, picked.display
+end
+
+function FishingConfig.rollFish(areaType, rodItemId, rng)
+	return FishingConfig.rollFishWithLuck(areaType, rodItemId, 0, rng)
 end
 
 return FishingConfig

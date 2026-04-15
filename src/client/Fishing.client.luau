@@ -24,18 +24,33 @@ local fishingLevel = 1
 local armedUntil = 0
 local chargeBeganAt = nil
 local isCharging = false
-local isReeling = false
+local waitingForBite = false
+local inBiteWindow = false
+local isHoldingMinigame = false
+
 local activeLure = nil
 local activeHookAttachment = nil
 local activeRodAttachment = nil
 local activeLine = nil
 local castLandedBasePosition = nil
-local hookedAggressive = false
 local hookNoiseStrength = 0
-local hookPullAlpha = 0
 local lastSplashAt = 0
 local bobbleSeed = math.random(1000, 9000)
 local renderConnection = nil
+
+local linePosition = 0.5
+local biteGreenCenter = 0.5
+local biteGreenSize = 0.3
+local displayLinePosition = 0.5
+local targetLinePosition = 0.5
+local estimatedLineVelocity = 0
+local biteWindowStartedAt = 0
+local lastServerUpdateAt = 0
+local lastServerLineAt = 0
+local biteCancelSent = false
+local biteYellowCenter = 0.5
+local biteYellowSize = 0.1
+
 local TIP_TAG = "tip"
 
 local function now()
@@ -49,10 +64,10 @@ screenGui.Enabled = false
 screenGui.Parent = playerGui
 
 local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(360, 146)
-panel.Position = UDim2.new(0.5, -180, 1, -220)
-panel.BackgroundColor3 = Color3.fromRGB(18, 28, 44)
-panel.BackgroundTransparency = 0.15
+panel.Size = UDim2.fromOffset(380, 188)
+panel.Position = UDim2.new(0.5, -190, 1, -240)
+panel.BackgroundColor3 = Color3.fromRGB(16, 27, 42)
+panel.BackgroundTransparency = 0.12
 panel.BorderSizePixel = 0
 panel.Parent = screenGui
 Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
@@ -73,56 +88,76 @@ subLabel.Size = UDim2.new(1, -16, 0, 20)
 subLabel.Position = UDim2.fromOffset(8, 34)
 subLabel.BackgroundTransparency = 1
 subLabel.TextXAlignment = Enum.TextXAlignment.Left
-subLabel.TextColor3 = Color3.fromRGB(160, 180, 210)
+subLabel.TextColor3 = Color3.fromRGB(170, 194, 225)
 subLabel.Font = Enum.Font.Gotham
 subLabel.TextSize = 12
 subLabel.Text = "Tap LMB to arm, hold LMB to charge, release to cast"
 subLabel.Parent = panel
 
-local reelBarBack = Instance.new("Frame")
-reelBarBack.Size = UDim2.new(1, -16, 0, 12)
-reelBarBack.Position = UDim2.fromOffset(8, 62)
-reelBarBack.BackgroundColor3 = Color3.fromRGB(36, 52, 84)
-reelBarBack.BorderSizePixel = 0
-reelBarBack.Parent = panel
-Instance.new("UICorner", reelBarBack).CornerRadius = UDim.new(0, 6)
+local minigameBack = Instance.new("Frame")
+minigameBack.Size = UDim2.new(1, -16, 0, 24)
+minigameBack.Position = UDim2.fromOffset(8, 66)
+minigameBack.BackgroundColor3 = Color3.fromRGB(38, 54, 84)
+minigameBack.BorderSizePixel = 0
+minigameBack.Parent = panel
+Instance.new("UICorner", minigameBack).CornerRadius = UDim.new(0, 8)
 
-local reelBarFill = Instance.new("Frame")
-reelBarFill.Size = UDim2.new(0, 0, 1, 0)
-reelBarFill.BackgroundColor3 = Color3.fromRGB(70, 170, 255)
-reelBarFill.BorderSizePixel = 0
-reelBarFill.Parent = reelBarBack
-Instance.new("UICorner", reelBarFill).CornerRadius = UDim.new(0, 6)
+local greenZone = Instance.new("Frame")
+greenZone.Size = UDim2.new(0.3, 0, 1, 0)
+greenZone.Position = UDim2.new(0.35, 0, 0, 0)
+greenZone.BackgroundColor3 = Color3.fromRGB(82, 188, 96)
+greenZone.BackgroundTransparency = 0.18
+greenZone.BorderSizePixel = 0
+greenZone.Parent = minigameBack
+Instance.new("UICorner", greenZone).CornerRadius = UDim.new(0, 8)
 
-local tensionBack = Instance.new("Frame")
-tensionBack.Size = UDim2.new(1, -16, 0, 12)
-tensionBack.Position = UDim2.fromOffset(8, 82)
-tensionBack.BackgroundColor3 = Color3.fromRGB(52, 34, 34)
-tensionBack.BorderSizePixel = 0
-tensionBack.Parent = panel
-Instance.new("UICorner", tensionBack).CornerRadius = UDim.new(0, 6)
+local yellowZone = Instance.new("Frame")
+yellowZone.Size = UDim2.new(0.1, 0, 1, 0)
+yellowZone.Position = UDim2.new(0.45, 0, 0, 0)
+yellowZone.BackgroundColor3 = Color3.fromRGB(241, 205, 62)
+yellowZone.BackgroundTransparency = 0.12
+yellowZone.BorderSizePixel = 0
+yellowZone.Parent = minigameBack
+Instance.new("UICorner", yellowZone).CornerRadius = UDim.new(0, 8)
 
-local tensionFill = Instance.new("Frame")
-tensionFill.Size = UDim2.new(0, 0, 1, 0)
-tensionFill.BackgroundColor3 = Color3.fromRGB(255, 120, 74)
-tensionFill.BorderSizePixel = 0
-tensionFill.Parent = tensionBack
-Instance.new("UICorner", tensionFill).CornerRadius = UDim.new(0, 6)
+local lineMarker = Instance.new("Frame")
+lineMarker.Size = UDim2.fromOffset(6, 30)
+lineMarker.AnchorPoint = Vector2.new(0.5, 0.5)
+lineMarker.Position = UDim2.new(0.5, 0, 0.5, 0)
+lineMarker.BackgroundColor3 = Color3.fromRGB(219, 237, 255)
+lineMarker.BorderSizePixel = 0
+lineMarker.Parent = minigameBack
+Instance.new("UICorner", lineMarker).CornerRadius = UDim.new(0, 4)
 
-local tensionLabel = Instance.new("TextLabel")
-tensionLabel.Size = UDim2.new(1, -16, 0, 16)
-tensionLabel.Position = UDim2.fromOffset(8, 98)
-tensionLabel.BackgroundTransparency = 1
-tensionLabel.TextXAlignment = Enum.TextXAlignment.Left
-tensionLabel.TextColor3 = Color3.fromRGB(255, 191, 166)
-tensionLabel.Font = Enum.Font.Gotham
-tensionLabel.TextSize = 11
-tensionLabel.Text = "Tension: idle"
-tensionLabel.Parent = panel
+local minigameHintLabel = Instance.new("TextLabel")
+minigameHintLabel.Size = UDim2.new(1, -16, 0, 16)
+minigameHintLabel.Position = UDim2.fromOffset(8, 94)
+minigameHintLabel.BackgroundTransparency = 1
+minigameHintLabel.TextXAlignment = Enum.TextXAlignment.Left
+minigameHintLabel.TextColor3 = Color3.fromRGB(186, 219, 255)
+minigameHintLabel.Font = Enum.Font.Gotham
+minigameHintLabel.TextSize = 11
+minigameHintLabel.Text = "Hold LMB to move line right. Release to drift left."
+minigameHintLabel.Parent = panel
+
+local progressBack = Instance.new("Frame")
+progressBack.Size = UDim2.new(1, -16, 0, 10)
+progressBack.Position = UDim2.fromOffset(8, 118)
+progressBack.BackgroundColor3 = Color3.fromRGB(36, 43, 66)
+progressBack.BorderSizePixel = 0
+progressBack.Parent = panel
+Instance.new("UICorner", progressBack).CornerRadius = UDim.new(0, 6)
+
+local progressFill = Instance.new("Frame")
+progressFill.Size = UDim2.new(0, 0, 1, 0)
+progressFill.BackgroundColor3 = Color3.fromRGB(94, 178, 255)
+progressFill.BorderSizePixel = 0
+progressFill.Parent = progressBack
+Instance.new("UICorner", progressFill).CornerRadius = UDim.new(0, 6)
 
 local rodDurabilityBack = Instance.new("Frame")
 rodDurabilityBack.Size = UDim2.new(1, -16, 0, 10)
-rodDurabilityBack.Position = UDim2.fromOffset(8, 118)
+rodDurabilityBack.Position = UDim2.fromOffset(8, 138)
 rodDurabilityBack.BackgroundColor3 = Color3.fromRGB(44, 50, 40)
 rodDurabilityBack.BorderSizePixel = 0
 rodDurabilityBack.Parent = panel
@@ -136,8 +171,8 @@ rodDurabilityFill.Parent = rodDurabilityBack
 Instance.new("UICorner", rodDurabilityFill).CornerRadius = UDim.new(0, 6)
 
 local rodDurabilityLabel = Instance.new("TextLabel")
-rodDurabilityLabel.Size = UDim2.new(1, -16, 0, 14)
-rodDurabilityLabel.Position = UDim2.fromOffset(8, 129)
+rodDurabilityLabel.Size = UDim2.new(1, -16, 0, 16)
+rodDurabilityLabel.Position = UDim2.fromOffset(8, 152)
 rodDurabilityLabel.BackgroundTransparency = 1
 rodDurabilityLabel.TextXAlignment = Enum.TextXAlignment.Left
 rodDurabilityLabel.TextColor3 = Color3.fromRGB(188, 230, 168)
@@ -149,6 +184,18 @@ rodDurabilityLabel.Parent = panel
 local function setStatus(text)
 	statusLabel.Text = text
 end
+
+local function setMinigameVisible(visible)
+	minigameBack.Visible = visible
+	greenZone.Visible = visible
+	yellowZone.Visible = visible
+	lineMarker.Visible = visible
+	minigameHintLabel.Visible = visible
+	progressBack.Visible = visible
+	progressFill.Visible = visible
+end
+
+setMinigameVisible(false)
 
 local function inferItemIdFromTool(tool)
 	if not tool then
@@ -267,6 +314,7 @@ local function nearestValidArea()
 	if not root then
 		return nil
 	end
+
 	local best = nil
 	local bestDistance = math.huge
 	for _, item in ipairs(CollectionService:GetTagged(FishingConfig.Tags.Area)) do
@@ -281,6 +329,7 @@ local function nearestValidArea()
 			end
 		end
 	end
+
 	return best
 end
 
@@ -299,32 +348,6 @@ local function clampToAreaSurface(areaPart, desiredPoint)
 		math.clamp(localPoint.Z, -half.Z, half.Z)
 	)
 	return areaPart.CFrame:PointToWorldSpace(clamped)
-end
-
-local function clearLureVisuals()
-	if renderConnection then
-		renderConnection:Disconnect()
-		renderConnection = nil
-	end
-	if activeLine then
-		activeLine:Destroy()
-		activeLine = nil
-	end
-	if activeLure then
-		activeLure:Destroy()
-		activeLure = nil
-	end
-	activeHookAttachment = nil
-	activeRodAttachment = nil
-	castLandedBasePosition = nil
-	hookedAggressive = false
-	hookNoiseStrength = 0
-	hookPullAlpha = 0
-	lastSplashAt = 0
-	reelBarFill.Size = UDim2.new(0, 0, 1, 0)
-	tensionFill.Size = UDim2.new(0, 0, 1, 0)
-	tensionLabel.Text = "Tension: idle"
-	isReeling = false
 end
 
 local function setRodDurabilityUi(current, maxDurability)
@@ -351,15 +374,14 @@ local function refreshRodDurabilityFromEquipped()
 		setRodDurabilityUi(nil, nil)
 		return
 	end
-	local current = rodTool:GetAttribute("Durability")
-	local maxDurability = rodTool:GetAttribute("MaxDurability")
-	setRodDurabilityUi(current, maxDurability)
+	setRodDurabilityUi(rodTool:GetAttribute("Durability"), rodTool:GetAttribute("MaxDurability"))
 end
 
 local function emitSplash(strength)
 	if not activeLure then
 		return
 	end
+
 	local splash = Instance.new("ParticleEmitter")
 	splash.Texture = "rbxasset://textures/particles/smoke_main.dds"
 	splash.Lifetime = NumberRange.new(0.25, 0.45)
@@ -386,6 +408,39 @@ local function emitSplash(strength)
 	end)
 end
 
+local function clearLureVisuals()
+	if renderConnection then
+		renderConnection:Disconnect()
+		renderConnection = nil
+	end
+	if activeLine then
+		activeLine:Destroy()
+		activeLine = nil
+	end
+	if activeLure then
+		activeLure:Destroy()
+		activeLure = nil
+	end
+	activeHookAttachment = nil
+	activeRodAttachment = nil
+	castLandedBasePosition = nil
+	hookNoiseStrength = 0
+	lastSplashAt = 0
+	waitingForBite = false
+	inBiteWindow = false
+	isHoldingMinigame = false
+	setMinigameVisible(false)
+	progressFill.Size = UDim2.new(0, 0, 1, 0)
+	linePosition = 0.5
+	displayLinePosition = 0.5
+	targetLinePosition = 0.5
+	estimatedLineVelocity = 0
+	biteWindowStartedAt = 0
+	lastServerUpdateAt = 0
+	lastServerLineAt = 0
+	biteCancelSent = false
+end
+
 local function refreshHudVisibility()
 	local rodTool = getEquippedRod()
 	local shouldShow = rodTool ~= nil
@@ -399,7 +454,7 @@ local function refreshHudVisibility()
 		subLabel.Text = "Tap LMB to arm, hold LMB to charge, release to cast"
 		refreshRodDurabilityFromEquipped()
 	else
-		if isCharging or isReeling or activeLure then
+		if isCharging or waitingForBite or inBiteWindow or activeLure then
 			fishingActionRemote:FireServer({ action = "Cancel" })
 		end
 		isCharging = false
@@ -410,14 +465,10 @@ local function refreshHudVisibility()
 	end
 end
 
-local function getOrCreateRodAttachment(rodTool)
-	return getOrCreateTipAttachment(rodTool)
-end
-
 local function createLureAndLine(rodTool)
 	clearLureVisuals()
 
-	activeRodAttachment = getOrCreateRodAttachment(rodTool)
+	activeRodAttachment = getOrCreateTipAttachment(rodTool)
 	if not activeRodAttachment then
 		return false
 	end
@@ -488,6 +539,7 @@ local function animateCast(power, targetPosition)
 		if not activeLure then
 			return
 		end
+
 		local alpha = math.clamp((now() - began) / duration, 0, 1)
 		local curvePos = cubicBezier(startPos, p1, p2, endPos, alpha)
 		activeLure.Position = curvePos
@@ -497,6 +549,7 @@ local function animateCast(power, targetPosition)
 			activeLine.CurveSize0 = curve
 			activeLine.CurveSize1 = -curve * 0.75
 		end
+
 		if alpha >= 1 then
 			castLandedBasePosition = endPos
 			if activeLine then
@@ -512,23 +565,14 @@ local function animateCast(power, targetPosition)
 				if not activeLure or not castLandedBasePosition then
 					return
 				end
-				local fixedY = castLandedBasePosition.Y
-				local anchor = castLandedBasePosition
-				if activeRodAttachment then
-					-- Keep fish travel horizontal: only X/Z follow pull, Y stays at water surface.
-					local rodProjected = Vector3.new(activeRodAttachment.WorldPosition.X, fixedY, activeRodAttachment.WorldPosition.Z)
-					anchor = castLandedBasePosition:Lerp(rodProjected, math.clamp(hookPullAlpha, 0, 0.92))
-				end
+
 				local t = now()
-				local amp = 0.16 + (hookNoiseStrength * 0.65)
-				if hookedAggressive then
-					amp += 0.18
-				end
+				local amp = 0.14 + (hookNoiseStrength * 0.55)
 				local x = math.noise(t * 1.4, bobbleSeed, 0) * amp
 				local z = math.noise(bobbleSeed * 0.5, t * 1.2, 0) * amp
-				activeLure.Position = Vector3.new(anchor.X + x, fixedY, anchor.Z + z)
+				activeLure.Position = Vector3.new(castLandedBasePosition.X + x, castLandedBasePosition.Y, castLandedBasePosition.Z + z)
 
-				if hookNoiseStrength > 0.5 and (t - lastSplashAt) > (0.42 - (math.min(0.25, hookNoiseStrength * 0.2))) then
+				if hookNoiseStrength > 0.45 and (t - lastSplashAt) > 0.32 then
 					lastSplashAt = t
 					emitSplash(hookNoiseStrength)
 				end
@@ -537,8 +581,59 @@ local function animateCast(power, targetPosition)
 	end)
 end
 
-local function sendReelInput()
-	fishingActionRemote:FireServer({ action = "ReelInput" })
+local function updateMinigameUi(position, timeLeft, maxTime)
+	linePosition = math.clamp(position or linePosition, 0, 1)
+	targetLinePosition = linePosition
+
+	if typeof(timeLeft) == "number" and typeof(maxTime) == "number" and maxTime > 0 then
+		local elapsedRatio = math.clamp(1 - (timeLeft / maxTime), 0, 1)
+		progressFill.Size = UDim2.new(elapsedRatio, 0, 1, 0)
+	end
+end
+
+local function beginBiteWindow(payload)
+	inBiteWindow = true
+	waitingForBite = false
+	isHoldingMinigame = false
+	biteCancelSent = false
+	biteWindowStartedAt = now()
+	lastServerUpdateAt = biteWindowStartedAt
+	lastServerLineAt = biteWindowStartedAt
+
+	biteGreenCenter = payload.greenCenter or biteGreenCenter
+	biteGreenSize = payload.greenSize or biteGreenSize
+	biteYellowCenter = payload.yellowCenter or biteYellowCenter
+	biteYellowSize = payload.yellowSize or biteYellowSize
+
+	greenZone.Size = UDim2.new(biteGreenSize, 0, 1, 0)
+	greenZone.Position = UDim2.new(biteGreenCenter - (biteGreenSize * 0.5), 0, 0, 0)
+	yellowZone.Size = UDim2.new(biteYellowSize, 0, 1, 0)
+	yellowZone.Position = UDim2.new(biteYellowCenter - (biteYellowSize * 0.5), 0, 0, 0)
+
+	setMinigameVisible(true)
+	lineMarker.Position = UDim2.new(payload.linePosition or 0.5, 0, 0.5, 0)
+		linePosition = math.clamp(payload.linePosition or 0.5, 0, 1)
+		targetLinePosition = linePosition
+		displayLinePosition = linePosition
+		estimatedLineVelocity = 0
+	progressFill.Size = UDim2.new(0, 0, 1, 0)
+
+	setStatus("Fish bite! Hold and release to control the line")
+	subLabel.Text = "Green catches fish. Yellow catches fish with extra luck."
+	hookNoiseStrength = 0.95
+	emitSplash(1)
+end
+
+local biteWindowDuration = 0
+
+local function endBiteWindow()
+	inBiteWindow = false
+	isHoldingMinigame = false
+	if not biteCancelSent then
+		fishingActionRemote:FireServer({ action = "SetHolding", isHolding = false })
+	end
+	setMinigameVisible(false)
+	hookNoiseStrength = 0.25
 end
 
 local function onJobSnapshot(snapshot)
@@ -578,90 +673,94 @@ fishingUpdatedRemote.OnClientEvent:Connect(function(payload)
 	end
 
 	if action == "CastAccepted" then
+		waitingForBite = true
 		setStatus("Waiting for a bite...")
-		subLabel.Text = "Bait is in the water. Stay ready."
+		subLabel.Text = "Stay ready. Bite window is short."
 		refreshRodDurabilityFromEquipped()
 		return
 	end
 
-	if action == "FishHooked" then
-		isReeling = true
-		hookedAggressive = true
-		hookNoiseStrength = 0.85
-		hookPullAlpha = 0
-		emitSplash(1)
-		setStatus("Fish hooked! Click LMB repeatedly to reel it in")
-		subLabel.Text = "Reel fast but manage tension or the line snaps"
-		reelBarFill.Size = UDim2.new(0, 0, 1, 0)
-		tensionFill.Size = UDim2.new(0, 0, 1, 0)
-		tensionLabel.Text = "Tension: low"
+	if action == "BiteStarted" then
+		biteWindowDuration = math.max(0.1, payload.duration or FishingConfig.MINIGAME_WINDOW_SECONDS)
+		beginBiteWindow(payload)
 		return
 	end
 
-	if action == "FightUpdate" then
-		local distance = math.max(0, payload.distance or 0)
-		local maxDistance = math.max(1, payload.maxDistance or 1)
-		local pullRatio = math.clamp(1 - (distance / maxDistance), 0, 1)
-		hookPullAlpha = pullRatio * 0.9
-		reelBarFill.Size = UDim2.new(pullRatio, 0, 1, 0)
+	if action == "MinigameUpdate" then
+				local nowTs = now()
+				local incoming = math.clamp(payload.linePosition or linePosition, 0, 1)
+				local dt = math.max(1 / 240, nowTs - lastServerLineAt)
+				estimatedLineVelocity = math.clamp((incoming - targetLinePosition) / dt, -3, 3)
+				linePosition = incoming
+				targetLinePosition = incoming
+				lastServerLineAt = nowTs
+				lastServerUpdateAt = nowTs
+			if inBiteWindow then
+				local nowTs = now()
+				local dt = 1 / 60
 
-		local tension = math.max(0, payload.tension or 0)
-		local tensionMax = math.max(1, payload.tensionMax or 1)
-		local tensionRatio = math.clamp(tension / tensionMax, 0, 1)
-		tensionFill.Size = UDim2.new(tensionRatio, 0, 1, 0)
-		tensionFill.BackgroundColor3 = Color3.fromRGB(
-			math.floor(155 + (100 * tensionRatio)),
-			math.floor(180 - (95 * tensionRatio)),
-			math.floor(90 - (50 * tensionRatio))
-		)
+				local predicted = targetLinePosition + (estimatedLineVelocity * (nowTs - lastServerLineAt))
+				predicted = math.clamp(predicted, 0, 1)
+				local smoothAlpha = math.clamp(dt * 16, 0, 1)
+				displayLinePosition += (predicted - displayLinePosition) * smoothAlpha
+				lineMarker.Position = UDim2.new(displayLinePosition, 0, 0.5, 0)
 
-		if tensionRatio >= FishingConfig.TENSION_WARNING_RATIO then
-			tensionLabel.Text = "Tension: CRITICAL"
-		elseif tensionRatio >= 0.45 then
-			tensionLabel.Text = "Tension: rising"
-		else
-			tensionLabel.Text = "Tension: stable"
-		end
+				if biteWindowDuration > 0 and biteWindowStartedAt > 0 then
+					local elapsedRatio = math.clamp((nowTs - biteWindowStartedAt) / biteWindowDuration, 0, 1)
+					progressFill.Size = UDim2.new(elapsedRatio, 0, 1, 0)
+				end
 
-		hookNoiseStrength = math.clamp(payload.noiseStrength or 0, 0, 1)
+				if (nowTs - lastServerUpdateAt) > 0.75 and not biteCancelSent then
+					biteCancelSent = true
+					fishingActionRemote:FireServer({ action = "Cancel" })
+					setStatus("Bite interrupted, recast")
+					subLabel.Text = "Server update stalled; try casting again"
+					clearLureVisuals()
+					return
+				end
 
+				if biteWindowStartedAt > 0 and (nowTs - biteWindowStartedAt) > (biteWindowDuration + 1.5) and not biteCancelSent then
+					biteCancelSent = true
+					fishingActionRemote:FireServer({ action = "Cancel" })
+					setStatus("Bite ended, recast")
+					subLabel.Text = "Try another cast"
+					clearLureVisuals()
+					return
+				end
+			end
+		updateMinigameUi(payload.linePosition, payload.timeLeft, biteWindowDuration)
 		if typeof(payload.timeLeft) == "number" then
-			setStatus(string.format("Reel in the fish (%.1fs)", math.max(0, payload.timeLeft)))
+			setStatus(string.format("Control the line (%.1fs)", math.max(0, payload.timeLeft)))
 		end
 		return
 	end
 
-	if action == "Caught" then
-		isReeling = false
-		hookedAggressive = false
-		hookNoiseStrength = 0
-		hookPullAlpha = 1
-		emitSplash(0.6)
-		setStatus(string.format("Caught %s (+%d XP)", payload.fishName or "a fish", payload.xp or 0))
+	if action == "CatchResolved" then
+		endBiteWindow()
+		local zone = payload.zone == "yellow" and "YELLOW" or "GREEN"
+		local sizeLabel = payload.sizeLabel or "Small"
+		setStatus(string.format("%s hit! Caught %s %s (+%d XP)", zone, sizeLabel, payload.fishName or "fish", payload.xp or 0))
 		subLabel.Text = "Tap LMB to arm another cast"
-		task.delay(1.2, clearLureVisuals)
-		return
-	end
-
-	if action == "LineSnapped" then
-		isReeling = false
-		hookedAggressive = false
-		hookNoiseStrength = 0
-		setStatus(payload.reason or "Line snapped")
-		subLabel.Text = "Recast and keep tension lower"
-		clearLureVisuals()
+		hookNoiseStrength = 0.6
+		emitSplash(0.8)
+		task.delay(1.2, function()
+			if not waitingForBite and not inBiteWindow then
+				hookNoiseStrength = 0
+				clearLureVisuals()
+			end
+		end)
 		return
 	end
 
 	if action == "InventoryFull" then
+		endBiteWindow()
 		setStatus("Inventory full. Free a slot before fishing more")
-		isReeling = false
-		hookedAggressive = false
 		clearLureVisuals()
 		return
 	end
 
 	if action == "Escaped" then
+		endBiteWindow()
 		setStatus(payload.reason or "The fish escaped")
 		subLabel.Text = "Tap LMB to arm another cast"
 		clearLureVisuals()
@@ -690,8 +789,16 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		return
 	end
 
-	if isReeling then
-		sendReelInput()
+	if inBiteWindow then
+		if not isHoldingMinigame then
+			isHoldingMinigame = true
+			fishingActionRemote:FireServer({ action = "SetHolding", isHolding = true })
+		end
+		return
+	end
+
+	if waitingForBite then
+		setStatus("Wait for the bite")
 		return
 	end
 
@@ -714,6 +821,14 @@ end)
 
 UserInputService.InputEnded:Connect(function(input)
 	if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+		return
+	end
+
+	if inBiteWindow then
+		if isHoldingMinigame then
+			isHoldingMinigame = false
+			fishingActionRemote:FireServer({ action = "SetHolding", isHolding = false })
+		end
 		return
 	end
 
@@ -763,6 +878,7 @@ UserInputService.InputEnded:Connect(function(input)
 	end
 
 	armedUntil = 0
+	waitingForBite = true
 	setStatus("Cast sent...")
 	subLabel.Text = "Wait for a bite"
 

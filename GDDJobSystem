@@ -1,0 +1,124 @@
+Job Minigame System
+Simple design notes for Fishing, Burglary, and Hacking.
+There are 3 jobs in the game:
+• Fishing
+• Burglary
+• Hacking
+Each job should have its own simple minigame style.
+1. Fishing
+Fishing should feel closer to Fisch so it does not feel too similar to Burglary.
+How the fishing minigame works
+• Player casts the rod
+• Waits for a bite
+• When the fish bites, a bar appears
+• The player must hold and release to control the line themselves
+This is not the same as burglary. The line should not just move side to side by itself.
+Instead:
+• holding changes the line position
+• releasing changes it back
+• player is actively controlling it
+Fishing zones
+• There is a green zone
+• Inside the green zone, there is a smaller yellow zone
+Fishing result
+• Green = successful catch
+• Yellow = successful catch + extra luck
+What luck does
+• better rarity
+• better size
+• better fish outcome
+Luck should not directly add money.
+Rods
+• Fishing rods should lose durability over time
+• When they break, the player must buy a new rod
+Simple fishing summary
+• Player controls the line by holding/releasing
+• Green = catch
+• Yellow = catch + more luck
+2. Burglary
+Burglary is one job, but it can be done in 2 ways:
+• Pickpocketing NPCs
+• Lockpicking houses
+Both should use the same burglary minigame.
+Pickpocketing NPCs
+• No tool required
+• Lower reward
+Lockpicking houses
+• Requires a lockpick
+• Gives better rewards than pickpocketing
+How the burglary minigame works
+• A line/bar moves side to side automatically
+• The player presses to stop it
+Burglary zones
+• There is a green zone
+• Inside the green zone, there is a smaller yellow zone
+Burglary result
+• Green = successful burglary
+• Yellow = successful burglary + extra luck
+What luck does
+Luck should improve the burglary reward roll. It should not directly increase payout.
+This same minigame should be used for:
+• NPC pickpocketing
+• house lockpicking
+Simple burglary summary
+• Bar moves side to side by itself
+• Player presses to stop it
+• Green = success
+• Yellow = success + more luck
+3. Hacking
+Hacking is the third job.
+Hacking tools
+• Hacking chips/tools are one-time use
+• Every hack attempt consumes the chip/tool
+How the hacking minigame works
+Hacking should use a simple memory minigame.
+• Player uses a hacking chip on an ATM
+• A short code, number sequence, or pattern appears on screen for a moment
+• Then it disappears
+• The player must repeat the same sequence in the correct order
+Example
+If the game shows: 3 - 1 - 4 - 2
+Then the player must press: 3, 1, 4, 2
+Hacking result
+• Correct sequence = successful hack
+• Better performance = more luck
+• Wrong sequence = fail
+What “better performance” means
+• no mistakes
+• faster completion
+• cleaner completion
+What luck does
+Luck should improve the hacking reward roll. It should not directly increase payout.
+Simple hacking summary
+• Use a chip
+• Remember the code
+• Repeat it correctly
+• Success gives reward
+• Better performance gives more luck
+• Fail gives nothing and still uses the chip
+Core Reward Rule For All Jobs
+• Success decides if the action works
+• Luck decides how good the reward roll is
+• Luck should only improve reward chances
+• Luck should not directly add money
+Full Simple Summary
+Fishing
+• Player controls the line by holding/releasing
+• Green = catch
+• Yellow = catch + extra luck
+• Rods break over time and must be repurchased
+Burglary
+• Same minigame for both pickpocketing and house lockpicking
+• Pickpocketing NPCs = no tool, lower reward
+• House burglary = needs lockpick, better reward
+• Bar moves side to side automatically
+• Player presses to stop it
+• Green = success
+• Yellow = success + extra luck
+Hacking
+• Uses one-time-use chips/tools
+• Uses a memory minigame
+• Player repeats the code/pattern shown on screen
+• Success = hack works
+• Better performance = more luck
+• Fail = no reward, chip is consumed

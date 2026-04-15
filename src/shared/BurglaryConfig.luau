@@ -6,6 +6,7 @@ BurglaryConfig.LOCKPICK_UNLOCK_LEVEL = 1
 BurglaryConfig.Tags = {
 	Door = "BurglaryDoor",
 	TestDoor = "TestDoor",
+	PickpocketNpc = "PickpocketNpc",
 	Register = "CashRegister",
 	Safe = "Safe",
 	TestSafe = "TestSafe",
@@ -14,78 +15,97 @@ BurglaryConfig.Tags = {
 	MarketHome = "MarketHome",
 }
 
+BurglaryConfig.ActionType = {
+	Pickpocket = "pickpocket",
+	House = "house",
+}
+
 BurglaryConfig.AreaUnlockLevel = {
 	low = 1,
 	middle = 10,
 	high = 20,
 }
 
-BurglaryConfig.CashRegisterPayoutRange = {
-	low = { min = 50, max = 100 },
-	middle = { min = 100, max = 180 },
-	high = { min = 180, max = 300 },
+BurglaryConfig.AreaLuck = {
+	low = 0.2,
+	middle = 0.45,
+	high = 0.75,
 }
 
-BurglaryConfig.HousePayoutRange = {
-	low = { min = 200, max = 400 },
-	middle = { min = 400, max = 1000 },
-	high = { min = 1000, max = 2000 },
+BurglaryConfig.Cooldowns = {
+	pickpocketSeconds = 24,
+	houseSeconds = 18,
 }
-
-BurglaryConfig.HOUSE_ACCESS_SECONDS = 120
-BurglaryConfig.DOOR_COOLDOWN_SECONDS = 20
-BurglaryConfig.SAFE_COOLDOWN_SECONDS = 45
-BurglaryConfig.REGISTER_COOLDOWN_SECONDS = 35
-BurglaryConfig.SAFE_BURGLAR_OPEN_SECONDS = 20
-BurglaryConfig.SAFE_MAX_ITEM_TYPES_STOLEN = 3
-BurglaryConfig.REGISTER_MAX_MONEY_MULTIPLIER = 3
-BurglaryConfig.REGISTER_STARTING_FILL_FRACTION = 0.6
-BurglaryConfig.REGISTER_REFILL_SECONDS = 45
-BurglaryConfig.REGISTER_REFILL_FRACTION = 0.2
 
 BurglaryConfig.XP = {
-	LockpickHouse = 35,
-	LootSafe = 45,
-	LootRegister = 30,
-	Pickpocket = 25,
+	pickpocket = 24,
+	house = 40,
 }
 
-BurglaryConfig.PICKPOCKET_UNLOCK_LEVEL = 5
-BurglaryConfig.PICKPOCKET_COOLDOWN_SECONDS = 30
-BurglaryConfig.PICKPOCKET_MAX_ITEMS = 2
-BurglaryConfig.PICKPOCKET_SUCCESS_RATE = 0.65
-BurglaryConfig.PICKPOCKET_CASH_RANGE = { min = 50, max = 150 }
-
-BurglaryConfig.ActionSuccessChanceByArea = {
-	door = {
-		low = 0.82,
-		middle = 0.72,
-		high = 0.62,
+BurglaryConfig.Minigame = {
+	durationSeconds = 3.2,
+	updateRate = 0.06,
+	greenMinSize = 0.2,
+	greenMaxSize = 0.32,
+	yellowRatio = 0.32,
+	lineSpeedByAction = {
+		pickpocket = 0.95,
+		house = 1.05,
 	},
-	safe = {
-		low = 0.74,
-		middle = 0.64,
-		high = 0.54,
-	},
-	register = {
-		low = 0.88,
-		middle = 0.78,
-		high = 0.68,
-	},
+	yellowLuckBonus = 1.05,
+	greenLuckBonus = 0.35,
 }
 
-BurglaryConfig.LUCK_BONUS_PER_LEVEL = 0.007
-BurglaryConfig.MAX_LUCK_BONUS = 0.30
-BurglaryConfig.MIN_SUCCESS_CHANCE = 0.10
-BurglaryConfig.MAX_SUCCESS_CHANCE = 0.98
+BurglaryConfig.PickpocketUnlockLevel = 1
 
-BurglaryConfig.TEST_SAFE_OWNER_USER_ID = 123456789
-BurglaryConfig.TEST_SAFE_OWNER_NAME = "testsafe"
+BurglaryConfig.RewardTiersByAction = {
+	pickpocket = {
+		low = {
+			{ id = "scraps", weight = 44, money = 60 },
+			{ id = "wallet", weight = 30, money = 85 },
+			{ id = "cleanlift", weight = 18, money = 115 },
+			{ id = "jackpot", weight = 8, money = 150 },
+		},
+		middle = {
+			{ id = "scraps", weight = 44, money = 85 },
+			{ id = "wallet", weight = 30, money = 120 },
+			{ id = "cleanlift", weight = 18, money = 165 },
+			{ id = "jackpot", weight = 8, money = 220 },
+		},
+		high = {
+			{ id = "scraps", weight = 44, money = 120 },
+			{ id = "wallet", weight = 30, money = 170 },
+			{ id = "cleanlift", weight = 18, money = 225 },
+			{ id = "jackpot", weight = 8, money = 300 },
+		},
+	},
+	house = {
+		low = {
+			{ id = "drawers", weight = 42, money = 180 },
+			{ id = "nightstand", weight = 30, money = 240 },
+			{ id = "stash", weight = 20, money = 330 },
+			{ id = "haul", weight = 8, money = 430 },
+		},
+		middle = {
+			{ id = "drawers", weight = 42, money = 260 },
+			{ id = "nightstand", weight = 30, money = 360 },
+			{ id = "stash", weight = 20, money = 500 },
+			{ id = "haul", weight = 8, money = 680 },
+		},
+		high = {
+			{ id = "drawers", weight = 42, money = 360 },
+			{ id = "nightstand", weight = 30, money = 500 },
+			{ id = "stash", weight = 20, money = 720 },
+			{ id = "haul", weight = 8, money = 950 },
+		},
+	},
+}
 
 function BurglaryConfig.normalizeAreaType(value)
 	if typeof(value) ~= "string" then
 		return "low"
 	end
+
 	local folded = string.lower(value)
 	if folded == "mid" then
 		return "middle"
@@ -96,6 +116,7 @@ function BurglaryConfig.normalizeAreaType(value)
 	if BurglaryConfig.AreaUnlockLevel[folded] then
 		return folded
 	end
+
 	return "low"
 end
 
@@ -103,25 +124,92 @@ function BurglaryConfig.getAreaUnlockLevel(areaType)
 	return BurglaryConfig.AreaUnlockLevel[BurglaryConfig.normalizeAreaType(areaType)] or 1
 end
 
-function BurglaryConfig.getCashRange(areaType)
-	return BurglaryConfig.CashRegisterPayoutRange[BurglaryConfig.normalizeAreaType(areaType)]
-		or BurglaryConfig.CashRegisterPayoutRange.low
+function BurglaryConfig.isInZone(position, center, size)
+	if typeof(position) ~= "number" then
+		return false
+	end
+	local half = (size or 0) * 0.5
+	return math.abs(position - (center or 0.5)) <= half
 end
 
-function BurglaryConfig.getHouseRange(areaType)
-	return BurglaryConfig.HousePayoutRange[BurglaryConfig.normalizeAreaType(areaType)]
-		or BurglaryConfig.HousePayoutRange.low
+function BurglaryConfig.getLineSpeed(actionType)
+	local key = typeof(actionType) == "string" and string.lower(actionType) or BurglaryConfig.ActionType.Pickpocket
+	local speed = BurglaryConfig.Minigame.lineSpeedByAction[key]
+	if typeof(speed) ~= "number" then
+		return 1
+	end
+	return speed
 end
 
-function BurglaryConfig.getActionSuccessChance(actionType, areaType, level)
+function BurglaryConfig.buildStopZones(rng)
+	local randomSource = typeof(rng) == "Random" and rng or Random.new()
+	local minigame = BurglaryConfig.Minigame
+
+	local greenSize = randomSource:NextNumber(minigame.greenMinSize, minigame.greenMaxSize)
+	local greenHalf = greenSize * 0.5
+	local greenCenter = randomSource:NextNumber(greenHalf, 1 - greenHalf)
+
+	local yellowSize = greenSize * minigame.yellowRatio
+	local yellowHalf = yellowSize * 0.5
+	local offsetRange = math.max(0, greenHalf - yellowHalf)
+	local yellowCenter = greenCenter + randomSource:NextNumber(-offsetRange, offsetRange)
+	yellowCenter = math.clamp(yellowCenter, yellowHalf, 1 - yellowHalf)
+
+	return {
+		greenCenter = greenCenter,
+		greenSize = greenSize,
+		yellowCenter = yellowCenter,
+		yellowSize = yellowSize,
+	}
+end
+
+local function weightedRoll(entries, rng)
+	local randomSource = typeof(rng) == "Random" and rng or Random.new()
+	local totalWeight = 0
+
+	for _, entry in ipairs(entries) do
+		totalWeight += math.max(1, math.floor(entry.weight + 0.5))
+	end
+
+	local pick = randomSource:NextInteger(1, math.max(1, totalWeight))
+	local running = 0
+	for _, entry in ipairs(entries) do
+		running += math.max(1, math.floor(entry.weight + 0.5))
+		if pick <= running then
+			return entry
+		end
+	end
+
+	return entries[1]
+end
+
+function BurglaryConfig.rollReward(actionType, areaType, luckBonus, rng)
+	local actionKey = typeof(actionType) == "string" and string.lower(actionType) or BurglaryConfig.ActionType.Pickpocket
 	local normalizedArea = BurglaryConfig.normalizeAreaType(areaType)
-	local actionKey = typeof(actionType) == "string" and string.lower(actionType) or "door"
-	local byArea = BurglaryConfig.ActionSuccessChanceByArea[actionKey] or BurglaryConfig.ActionSuccessChanceByArea.door
-	local baseChance = byArea[normalizedArea] or byArea.low or 0.5
+	local randomSource = typeof(rng) == "Random" and rng or Random.new()
 
-	local numericLevel = typeof(level) == "number" and math.max(1, math.floor(level)) or 1
-	local bonus = math.min(BurglaryConfig.MAX_LUCK_BONUS, math.max(0, numericLevel - 1) * BurglaryConfig.LUCK_BONUS_PER_LEVEL)
-	return math.clamp(baseChance + bonus, BurglaryConfig.MIN_SUCCESS_CHANCE, BurglaryConfig.MAX_SUCCESS_CHANCE)
+	local actionTable = BurglaryConfig.RewardTiersByAction[actionKey] or BurglaryConfig.RewardTiersByAction.pickpocket
+	local tiers = actionTable[normalizedArea] or actionTable.low
+
+	luckBonus = typeof(luckBonus) == "number" and luckBonus or 0
+	local areaLuck = BurglaryConfig.AreaLuck[normalizedArea] or 0
+	local luckScore = math.max(0, areaLuck + luckBonus)
+
+	local weighted = {}
+	for idx, tier in ipairs(tiers) do
+		local shiftedWeight = tier.weight * ((1 + (luckScore * 0.25)) ^ (idx - 1))
+		table.insert(weighted, {
+			id = tier.id,
+			money = tier.money,
+			weight = shiftedWeight,
+		})
+	end
+
+	local picked = weightedRoll(weighted, randomSource)
+	return {
+		tierId = picked and picked.id or "scraps",
+		money = picked and picked.money or 0,
+	}
 end
 
 return BurglaryConfig

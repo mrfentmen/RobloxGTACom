@@ -14,13 +14,6 @@ HackingConfig.AreaUnlockLevel = {
 	bank = 40,
 }
 
-HackingConfig.CashPayoutRange = {
-	low = { min = 400, max = 800 },
-	middle = { min = 1200, max = 1800 },
-	high = { min = 2000, max = 3500 },
-	bank = { min = 6000, max = 11000 },
-}
-
 HackingConfig.AllowedToolsByArea = {
 	low = { "hackchip", "signalbooster", "decryptor", "quantumspike", "ultimatedeck" },
 	middle = { "signalbooster", "decryptor", "quantumspike", "ultimatedeck" },
@@ -38,17 +31,52 @@ HackingConfig.ToolDisplayNameByItemId = {
 
 HackingConfig.ATM_COOLDOWN_SECONDS = 35
 
-HackingConfig.SuccessChanceByArea = {
-	low = 0.88,
-	middle = 0.75,
-	high = 0.62,
-	bank = 0.48,
+HackingConfig.Minigame = {
+	revealSeconds = 2.1,
+	inputWindowSecondsByArea = {
+		low = 9.0,
+		middle = 8.0,
+		high = 7.0,
+		bank = 6.0,
+	},
+	sequenceLengthByArea = {
+		low = 4,
+		middle = 5,
+		high = 6,
+		bank = 7,
+	},
+	digitMin = 1,
+	digitMax = 4,
 }
 
-HackingConfig.LUCK_BONUS_PER_LEVEL = 0.0065
-HackingConfig.MAX_LUCK_BONUS = 0.35
-HackingConfig.MIN_SUCCESS_CHANCE = 0.05
-HackingConfig.MAX_SUCCESS_CHANCE = 0.98
+HackingConfig.ToolsAreConsumable = true
+
+HackingConfig.RewardTiersByArea = {
+	low = {
+		{ id = "crumbs", money = 450, weight = 46 },
+		{ id = "cache", money = 620, weight = 34 },
+		{ id = "vault", money = 820, weight = 16 },
+		{ id = "jackpot", money = 1050, weight = 4 },
+	},
+	middle = {
+		{ id = "crumbs", money = 1150, weight = 44 },
+		{ id = "cache", money = 1500, weight = 34 },
+		{ id = "vault", money = 1900, weight = 17 },
+		{ id = "jackpot", money = 2450, weight = 5 },
+	},
+	high = {
+		{ id = "crumbs", money = 1850, weight = 42 },
+		{ id = "cache", money = 2500, weight = 34 },
+		{ id = "vault", money = 3350, weight = 18 },
+		{ id = "jackpot", money = 4350, weight = 6 },
+	},
+	bank = {
+		{ id = "crumbs", money = 5600, weight = 40 },
+		{ id = "cache", money = 7600, weight = 34 },
+		{ id = "vault", money = 9800, weight = 19 },
+		{ id = "jackpot", money = 12600, weight = 7 },
+	},
+}
 
 HackingConfig.XP = {
 	HackATM = 35,
@@ -77,11 +105,6 @@ end
 
 function HackingConfig.getAreaUnlockLevel(areaType)
 	return HackingConfig.AreaUnlockLevel[HackingConfig.normalizeAreaType(areaType)] or 1
-end
-
-function HackingConfig.getCashRange(areaType)
-	return HackingConfig.CashPayoutRange[HackingConfig.normalizeAreaType(areaType)]
-		or HackingConfig.CashPayoutRange.low
 end
 
 function HackingConfig.getAllowedToolItemIds(areaType)
@@ -124,13 +147,56 @@ function HackingConfig.getATMLabel(areaType)
 	return "Low-Class ATM"
 end
 
-function HackingConfig.getHackSuccessChance(areaType, level)
-	local normalizedArea = HackingConfig.normalizeAreaType(areaType)
-	local baseChance = HackingConfig.SuccessChanceByArea[normalizedArea] or HackingConfig.SuccessChanceByArea.low or 0.5
+function HackingConfig.getSequenceLength(areaType)
+	local normalized = HackingConfig.normalizeAreaType(areaType)
+	return HackingConfig.Minigame.sequenceLengthByArea[normalized] or HackingConfig.Minigame.sequenceLengthByArea.low
+end
 
-	local numericLevel = typeof(level) == "number" and math.max(1, math.floor(level)) or 1
-	local bonus = math.min(HackingConfig.MAX_LUCK_BONUS, math.max(0, numericLevel - 1) * HackingConfig.LUCK_BONUS_PER_LEVEL)
-	return math.clamp(baseChance + bonus, HackingConfig.MIN_SUCCESS_CHANCE, HackingConfig.MAX_SUCCESS_CHANCE)
+function HackingConfig.getInputWindowSeconds(areaType)
+	local normalized = HackingConfig.normalizeAreaType(areaType)
+	return HackingConfig.Minigame.inputWindowSecondsByArea[normalized] or HackingConfig.Minigame.inputWindowSecondsByArea.low
+end
+
+local function buildLuckShiftedWeights(tiers, luckBonus)
+	local shifted = {}
+	local n = #tiers
+	for i, tier in ipairs(tiers) do
+		local rank01 = n > 1 and ((i - 1) / (n - 1)) or 0
+		local multiplier = 1 + ((rank01 - 0.5) * 0.9 * luckBonus)
+		shifted[i] = math.max(1, math.floor((tier.weight or 1) * multiplier + 0.5))
+	end
+	return shifted
+end
+
+function HackingConfig.rollReward(areaType, luckBonus, rng)
+	local normalized = HackingConfig.normalizeAreaType(areaType)
+	local tiers = HackingConfig.RewardTiersByArea[normalized] or HackingConfig.RewardTiersByArea.low
+	luckBonus = math.clamp(tonumber(luckBonus) or 0, 0, 1)
+	rng = rng or Random.new()
+
+	local weights = buildLuckShiftedWeights(tiers, luckBonus)
+	local totalWeight = 0
+	for _, weight in ipairs(weights) do
+		totalWeight += weight
+	end
+
+	local roll = rng:NextInteger(1, math.max(1, totalWeight))
+	local running = 0
+	for index, tier in ipairs(tiers) do
+		running += weights[index]
+		if roll <= running then
+			return {
+				tierId = tier.id,
+				money = tier.money,
+			}
+		end
+	end
+
+	local fallback = tiers[#tiers]
+	return {
+		tierId = fallback.id,
+		money = fallback.money,
+	}
 end
 
 return HackingConfig

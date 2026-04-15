@@ -1,10 +1,12 @@
 # Burglary Mechanics Setup and Usage
 
-This document explains how burglary is configured and how to use it in-game based on the current scripts.
+This document explains the GDD-based burglary minigame system and how to set it up in-game.
 
 ## Files involved
 - src/shared/BurglaryConfig.luau
+- src/shared/BurglaryRemotes.luau
 - src/server/BurglaryService.luau
+- src/client/Burglary.client.luau
 - src/server/InventoryService.luau
 - src/server/JobService.luau
 - src/shared/JobConfig.luau
@@ -12,313 +14,259 @@ This document explains how burglary is configured and how to use it in-game base
 
 ## 1. Core concept
 
-Burglary supports:
-- Picking house locks
-- Stealing from player safes
-- Robbing cash registers
-- Pickpocketing other players
+The burglary system uses a unified **stop-bar minigame** for two burglary actions:
+1. **House lockpicking** (using lockpicks on doors)
+2. **NPC pickpocketing** (stealing from NPCs, no tools required)
+
+Both actions use the same minigame mechanic:
+- A line moves horizontally across a stop-bar
+- Player clicks to stop the line
+- If the line lands in the green zone: **success** (rewards money and XP)
+- If the line lands in the yellow zone (nested inside green): **success with luck bonus** (better rewards)
+- If the line lands outside green: **failure** (no rewards, lockpick still consumed for doors)
 
 Lockpick use:
-- Door, safe, and register actions consume 1 lockpick.
-- Pickpocket does not consume lockpicks.
+- House lockpicking consumes 1 lockpick per attempt
+- NPC pickpocketing does not consume lockpicks
 
 ## 2. Required item setup
 
 Lockpick item id:
-- lockpick
+- `lockpick`
 
 Added in inventory config as:
-- category burglary
-- maxStack 20
+- category: burglary
+- maxStack: 20
 
-If players need lockpicks for testing now, grant them through your existing debug flow.
+For testing, grant lockpicks through your debug flow. Players need at least 1 lockpick in inventory to attempt house lockpicking.
 
-Lockpick usage rules:
-- The thief must carry at least 1 lockpick
-- The lockpick must be equipped in hand for burglary actions
-- If missing/not equipped, a UI notice is shown (for example: "You need a lockpick" or "Equip your lockpick first")
+Lockpick usage rules (house doors only):
+- The player must carry at least 1 lockpick
+- The lockpick is consumed on the attempt (success or failure)
+- If missing, a validation error blocks the minigame start
 
-## 3. House and target setup in Studio
+## 3. House target setup in Studio
 
 ### Burglary doors
 Mark doors using either:
-- CollectionService tag BurglaryDoor
-or
-- Attribute IsBurglaryDoor = true
-
-For ownerless testing doors, you can also use:
-- CollectionService tag TestDoor
-
-If your door uses a separate open/close script with a ProximityPrompt, tag that Script with:
-- OpenDoorScript
-
-If the property is claim-required, add a separate script and tag it:
-- RentOrPurchaseScript
+- CollectionService tag `BurglaryDoor`
+- or Attribute `IsBurglaryDoor = true`
 
 Optional attributes:
-- BurglaryHouseId (string or number)
-- BurglaryAreaType = low | middle | high
-- owner or OwnerUserId = player owner user id
-- OwnerName = player owner name
+- `BurglaryAreaType`: One of `low`, `middle`, or `high` (determines reward tier)
+- `OwnerUserId`: Player user ID of the door owner (if set, owner skips minigame)
 
 Owner behavior:
-- If the triggering player matches the configured owner, the door grants house access immediately
-- Owners do not need a lockpick for their own door
-- Owners do not trigger burglary payout, XP, or burglary cooldown on their own door
+- If the triggering player matches the configured owner, the door grants instant success (no minigame)
+- Owners receive no payout, no XP, and no cooldown on their own door
 
-OpenDoorScript behavior:
-- On owner-configured doors, tagged OpenDoorScript handlers are ownership-gated
-- Non-owners cannot use the open prompt unless they have active house access from a successful lockpick
-- If no owner is configured, the door script behavior is left unchanged
-- If RequirePurchaseForOwnership = true and no owner is set yet, non-owners are blocked until rented/purchased (unless lockpick house access is active)
+## 4. NPC pickpocket targets
 
-Current rule:
-- Non-test doors are treated as claim-required for opening. If not owned, they stay locked until claimed.
-
-TestDoor ownership behavior:
-- TestDoor is always treated as ownerless
-- TestDoor ignores owner/OwnerUserId/OwnerName attributes for access gating
-- TestDoor is excluded from rent/purchase ownership claiming
-- TestDoor bypasses ownership gating for OpenDoorScript handling
-
-RentOrPurchaseScript placeholder behavior:
-- Marks the property and linked burglary objects as claim-required
-- Adds/uses a RentOrPurchasePrompt so players can claim the property
-- On claim, sets owner/OwnerUserId/OwnerName on the property and linked doors/safes/registers
-- Current version is placeholder only (no payment transaction yet)
-
-### Safes
-Safes are detected via CollectionService tag Safe.
-
-For local testing, you can also use tag TestSafe.
-
-TestSafe ownership behavior:
-- TestSafe uses fixed sentinel ownership for test registration:
-  - OwnerName = testsafe
-  - OwnerUserId / owner = 123456789
-- TestSafe does not use normal Open Safe prompt
-- Use the burglary safe flow (Rob Safe) to interact with TestSafe during tests
-- TestSafe is excluded from rent/purchase ownership claiming
-
-Optional attributes for burglary gating:
-- BurglaryHouseId
-- BurglaryAreaType
-
-Important:
-- Safe theft targets player-owned safe storage.
-- Safe owner must be identified (owner or OwnerUserId attribute).
-- If RequirePurchaseForOwnership = true and safe has no owner, opening is blocked until claimed via RentOrPurchaseScript flow.
-
-Current rule:
-- Non-test safes require ownership claim before opening. Unowned non-test safes cannot be opened via first-use auto-claim.
-
-### Cash registers
-Mark registers using either:
-- CollectionService tag CashRegister
-or
-- Attribute IsCashRegister = true
-or
-- Part name cashregister or register
+### NPC setup
+Mark NPCs using either:
+- CollectionService tag `PickpocketNpc`
+- or Attribute `IsPickpocketNpc = true`
 
 Optional attributes:
-- BurglaryHouseId
-- BurglaryAreaType
+- `BurglaryAreaType`: One of `low`, `middle`, or `high` (determines reward tier)
 
-## 4. Level gating and area unlocks
+NPC behavior:
+- Proximity check: Player must be within 10 studs of the NPC
+- No tools required: Pickpocket attempt works with empty hands
+- Prompts appear as: "Pickpocket [NpcName]"
 
-Configured in BurglaryConfig:
-- low unlock at level 1 (locks, registers, pickpocket appears but not usable)
-- level 5 unlock pickpocket feature
-- middle unlock at level 10 (high-value stores)
-- high unlock at level 20 (premium areas)
+## 5. Level gating and area unlocks
 
-Player level is read from JobService for job id burglary.
+Configured in `BurglaryConfig`:
+- Level 1: Unlock `low` area (doors, pickpockets)
+- Level 5: Pickpocket feature becomes usable
+- Level 10: Unlock `middle` area (higher-value targets)
+- Level 20: Unlock `high` area (premium targets)
 
-## 4.1 Burglary luck and fail chance
+Player level is read from JobService for job id `burglary`.
 
-Lockpick actions now use a luck-based success roll:
-- Door lockpick
-- Safe crack
-- Register crack
+## 6. Minigame mechanics
 
-Configured in `src/shared/BurglaryConfig.luau`:
-- `ActionSuccessChanceByArea`
-- `LUCK_BONUS_PER_LEVEL`
-- `MAX_LUCK_BONUS`
-- `MIN_SUCCESS_CHANCE`
-- `MAX_SUCCESS_CHANCE`
+### Minigame duration and speed
 
-Formula used by the server:
-- `baseChance = ActionSuccessChanceByArea[actionType][areaType]`
-- `bonus = min(MAX_LUCK_BONUS, max(0, level - 1) * LUCK_BONUS_PER_LEVEL)`
-- `finalChance = clamp(baseChance + bonus, MIN_SUCCESS_CHANCE, MAX_SUCCESS_CHANCE)`
+Configured in `BurglaryConfig.Minigame`:
+- `durationSeconds`: 3.2 seconds total (configurable)
+- `updateRate`: 0.06 seconds between client updates
+- `lineSpeedByAction`: Line speed varies by action type
+  - `pickpocket`: 0.95 (slower, easier)
+  - `house`: 1.05 (faster, harder)
 
-Result:
-- Roll succeeds if random <= `finalChance`.
-- On failure, the action fails and no loot/access is granted.
-- Lockpick is still consumed on the attempt.
+### Zone generation
 
-## 5. Runtime prompts and flow
+For each minigame attempt:
+- A random **green zone** is generated (success zone)
+  - Size: random between `greenMinSize` (0.2) and `greenMaxSize` (0.32)
+  - Position: random anywhere on the stop-bar
+- A random **yellow zone** is generated inside the green zone (luck bonus zone)
+  - Size: `greenSize * yellowRatio` (0.32 ratio by default)
+  - Position: randomly placed within green zone, but constrained to not overflow
 
-### Door prompt
-Prompt:
-- Pick Lock
+### Stopping the line
 
+The player clicks LMB (left mouse button) to stop the line mid-animation.
+
+Success outcomes (by zone):
+- **Green zone only**: Successful harvest. Money and XP awarded.
+- **Yellow zone**: Successful harvest **with luck bonus**. Better rewards granted (higher tier rolls).
+- **Outside green zone**: Failure. No rewards. Lockpick is still consumed (doors only).
+
+### Luck impact on rewards
+
+Luck bonus affects the **reward tier roll**, not the base success rate.
+
+When stopping in yellow zone:
+- Luck multiplier = 1.05x
+- Rewards roll upward in tier distribution (more high-value tiers)
+
+When stopping in green zone (not yellow):
+- Luck multiplier = 0.35x
+- Standard tier distribution
+
+Example:
+- Pickpocket in low area, yellow zone: Higher chance of jackpot tier vs scraps tier
+- House in high area, green zone: Lower chance of haul tier vs drawers tier
+
+## 7. Reward tiers by action type
+
+### Pickpocket rewards
+Tiers (in order of value): scraps → wallet → cleanlift → jackpot
+
+Base money values (scaled by area luck):
+- `low` area: scraps=60, wallet=85, cleanlift=115, jackpot=150
+- `middle` area: scraps=85, wallet=120, cleanlift=165, jackpot=220
+- `high` area: scraps=120, wallet=170, cleanlift=225, jackpot=300
+
+### House lockpicking rewards
+Tiers (in order of value): drawers → nightstand → stash → haul
+
+Base money values (scaled by area luck):
+- `low` area: drawers=180, nightstand=260, stash=330, haul=430
+- `middle` area: drawers=260, nightstand=360, stash=500, haul=680
+- `high` area: drawers=360, nightstand=500, stash=720, haul=950
+
+XP is awarded per action (configurable by action type and area type).
+
+## 8. Cooldowns
+
+Each action type has a cooldown to prevent rapid spam:
+- House lockpicking cooldown: Cooldown per door (configurable, default ~5 seconds)
+- NPC pickpocketcooldown: Cooldown per NPC (configurable, default ~5 seconds)
+
+After a cooldown expires, the next attempt on that target is allowed.
+
+## 9. Client HUD (Burglary.client.luau)
+
+The client displays a minigame UI when a burglary attempt starts:
+
+**HUD Components:**
+- **Stop-bar frame** (centered near bottom of screen, 360×146 px)
+- **Green zone** (green-colored region showing success zone)
+- **Yellow zone** (gold-colored region nested inside green, showing luck bonus zone)
+- **Moving line** (white vertical line that sweeps left-right)
+- **Progress bar** (grey fill showing time elapsed)
+- **Instruction text** ("Click to stop the line")
+
+**Behavior:**
+- HUD appears when minigame starts
+- Line animates smoothly left-right based on server state
+- Player clicks LMB to stop
+- HUD hides when result is resolved
+
+## 10. Server flow (BurglaryService.luau)
+
+### Action initiation
+Player presses prompt (door or NPC):
+1. Server validates: level gate, item requirements, cooldown, proximity
+2. If valid: starts minigame session
+3. If invalid: sends "StartDenied" event to client with reason
+
+### Minigame session
+While minigame is active:
+1. Server updates line position every frame (Heartbeat loop)
+2. Server sends MinigameUpdate every 0.06 seconds to client
+3. Client displays animated line based on updates
+4. Player can click LMB anytime during the window
+
+### Stopping
+When player clicks LMB:
+1. Client sends "Stop" action to server
+2. Server checks: is linePosition in green zone?
+   - If **yes, in green**: Check if also in yellow for luck bonus
+     - If in yellow: Resolve success with luck bonus (1.05x multiplier)
+     - If not in yellow: Resolve success with standard multiplier (0.35x)
+   - If **no**: Resolve failure (no rewards)
+3. Minigame session ends
+
+### Resolution
 On success:
-- Consumes 1 lockpick
-- Grants temporary house access for configured duration
-- Gives house cash payout (with burglary level bonus)
-- Grants burglary XP
+- Roll reward tier using weighted distribution (boosted by luck)
+- Add money to player wallet
+- Grant burglary XP (scaled by area type)
+- Set action cooldown
+- Send "Resolved" event to client
 
 On failure:
-- Consumes 1 lockpick
-- No house access is granted
-- Door cooldown still applies
+- No rewards granted
+- Lockpick consumed (doors only)
+- Set action cooldown
+- Send "Failed" event to client with reason
 
-If the player is the configured owner of that door:
-- No lockpick is consumed
-- No burglary cash or XP is awarded
-- The door simply grants normal house access
+## 11. Configuration tuning (BurglaryConfig.luau)
 
-### Safe prompt
-Prompt:
-- Rob Safe
+To adjust burglary difficulty and rewards, edit these values in `src/shared/BurglaryConfig.luau`:
 
-On success:
-- Consumes 1 lockpick
-- Steals up to configured item types from safe owner storage
-- Transfers stolen items into thief carried inventory
-- Grants burglary XP when items are stolen
-- Opens safe UI for the thief for a short post-break-in window
+### Minigame timing
+- `Minigame.durationSeconds`: How long the stop-bar runs (default 3.2)
+  - Increase for easier play, decrease for harder
+- `Minigame.lineSpeedByAction`: Speed multiplier for line animation per action
+  - `pickpocket: 0.95` (slower line, easier to stop in green)
+  - `house: 1.05` (faster line, harder to stop in green)
 
-On failure:
-- Consumes 1 lockpick
-- No safe theft/open occurs
-- Safe cooldown still applies
+### Zone geometry
+- `Minigame.greenMinSize` / `greenMaxSize`: Green zone size range (default 0.2-0.32)
+  - Larger = easier to hit
+- `Minigame.yellowRatio`: Yellow zone size as fraction of green (default 0.32, ~1/3 of green)
+  - Increase for bigger luck bonus zone
 
-### Register prompt
-Prompt:
-- Rob Register
+### Luck multipliers
+- `Minigame.yellowLuckBonus`: Multiplier when stopping in yellow zone (default 1.05)
+- `Minigame.greenLuckBonus`: Multiplier when stopping in green (not yellow) zone (default 0.35)
 
-On success:
-- Consumes 1 lockpick
-- Withdraws money from that register's stored balance (with burglary level bonus)
-- Grants burglary XP
+### Reward tiers
+Edit `RewardTiersByAction` to adjust reward amounts by area type and tier:
+- Increase values to make burglary more lucrative
+- Decrease values to make it less rewarding
 
-On failure:
-- Consumes 1 lockpick
-- No register payout is granted
-- Register cooldown still applies
+### XP rewards
+Edit values in `Minigame.XpByActionAndArea` to adjust how much burglary XP each action/area grants.
 
-Register money behavior:
-- Registers now store cash in RegisterMoney attribute
-- Max money is area-based and stored in RegisterMaxMoney
-- If a register is empty, robbery returns nothing until it refills
-- Registers refill automatically over time based on BurglaryAreaType
+## 12. Quick troubleshooting
 
-### Pickpocket prompt
-Prompt:
-- Pickpocket [PlayerName]
+**Minigame doesn't start:**
+- Verify player meets level requirement (level 1+ for low areas, level 20+ for high areas)
+- Verify player has lockpick in inventory (for house doors)
+- Check console for "StartDenied" rejection reason
 
-On success (65% success rate):
-- **No lockpick consumed** (free action, just cooldown)
-- Steals 1-3 random item types from victim's inventory (up to 2 item types max)
-- Steals $50-$150 from victim's wallet
-- Grants thief burglary XP
-- Applies burglary level bonus to stolen cash
+**Line animation looks broken:**
+- Verify `Minigame.updateRate` and `durationSeconds` are reasonable (0.06 and 3.2 default)
+- Verify client is receiving MinigameUpdate events every 0.06 seconds
 
-On failure (35% chance):
-- Nothing stolen but cooldown still applies
-- Victim receives no notification
+**Pickpocket prompts don't appear:**
+- Verify NPCs have tag `PickpocketNpc` or attribute `IsPickpocketNpc = true`
+- Verify player is within 10 studs of NPC
+- Verify player meets level requirement (level 5+ for low areas)
 
-Gating:
-- Requires level 5+ in burglary (unlocks mid-game)
+**Door prompts don't appear:**
+- Verify doors have tag `BurglaryDoor` or attribute `IsBurglaryDoor = true`
+- Verify player is within 14 studs of door
+- Verify player meets level requirement for area type
 
-Victim targeting:
-- Proximity-based (within 6 studs of victim)
-- Requires line of sight
-- Can only pickpocket other players (not self)
-- The prompt is hidden on your own character
-- Victim is identified by their character HumanoidRootPart
-- Pickpocket is disabled while the target is downed, so revive/carry/stomp prompts take precedence
-
-## 6. Payout and bonus rules
-
-Burglary base ranges are in BurglaryConfig:
-- Register:
-  - low 50-100
-  - middle 100-180
-  - high 180-300
-- House lockpick cash:
-  - low 200-400
-  - middle 400-1000
-  - high 1000-2000
-
-Final cash = base roll with JobConfig burglary payout bonus applied.
-
-Register payout note:
-- A payout roll is still area-based, but final amount cannot exceed the register's current stored money.
-
-## 7. Cooldowns and anti-spam
-
-Per-instance cooldowns are applied for:
-- Doors
-- Safes
-- Registers
-
-Per-player-pair cooldown for:
-- Pickpocket (between pickpocketer and victim pair): 30 seconds
-  - Same player pair can't attempt pickpocket again until cooldown expires
-  - Cooldown applied on both success and failure
-
-House access is time-limited and keyed by house id per player.
-
-## 8. Burglary XP
-
-XP values are configured in BurglaryConfig:
-- LockpickHouse
-- Loot Safe
-- LootRegister
-- Pickpocket
-
-XP is granted through JobService.AddXp(player, burglary, amount).
-
-## 9. Troubleshooting
-
-If prompt does not appear (doors/safes/registers):
-- Verify tag or attribute is set correctly
-- Verify the instance has or resolves to a BasePart for prompt parent
-
-If action fails silently (doors/safes/registers):
-- Player may have no lockpick
-- Player level may be below area requirement
-- House access may be missing for linked interior targets
-- Target may be on cooldown
-- Register may be empty and waiting to refill
-
-If pickpocket prompt doesn't appear on other players:
-- Verify pickpocketer is level 5+ in burglary
-- Verify victim player is in game and has character loaded
-- Ensure line of sight between pickpocketer and victim (no walls blocking)
-- Check distance is within 6 studs
-- Check that the target is not downed; downed players use revive/carry/stomp prompts instead
-
-If pickpocket always fails:
-- Normal: 35% failure rate (keep trying or wait for next victim)
-- Check if cooldown is active between same player pair (30 seconds)
-- Verify victim has inventory items (can't steal from empty inventory)
-- Safe owner may be missing or offline
-- Inventory may be full for stolen items
-
-## 10. Tuning checklist
-
-Tune values in src/shared/BurglaryConfig.luau:
-- Access duration
-- Per-target cooldowns
-- Safe max item types stolen
-- XP per action
-- Area payout ranges
-- Register refill timing and refill fraction
-- Register max-money multiplier and starting fill fraction
-
-Tune job scaling in src/shared/JobConfig.luau if needed.
+**Rewards seem off:**
+- Check `RewardTiersByAction` values in BurglaryConfig
+- Verify area type is set correctly on doors/NPCs (determines tier levels)
+- Check if luck multiplier is boosting as expected

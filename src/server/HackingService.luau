@@ -1,7 +1,9 @@
 local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
 
 local HackingConfig = require(ReplicatedStorage.Shared.HackingConfig)
+local HackingRemotes = require(ReplicatedStorage.Shared.HackingRemotes)
 local JobConfig = require(ReplicatedStorage.Shared.JobConfig)
 local InventoryService = require(script.Parent.InventoryService)
 local MoneyService = require(script.Parent.MoneyService)
@@ -11,9 +13,25 @@ local HackingService = {}
 
 local atmCooldownByPart = {}
 local providerRegistered = false
+local sessionsByUserId = {}
+local remotes = {}
 
 local function now()
 	return os.clock()
+end
+
+local function sendUpdate(player, payload)
+	if remotes.updated then
+		remotes.updated:FireClient(player, payload)
+	end
+end
+
+local function getSession(player)
+	return sessionsByUserId[player.UserId]
+end
+
+local function clearSession(player)
+	sessionsByUserId[player.UserId] = nil
 end
 
 local function hasTagInHierarchy(instance, tagName)
@@ -130,44 +148,132 @@ local function applyHackingPayoutBonus(player, amount)
 	return math.max(0, math.floor((amount * (1 + (bonusPercent / 100))) + 0.5))
 end
 
-local function isHackingToolEquipped(player, itemId)
-	local character = player.Character
-	if not character then
-		return false
-	end
-
-	local wanted = string.lower(itemId)
-	for _, child in ipairs(character:GetChildren()) do
-		if child:IsA("Tool") then
-			local toolItemId = child:GetAttribute("ItemId") or child:GetAttribute("InventoryItemId")
-			if typeof(toolItemId) == "string" and string.lower(toolItemId) == wanted then
-				return true
-			end
-			if string.lower(child.Name) == wanted then
-				return true
-			end
-		end
-	end
-
-	return false
-end
-
-local function getEquippedAllowedHackingTool(player, allowedItemIds)
+local function getFirstAllowedHackingToolCarried(player, allowedItemIds)
 	for _, itemId in ipairs(allowedItemIds) do
-		if isHackingToolEquipped(player, itemId) then
+		if InventoryService.GetCarriedCount(player, itemId) > 0 then
 			return itemId
 		end
 	end
 	return nil
 end
 
-local function hasAnyAllowedHackingToolCarried(player, allowedItemIds)
-	for _, itemId in ipairs(allowedItemIds) do
-		if InventoryService.GetCarriedCount(player, itemId) > 0 then
-			return true
-		end
+local function consumeHackingTool(player, itemId)
+	return InventoryService.TryConsumeCarried(player, itemId, 1)
+end
+
+local function buildSequence(areaType, rng)
+	local length = HackingConfig.getSequenceLength(areaType)
+	local sequence = {}
+	for index = 1, length do
+		sequence[index] = rng:NextInteger(HackingConfig.Minigame.digitMin, HackingConfig.Minigame.digitMax)
 	end
-	return false
+	return sequence
+end
+
+local function resolveFailure(player, reason)
+	local session = getSession(player)
+	if not session then
+		return
+	end
+	clearSession(player)
+	sendUpdate(player, {
+		action = "Failed",
+		reason = reason,
+	})
+	InventoryService.SendNotice(player, reason)
+end
+
+local function resolveSuccess(player)
+	local session = getSession(player)
+	if not session then
+		return
+	end
+
+	local finishedAt = now()
+	local elapsedInput = 0
+	if typeof(session.inputStartedAt) == "number" and session.inputStartedAt > 0 then
+		elapsedInput = math.max(0, finishedAt - session.inputStartedAt)
+	end
+
+	local inputWindow = HackingConfig.getInputWindowSeconds(session.areaType)
+	local speedScore = math.clamp(1 - (elapsedInput / math.max(0.1, inputWindow)), 0, 1)
+	local luckBonus = math.clamp(0.2 + (speedScore * 0.8), 0, 1)
+	local reward = HackingConfig.rollReward(session.areaType, luckBonus, session.rng)
+	local payout = applyHackingPayoutBonus(player, reward.money)
+
+	if payout > 0 then
+		MoneyService.AddMoney(player, payout)
+	end
+
+	JobService.AddXp(player, "hacking", HackingConfig.XP.HackATM)
+
+	clearSession(player)
+	sendUpdate(player, {
+		action = "Resolved",
+		money = payout,
+		xp = HackingConfig.XP.HackATM,
+		luckBonus = luckBonus,
+		tierId = reward.tierId,
+	})
+	InventoryService.SendNotice(player, string.format("Hack successful: +$%d (+%d XP)", payout, HackingConfig.XP.HackATM))
+end
+
+local function startMinigame(player, atmInstance, areaType, consumedToolItemId)
+	if getSession(player) then
+		return false, "Finish your current hack first"
+	end
+
+	setCooldown(atmCooldownByPart, atmInstance, HackingConfig.ATM_COOLDOWN_SECONDS)
+
+	local rng = Random.new(math.floor(now() * 1000) + player.UserId)
+	local sequence = buildSequence(areaType, rng)
+	local revealSeconds = HackingConfig.Minigame.revealSeconds
+	local inputWindowSeconds = HackingConfig.getInputWindowSeconds(areaType)
+
+	sessionsByUserId[player.UserId] = {
+		phase = "revealing",
+		areaType = areaType,
+		sequence = sequence,
+		nextIndex = 1,
+		startedAt = now(),
+		inputStartedAt = 0,
+		atmInstance = atmInstance,
+		consumedToolItemId = consumedToolItemId,
+		rng = rng,
+	}
+
+	sendUpdate(player, {
+		action = "MinigameStarted",
+		sequence = sequence,
+		revealSeconds = revealSeconds,
+		inputWindowSeconds = inputWindowSeconds,
+		digitMin = HackingConfig.Minigame.digitMin,
+		digitMax = HackingConfig.Minigame.digitMax,
+	})
+
+	task.delay(revealSeconds, function()
+		local session = getSession(player)
+		if not session or session.phase ~= "revealing" then
+			return
+		end
+		session.phase = "input"
+		session.inputStartedAt = now()
+		sendUpdate(player, {
+			action = "InputStart",
+			length = #session.sequence,
+			inputWindowSeconds = inputWindowSeconds,
+		})
+	end)
+
+	task.delay(revealSeconds + inputWindowSeconds + 0.5, function()
+		local session = getSession(player)
+		if not session then
+			return
+		end
+		resolveFailure(player, "Hack failed: sequence timeout")
+	end)
+
+	return true, "Hack sequence started"
 end
 
 local function getHackFailure(player, atmInstance)
@@ -187,14 +293,14 @@ local function getHackFailure(player, atmInstance)
 		return string.format("Need Hacking level %d", HackingConfig.getAreaUnlockLevel(areaType))
 	end
 
-	local allowedTools = HackingConfig.getAllowedToolItemIds(areaType)
-	local requiredToolHint = HackingConfig.getRequiredToolHint(areaType)
-	if not hasAnyAllowedHackingToolCarried(player, allowedTools) then
-		return string.format("Need %s or better to hack this ATM", requiredToolHint)
+	if getSession(player) then
+		return "Finish your current hack first"
 	end
 
-	if not getEquippedAllowedHackingTool(player, allowedTools) then
-		return string.format("Equip %s or better to hack", requiredToolHint)
+	local allowedTools = HackingConfig.getAllowedToolItemIds(areaType)
+	local requiredToolHint = HackingConfig.getRequiredToolHint(areaType)
+	if not getFirstAllowedHackingToolCarried(player, allowedTools) then
+		return string.format("Need %s or better to hack this ATM", requiredToolHint)
 	end
 
 	return nil, areaType
@@ -213,7 +319,7 @@ function HackingService.GetATMInfo(player, atmInstance)
 		available = true,
 		areaType = areaType,
 		label = HackingConfig.getATMLabel(areaType),
-		buttonText = "Hack",
+		buttonText = "Start Hack Sequence",
 		ready = reason == nil,
 		reason = reason,
 	}
@@ -225,27 +331,115 @@ function HackingService.TryHackATM(player, atmInstance)
 		return false, reason
 	end
 
-	local level = JobService.GetJobLevel(player, "hacking")
-	local successChance = HackingConfig.getHackSuccessChance(areaType, level)
-	local randomSource = Random.new(math.floor(now() * 1000) + player.UserId)
-
-	setCooldown(atmCooldownByPart, atmInstance, HackingConfig.ATM_COOLDOWN_SECONDS)
-
-	if randomSource:NextNumber() > successChance then
-		return false, string.format("Hack failed (%.0f%% success chance)", successChance * 100)
+	local allowedTools = HackingConfig.getAllowedToolItemIds(areaType)
+	local toolItemId = getFirstAllowedHackingToolCarried(player, allowedTools)
+	if not toolItemId then
+		return false, string.format("Need %s or better to hack this ATM", HackingConfig.getRequiredToolHint(areaType))
 	end
 
-	local range = HackingConfig.getCashRange(areaType)
-	local baseRoll = randomSource:NextInteger(range.min, range.max)
-	local payout = applyHackingPayoutBonus(player, baseRoll)
+	if HackingConfig.ToolsAreConsumable then
+		if not consumeHackingTool(player, toolItemId) then
+			return false, string.format("Missing %s", HackingConfig.getToolDisplayName(toolItemId))
+		end
+	end
 
-	MoneyService.AddMoney(player, payout)
-	JobService.AddXp(player, "hacking", HackingConfig.XP.HackATM)
+	local ok, message = startMinigame(player, atmInstance, areaType, toolItemId)
+	return ok, message
+end
 
-	return true, string.format("Hacked %s for $%d", HackingConfig.getATMLabel(areaType), payout), payout
+local function handleAction(player, payload)
+	if typeof(payload) ~= "table" then
+		return
+	end
+
+	local session = getSession(player)
+	local action = payload.action
+
+	if action == "Cancel" then
+		if session then
+			resolveFailure(player, "Hack cancelled")
+		end
+		return
+	end
+
+	if action ~= "InputStep" then
+		return
+	end
+
+	if not session then
+		return
+	end
+
+	if session.phase ~= "input" then
+		return
+	end
+
+	local digit = tonumber(payload.digit)
+	if not digit then
+		return
+	end
+	digit = math.floor(digit)
+
+	local expected = session.sequence[session.nextIndex]
+	if digit ~= expected then
+		resolveFailure(player, "Hack failed: incorrect sequence")
+		return
+	end
+
+	session.nextIndex += 1
+	sendUpdate(player, {
+		action = "Progress",
+		nextIndex = session.nextIndex,
+		length = #session.sequence,
+	})
+
+	if session.nextIndex > #session.sequence then
+		resolveSuccess(player)
+	end
 end
 
 function HackingService.Init()
+	local folder = ReplicatedStorage:FindFirstChild(HackingRemotes.FolderName)
+	if folder and not folder:IsA("Folder") then
+		folder:Destroy()
+		folder = nil
+	end
+	if not folder then
+		folder = Instance.new("Folder")
+		folder.Name = HackingRemotes.FolderName
+		folder.Parent = ReplicatedStorage
+	end
+
+	local actionRemote = folder:FindFirstChild(HackingRemotes.Action)
+	if actionRemote and not actionRemote:IsA("RemoteEvent") then
+		actionRemote:Destroy()
+		actionRemote = nil
+	end
+	if not actionRemote then
+		actionRemote = Instance.new("RemoteEvent")
+		actionRemote.Name = HackingRemotes.Action
+		actionRemote.Parent = folder
+	end
+
+	local updatedRemote = folder:FindFirstChild(HackingRemotes.Updated)
+	if updatedRemote and not updatedRemote:IsA("RemoteEvent") then
+		updatedRemote:Destroy()
+		updatedRemote = nil
+	end
+	if not updatedRemote then
+		updatedRemote = Instance.new("RemoteEvent")
+		updatedRemote.Name = HackingRemotes.Updated
+		updatedRemote.Parent = folder
+	end
+
+	remotes.action = actionRemote
+	remotes.updated = updatedRemote
+	actionRemote.OnServerEvent:Connect(handleAction)
+
+	Players.PlayerRemoving:Connect(function(player)
+		clearSession(player)
+	end)
+
 	if providerRegistered then
 		return
 	end
