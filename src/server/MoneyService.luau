@@ -13,7 +13,7 @@ local MoneyService = {}
 local DATASTORE_NAME = "PlayerMoney_v1"
 local AUTOSAVE_SECONDS = 60
 local MAX_MONEY_AMOUNT = 1_000_000_000
-local MAX_MONEY_DROP_STACK = 250
+local MAX_DEATH_CASH_PARTS = 10
 local DEATH_WALLET_LOSS_FRACTION = 0.5
 local ATM_ACCESS_SECONDS = 8
 local ATM_PROXIMITY_DISTANCE = 12
@@ -532,8 +532,14 @@ local function dropMoneyStacks(player, amount)
 	end
 
 	local remaining = clampMoney(amount)
-	while remaining > 0 do
-		local stack = math.min(remaining, MAX_MONEY_DROP_STACK)
+	if remaining <= 0 then
+		return
+	end
+
+	local partCount = math.min(MAX_DEATH_CASH_PARTS, remaining)
+	for index = 1, partCount do
+		local partsLeft = partCount - index + 1
+		local stack = math.floor(remaining / partsLeft)
 		spawnCashFromTemplate(stack, basePosition)
 		remaining -= stack
 	end

@@ -17,13 +17,21 @@ FishingConfig.CATCH_XP = 40
 FishingConfig.CAST_COOLDOWN_SECONDS = 0.6
 
 FishingConfig.MINIGAME_WINDOW_SECONDS = 3.2
-FishingConfig.MINIGAME_UPDATE_RATE = 0.08
+FishingConfig.MINIGAME_UPDATE_RATE = 0.04
 FishingConfig.LINE_HOLD_ACCEL = 1.95
+FishingConfig.LINE_SIGMOID_STEEPNESS = 8
+FishingConfig.LINE_ENDPOINT_DWELL_SECONDS = 0.08
+FishingConfig.RELEASE_SYNC_TOLERANCE = 0.06
+FishingConfig.DEFAULT_MARKER_NORMALIZED_SIZE = 0.015
+FishingConfig.YELLOW_REQUIRED_OVERLAP = 0.7
+FishingConfig.MARKER_PIXEL_HEIGHT = 4
 FishingConfig.LINE_RELEASE_ACCEL = -1.55
 FishingConfig.LINE_DAMPING = 3.8
 FishingConfig.GREEN_ZONE_MIN_SIZE = 0.22
 FishingConfig.GREEN_ZONE_MAX_SIZE = 0.34
 FishingConfig.YELLOW_ZONE_RATIO = 0.35
+FishingConfig.GREEN_ZONE_SCALE = 0.3
+FishingConfig.YELLOW_ZONE_SCALE = 1.0
 FishingConfig.GREEN_LUCK_BONUS = 0.4
 FishingConfig.YELLOW_LUCK_BONUS = 1.2
 
@@ -197,17 +205,36 @@ function FishingConfig.isInZone(position, center, size)
 	return math.abs(position - (center or 0.5)) <= half
 end
 
+function FishingConfig.getZoneOverlapRatio(position, markerSize, center, size)
+	if typeof(position) ~= "number" or typeof(center) ~= "number" or typeof(size) ~= "number" then
+		return 0
+	end
+
+	local resolvedMarkerSize = typeof(markerSize) == "number" and markerSize or FishingConfig.DEFAULT_MARKER_NORMALIZED_SIZE
+	resolvedMarkerSize = math.max(0.001, resolvedMarkerSize)
+
+	local markerHalf = resolvedMarkerSize * 0.5
+	local zoneHalf = size * 0.5
+	local markerMin = position - markerHalf
+	local markerMax = position + markerHalf
+	local zoneMin = center - zoneHalf
+	local zoneMax = center + zoneHalf
+	local overlap = math.max(0, math.min(markerMax, zoneMax) - math.max(markerMin, zoneMin))
+	return math.clamp(overlap / resolvedMarkerSize, 0, 1)
+end
+
 function FishingConfig.buildBiteZones(rng)
 	local randomSource = typeof(rng) == "Random" and rng or Random.new()
 	local greenSize = randomSource:NextNumber(FishingConfig.GREEN_ZONE_MIN_SIZE, FishingConfig.GREEN_ZONE_MAX_SIZE)
-	local greenHalf = greenSize * 0.5
-	local greenCenter = randomSource:NextNumber(greenHalf, 1 - greenHalf)
+	greenSize = math.clamp(greenSize * FishingConfig.GREEN_ZONE_SCALE, 0.05, 0.55)
 
-	local yellowSize = greenSize * FishingConfig.YELLOW_ZONE_RATIO
+	local baseYellowSize = greenSize * FishingConfig.YELLOW_ZONE_RATIO
+	local yellowSize = math.clamp(baseYellowSize * FishingConfig.YELLOW_ZONE_SCALE, 0.02, greenSize)
 	local yellowHalf = yellowSize * 0.5
-	local offsetRange = math.max(0, greenHalf - yellowHalf)
-	local yellowCenter = greenCenter + randomSource:NextNumber(-offsetRange, offsetRange)
-	yellowCenter = math.clamp(yellowCenter, yellowHalf, 1 - yellowHalf)
+	local yellowCenter = 1 - yellowHalf
+
+	local greenHalf = greenSize * 0.5
+	local greenCenter = 1 - greenHalf
 
 	return {
 		greenCenter = greenCenter,

@@ -22,6 +22,19 @@ local function now()
 	return os.clock()
 end
 
+local function normalizedSigmoid(position, steepness)
+	local x = math.clamp(position, 0, 1)
+	local s = math.max(0.1, steepness or 1)
+	local y0 = 1 / (1 + math.exp(s * 0.5))
+	local y1 = 1 / (1 + math.exp(-s * 0.5))
+	local y = 1 / (1 + math.exp(-(x - 0.5) * s))
+	local span = y1 - y0
+	if span <= 0 then
+		return x
+	end
+	return math.clamp((y - y0) / span, 0, 1)
+end
+
 local function sendUpdate(player, payload)
 	remotes.updated:FireClient(player, payload)
 end
@@ -230,8 +243,11 @@ local function buildSession(player, rodItemId, areaType)
 		castCooldownUntil = now() + FishingConfig.CAST_COOLDOWN_SECONDS,
 		randomSource = randomSource,
 		holding = false,
-		linePosition = 0.5,
-		lineVelocity = 0,
+		linePosition = 0,
+		sweepPhase = 0,
+		sweepDirection = 1,
+		endpointHoldUntil = 0,
+		hasStartedSweep = false,
 		windowEndsAt = 0,
 		greenCenter = 0.5,
 		greenSize = 0.3,
@@ -315,17 +331,48 @@ local function validateCast(player, payload)
 	return true, nil, rodTool, rodItemId, areaType
 end
 
-local function resolveBiteWindow(player, session)
-	local inGreen = FishingConfig.isInZone(session.linePosition, session.greenCenter, session.greenSize)
-	local inYellow = FishingConfig.isInZone(session.linePosition, session.yellowCenter, session.yellowSize)
+local function resolveBiteWindow(player, session, releasePosition)
+	local resolvedPosition = session.linePosition
+	local resolvedMarkerSize = FishingConfig.DEFAULT_MARKER_NORMALIZED_SIZE
+	local usedClientReleasePosition = false
+	if typeof(releasePosition) == "number" then
+		local clampedReleasePosition = math.clamp(releasePosition, 0, 1)
+		if math.abs(clampedReleasePosition - session.linePosition) <= FishingConfig.RELEASE_SYNC_TOLERANCE then
+			resolvedPosition = clampedReleasePosition
+			usedClientReleasePosition = true
+		end
+	end
+	if typeof(session.releaseMarkerSize) == "number" then
+		resolvedMarkerSize = math.max(0.001, session.releaseMarkerSize)
+	end
 
-	if not inGreen then
+	local greenOverlap = FishingConfig.getZoneOverlapRatio(resolvedPosition, resolvedMarkerSize, session.greenCenter, session.greenSize)
+	local yellowOverlap = FishingConfig.getZoneOverlapRatio(resolvedPosition, resolvedMarkerSize, session.yellowCenter, session.yellowSize)
+	local inGreen = greenOverlap > 0
+	local inYellow = yellowOverlap >= FishingConfig.YELLOW_REQUIRED_OVERLAP
+	print(string.format(
+		"[FISHING DEBUG] player=%s serverPos=%.4f releasePos=%s resolvedPos=%.4f usedClient=%s markerSize=%.4f greenOverlap=%.4f yellowOverlap=%.4f inGreen=%s inYellow=%s",
+		player.Name,
+		session.linePosition,
+		typeof(releasePosition) == "number" and string.format("%.4f", math.clamp(releasePosition, 0, 1)) or "nil",
+		resolvedPosition,
+		tostring(usedClientReleasePosition),
+		resolvedMarkerSize,
+		greenOverlap,
+		yellowOverlap,
+		tostring(inGreen),
+		tostring(inYellow)
+	))
+
+	if not inYellow and not inGreen then
+		print(string.format("[FISHING DEBUG] result=escaped player=%s", player.Name))
 		failSession(player, "The fish slipped away")
 		return
 	end
 
 	local zone = inYellow and "yellow" or "green"
 	local luckBonus = inYellow and FishingConfig.YELLOW_LUCK_BONUS or FishingConfig.GREEN_LUCK_BONUS
+	print(string.format("[FISHING DEBUG] result=catch player=%s zone=%s luckBonus=%.2f", player.Name, zone, luckBonus))
 
 	local fishItemId = FishingConfig.rollFishWithLuck(session.areaType, session.rodItemId, luckBonus, session.randomSource)
 	local sizeId, sizeLabel = FishingConfig.rollFishSizeLabel(session.areaType, session.rodItemId, luckBonus, session.randomSource)
@@ -387,7 +434,19 @@ local function onSetHolding(player, payload)
 		return
 	end
 
-	session.holding = payload.isHolding == true
+	local isHolding = payload.isHolding == true
+	if isHolding then
+		session.holding = true
+		session.hasStartedSweep = true
+		return
+	end
+
+	local wasHolding = session.holding == true
+	session.holding = false
+	session.releaseMarkerSize = typeof(payload.markerSize) == "number" and payload.markerSize or FishingConfig.DEFAULT_MARKER_NORMALIZED_SIZE
+	if wasHolding and session.hasStartedSweep then
+		resolveBiteWindow(player, session, payload.releasePosition)
+	end
 end
 
 local function handleAction(player, payload)
@@ -420,8 +479,11 @@ local function heartbeatUpdate(dt)
 				session.phase = "bite_window"
 				session.windowEndsAt = timeNow + FishingConfig.MINIGAME_WINDOW_SECONDS
 				session.holding = false
-				session.linePosition = 0.5
-				session.lineVelocity = 0
+				session.sweepPhase = 0
+				session.linePosition = 0
+				session.sweepDirection = 1
+				session.endpointHoldUntil = 0
+				session.hasStartedSweep = false
 				session.greenCenter = zones.greenCenter
 				session.greenSize = zones.greenSize
 				session.yellowCenter = zones.yellowCenter
@@ -439,17 +501,21 @@ local function heartbeatUpdate(dt)
 				})
 			end
 		elseif session.phase == "bite_window" then
-			local accel = session.holding and FishingConfig.LINE_HOLD_ACCEL or FishingConfig.LINE_RELEASE_ACCEL
-			session.lineVelocity += accel * dt
-			session.lineVelocity *= math.exp(-FishingConfig.LINE_DAMPING * dt)
-			session.linePosition += session.lineVelocity * dt
+			if session.holding then
+				if timeNow >= (session.endpointHoldUntil or 0) then
+					session.sweepPhase += session.sweepDirection * FishingConfig.LINE_HOLD_ACCEL * dt
+					if session.sweepPhase >= 1 then
+						session.sweepPhase = 1
+						session.sweepDirection = -1
+						session.endpointHoldUntil = timeNow + FishingConfig.LINE_ENDPOINT_DWELL_SECONDS
+					elseif session.sweepPhase <= 0 then
+						session.sweepPhase = 0
+						session.sweepDirection = 1
+						session.endpointHoldUntil = timeNow + FishingConfig.LINE_ENDPOINT_DWELL_SECONDS
+					end
+				end
 
-			if session.linePosition <= 0 then
-				session.linePosition = 0
-				session.lineVelocity = 0
-			elseif session.linePosition >= 1 then
-				session.linePosition = 1
-				session.lineVelocity = 0
+				session.linePosition = normalizedSigmoid(session.sweepPhase, FishingConfig.LINE_SIGMOID_STEEPNESS)
 			end
 
 			local timeLeft = math.max(0, session.windowEndsAt - timeNow)
