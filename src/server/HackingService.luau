@@ -157,6 +157,45 @@ local function getFirstAllowedHackingToolCarried(player, allowedItemIds)
 	return nil
 end
 
+local function buildATMDebugInfo(player, atmInstance)
+	local areaType = getAreaType(atmInstance)
+	local level = JobService.GetJobLevel(player, "hacking")
+	local activeJobId = JobService.GetJobId(player)
+	local lowTagged = hasTagInHierarchy(atmInstance, HackingConfig.Tags.LowATM)
+	local middleTagged = hasTagInHierarchy(atmInstance, HackingConfig.Tags.MiddleATM)
+	local highTagged = hasTagInHierarchy(atmInstance, HackingConfig.Tags.HighATM)
+	local bankTagged = hasTagInHierarchy(atmInstance, HackingConfig.Tags.BankATM)
+	local hackingAreaAttr = getStringAttributeInHierarchy(atmInstance, "HackingAreaType")
+	local areaTypeAttr = getStringAttributeInHierarchy(atmInstance, "AreaType")
+	local isNamedATM = atmInstance and atmInstance:IsA("BasePart") and string.lower(atmInstance.Name) == "atm"
+	local isMarkedATM = atmInstance and atmInstance:IsA("BasePart") and atmInstance:GetAttribute("IsATM") == true
+	local isHackable = isHackableATM(atmInstance)
+	local requiredLevel = HackingConfig.getAreaUnlockLevel(areaType)
+	local allowedTools = HackingConfig.getAllowedToolItemIds(areaType)
+	local carriedTool = getFirstAllowedHackingToolCarried(player, allowedTools)
+
+	return string.format(
+		"atm=%s | hackable=%s | area=%s | requiredLevel=%d | hackingLevel=%d | activeJob=%s | hasTier=%s | tags(low=%s,middle=%s,high=%s,bank=%s) | attrs(HackingAreaType=%s,AreaType=%s,IsATM=%s,nameIsATM=%s) | cooldown=%s | carriedTool=%s",
+		atmInstance and atmInstance:GetFullName() or "nil",
+		tostring(isHackable),
+		areaType,
+		requiredLevel,
+		level,
+		tostring(activeJobId),
+		tostring(hasRequiredHackingTier(player)),
+		tostring(lowTagged),
+		tostring(middleTagged),
+		tostring(highTagged),
+		tostring(bankTagged),
+		tostring(hackingAreaAttr),
+		tostring(areaTypeAttr),
+		tostring(isMarkedATM),
+		tostring(isNamedATM),
+		tostring(isOnCooldown(atmCooldownByPart, atmInstance)),
+		carriedTool or "none"
+	)
+end
+
 local function consumeHackingTool(player, itemId)
 	return InventoryService.TryConsumeCarried(player, itemId, 1)
 end
@@ -307,9 +346,12 @@ local function getHackFailure(player, atmInstance)
 end
 
 function HackingService.GetATMInfo(player, atmInstance)
+	local debugInfo = buildATMDebugInfo(player, atmInstance)
 	if not isHackableATM(atmInstance) then
 		return {
 			available = false,
+			reason = "This ATM is not configured as a hackable ATM",
+			debugInfo = debugInfo,
 		}
 	end
 
@@ -322,6 +364,7 @@ function HackingService.GetATMInfo(player, atmInstance)
 		buttonText = "Start Hack Sequence",
 		ready = reason == nil,
 		reason = reason,
+		debugInfo = debugInfo,
 	}
 end
 
@@ -362,7 +405,7 @@ local function handleAction(player, payload)
 		return
 	end
 
-	if action ~= "InputStep" then
+	if action ~= "InputStep" and action ~= "InputSequence" then
 		return
 	end
 
@@ -371,6 +414,41 @@ local function handleAction(player, payload)
 	end
 
 	if session.phase ~= "input" then
+		return
+	end
+
+	if action == "InputSequence" then
+		if typeof(payload.digits) ~= "table" then
+			return
+		end
+
+		local submittedDigits = {}
+		for _, value in ipairs(payload.digits) do
+			local digit = tonumber(value)
+			if not digit then
+				return
+			end
+			table.insert(submittedDigits, math.floor(digit))
+		end
+
+		if #submittedDigits ~= #session.sequence then
+			return
+		end
+
+		for index, expected in ipairs(session.sequence) do
+			if submittedDigits[index] ~= expected then
+				resolveFailure(player, "Hack failed: incorrect sequence")
+				return
+			end
+		end
+
+		session.nextIndex = #session.sequence + 1
+		sendUpdate(player, {
+			action = "Progress",
+			nextIndex = session.nextIndex,
+			length = #session.sequence,
+		})
+		resolveSuccess(player)
 		return
 	end
 

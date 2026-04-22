@@ -696,21 +696,28 @@ local function buildATMOpenPayload(player, atmPart)
 	local payload = {
 		snapshot = getSnapshot(player),
 		canHack = false,
+		ready = false,
 		hackButtonText = "Hack",
 	}
 
 	if atmHackProvider and atmHackProvider.GetATMInfo then
 		local hackInfo = atmHackProvider.GetATMInfo(player, atmPart)
-		if typeof(hackInfo) == "table" and hackInfo.available == true then
-			payload.canHack = true
-			if typeof(hackInfo.buttonText) == "string" and hackInfo.buttonText ~= "" then
-				payload.hackButtonText = hackInfo.buttonText
-			end
-			if typeof(hackInfo.label) == "string" then
-				payload.hackLabel = hackInfo.label
+		if typeof(hackInfo) == "table" then
+			if hackInfo.available == true then
+				payload.canHack = true
+				payload.ready = hackInfo.ready == true
+				if typeof(hackInfo.buttonText) == "string" and hackInfo.buttonText ~= "" then
+					payload.hackButtonText = hackInfo.buttonText
+				end
+				if typeof(hackInfo.label) == "string" then
+					payload.hackLabel = hackInfo.label
+				end
 			end
 			if typeof(hackInfo.reason) == "string" then
 				payload.hackReason = hackInfo.reason
+			end
+			if typeof(hackInfo.debugInfo) == "string" then
+				payload.hackDebugInfo = hackInfo.debugInfo
 			end
 		end
 	end

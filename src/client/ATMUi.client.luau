@@ -32,14 +32,30 @@ local refs = {
 	depositHandle = nil,
 	depositSliderAmount = nil,
 	withdrawStartButton = nil,
+	withdrawBackButton = nil,
+	withdrawMoneyButton = nil,
+	withdrawValueAmount = nil,
+	withdrawHandle = nil,
+	withdrawSlider = nil,
+	withdrawSliderAmount = nil,
 	hackStartButton = nil,
+	hackPromptStart = nil,
+	hackCode = nil,
 	bankValueAmount = nil,
 	cashValueAmount = nil,
+	blockAccess = nil,
+	responseLabel = nil,
 	statusLabel = nil,
 }
 
 local noticeToken = 0
+local blockAccessToken = 0
+local hackIntroToken = 0
 local canHackCurrentATM = false
+local isHackReadyCurrentATM = false
+local hackUnavailableReason = "This ATM cannot be hacked"
+local hackDebugInfo = ""
+local isAtmOpen = false
 local uiConnections = {}
 local currentWalletMoney = 0
 local currentBankMoney = 0
@@ -47,7 +63,14 @@ local depositSliderFraction = 0.5
 local depositSliderInitialized = false
 local depositSliderUsesFallback = false
 local isDraggingDepositSlider = false
+local withdrawSliderFraction = 0.5
+local withdrawSliderInitialized = false
+local withdrawSliderUsesFallback = false
+local isDraggingWithdrawSlider = false
 local EDGE_SNAP_EPSILON = 0.03
+local BLOCK_ACCESS_ZINDEX_BASE = 100
+local BLOCK_ACCESS_DISPLAY_ORDER_TOP = 2000
+local blockAccessPreviousDisplayOrder = nil
 
 local function disconnectUiConnections()
 	for _, conn in ipairs(uiConnections) do
@@ -156,11 +179,6 @@ local function findSliderAmountForDepositSlider()
 		end
 	end
 
-	local fallback = findInATM("SliderAmount", "ValueBG")
-	if fallback and fallback:IsA("GuiObject") then
-		return fallback
-	end
-
 	return nil
 end
 
@@ -203,11 +221,163 @@ local function setRootOpen(isOpen)
 	end
 end
 
+local function getAncestorScreenGui(instance)
+	local current = instance
+	while current do
+		if current:IsA("ScreenGui") then
+			return current
+		end
+		current = current.Parent
+	end
+	return nil
+end
+
+local function raiseGuiTreeZIndex(rootGui, baseZIndex)
+	if not rootGui or not rootGui:IsA("GuiObject") then
+		return
+	end
+
+	rootGui.ZIndex = math.max(rootGui.ZIndex, baseZIndex)
+	for _, descendant in ipairs(rootGui:GetDescendants()) do
+		if descendant:IsA("GuiObject") then
+			descendant.ZIndex = math.max(descendant.ZIndex, baseZIndex + 1)
+		end
+	end
+end
+
+local function elevateBlockAccessOverlay()
+	if refs.blockAccess and refs.blockAccess:IsA("GuiObject") then
+		raiseGuiTreeZIndex(refs.blockAccess, BLOCK_ACCESS_ZINDEX_BASE)
+	end
+	if refs.responseLabel and refs.responseLabel:IsA("GuiObject") then
+		refs.responseLabel.ZIndex = math.max(refs.responseLabel.ZIndex, BLOCK_ACCESS_ZINDEX_BASE + 2)
+	end
+end
+
+local function setBlockAccessTopLayer(isEnabled)
+	local overlayScreenGui = getAncestorScreenGui(refs.blockAccess)
+	if not overlayScreenGui then
+		return
+	end
+
+	if isEnabled then
+		if blockAccessPreviousDisplayOrder == nil then
+			blockAccessPreviousDisplayOrder = overlayScreenGui.DisplayOrder
+		end
+		overlayScreenGui.DisplayOrder = math.max(overlayScreenGui.DisplayOrder, BLOCK_ACCESS_DISPLAY_ORDER_TOP)
+		return
+	end
+
+	if blockAccessPreviousDisplayOrder ~= nil then
+		overlayScreenGui.DisplayOrder = blockAccessPreviousDisplayOrder
+		blockAccessPreviousDisplayOrder = nil
+	end
+end
+
+local function isFailureMessage(text)
+	if typeof(text) ~= "string" then
+		return false
+	end
+
+	local lowered = string.lower(text)
+	return string.find(lowered, "failed", 1, true) ~= nil
+		or string.find(lowered, "cannot", 1, true) ~= nil
+		or string.find(lowered, "can't", 1, true) ~= nil
+		or string.find(lowered, "denied", 1, true) ~= nil
+		or string.find(lowered, "missing", 1, true) ~= nil
+		or string.find(lowered, "need ", 1, true) ~= nil
+		or string.find(lowered, "not ready", 1, true) ~= nil
+		or string.find(lowered, "stay near", 1, true) ~= nil
+		or string.find(lowered, "use atm prompt first", 1, true) ~= nil
+		or string.find(lowered, "select an amount above", 1, true) ~= nil
+end
+
+local function shouldSuppressBlockAccessFlash(text)
+	if typeof(text) ~= "string" then
+		return false
+	end
+
+	local lowered = string.lower(text)
+	return string.find(lowered, "hack successful", 1, true) ~= nil
+		or string.find(lowered, "hack sequence started", 1, true) ~= nil
+		or string.find(lowered, "atm hacked", 1, true) ~= nil
+		or string.find(lowered, "access granted", 1, true) ~= nil
+end
+
 local function setStatus(text, isFailure)
 	if refs.statusLabel and refs.statusLabel:IsA("TextLabel") then
 		refs.statusLabel.Text = text
 		refs.statusLabel.TextColor3 = isFailure and Color3.fromRGB(255, 161, 161) or Color3.fromRGB(170, 222, 178)
 	end
+
+	if refs.responseLabel and (refs.responseLabel:IsA("TextLabel") or refs.responseLabel:IsA("TextButton") or refs.responseLabel:IsA("TextBox")) then
+		refs.responseLabel.Text = text
+	end
+
+	local shouldFlashBlockAccess = isFailure and not shouldSuppressBlockAccessFlash(text)
+
+	blockAccessToken += 1
+	local token = blockAccessToken
+	if refs.blockAccess and refs.blockAccess:IsA("GuiObject") then
+		elevateBlockAccessOverlay()
+		if not shouldFlashBlockAccess then
+			refs.blockAccess.Visible = false
+			setBlockAccessTopLayer(false)
+			return
+		end
+		setBlockAccessTopLayer(true)
+
+		task.spawn(function()
+			for index = 1, 6 do
+				if token ~= blockAccessToken or not refs.blockAccess or not refs.blockAccess:IsA("GuiObject") then
+					return
+				end
+				refs.blockAccess.Visible = index % 2 == 1
+				task.wait(0.09)
+			end
+
+			if token ~= blockAccessToken or not refs.blockAccess or not refs.blockAccess:IsA("GuiObject") then
+				return
+			end
+			refs.blockAccess.Visible = true
+		end)
+
+		task.delay(2.6, function()
+			if token ~= blockAccessToken or not refs.blockAccess or not refs.blockAccess:IsA("GuiObject") then
+				return
+			end
+			refs.blockAccess.Visible = false
+			setBlockAccessTopLayer(false)
+		end)
+	end
+end
+
+local function setHackPromptStartVisible(isVisible)
+	if refs.hackPromptStart and refs.hackPromptStart:IsA("GuiObject") then
+		refs.hackPromptStart.Visible = isVisible
+	end
+end
+
+local function setHackCodeText(text)
+	if refs.hackCode and (refs.hackCode:IsA("TextLabel") or refs.hackCode:IsA("TextButton") or refs.hackCode:IsA("TextBox")) then
+		refs.hackCode.Text = text
+	end
+	if refs.hackCode and refs.hackCode:IsA("GuiObject") then
+		refs.hackCode.Visible = true
+	end
+end
+
+local function setHackCodeVisible(isVisible)
+	if refs.hackCode and refs.hackCode:IsA("GuiObject") then
+		refs.hackCode.Visible = isVisible
+	end
+end
+
+local function resetHackPromptState()
+	hackIntroToken += 1
+	setHackPromptStartVisible(true)
+	setHackCodeText("")
+	setHackCodeVisible(false)
 end
 
 local function getDepositAmountFromFraction()
@@ -308,6 +478,10 @@ local function getFractionFromPointer()
 end
 
 local function applyManualDepositVisual(fraction)
+	-- Only mutate elements when the deposit page is actually on screen
+	if not refs.depositPage or not refs.depositPage:IsA("GuiObject") or not refs.depositPage.Visible then
+		return
+	end
 	if refs.depositHandle and refs.depositHandle:IsA("GuiObject") then
 		local y = refs.depositHandle.Position.Y
 		refs.depositHandle.Position = UDim2.new(fraction, 0, y.Scale, y.Offset)
@@ -335,6 +509,225 @@ local function syncDepositFractionToPointer()
 		refreshDepositPreview()
 	end
 end
+
+-- ─── Withdraw slider helpers ───────────────────────────────────────────────
+
+local function findTaggedHandleInWithdrawPage()
+	if not refs.withdrawPage then
+		return nil
+	end
+
+	for _, tagged in ipairs(CollectionService:GetTagged("Handle")) do
+		if tagged:IsDescendantOf(refs.withdrawPage) and tagged:IsA("GuiObject") then
+			return tagged
+		end
+	end
+
+	local byName = findDescendantByName(refs.withdrawPage, "Slider")
+	if byName and byName:IsA("GuiObject") then
+		return byName
+	end
+
+	return nil
+end
+
+local function findHandleForWithdrawSlider()
+	if refs.withdrawSlider then
+		local bySliderName = findDescendantByName(refs.withdrawSlider, "Slider")
+		if bySliderName and bySliderName:IsA("GuiObject") then
+			return bySliderName
+		end
+
+		local byName = findDescendantByName(refs.withdrawSlider, "Handle")
+		if byName then
+			return byName
+		end
+
+		for _, tagged in ipairs(CollectionService:GetTagged("Handle")) do
+			if tagged:IsDescendantOf(refs.withdrawSlider) then
+				return tagged
+			end
+		end
+	end
+
+	return nil
+end
+
+local function findSliderAmountForWithdrawSlider()
+	if refs.withdrawSlider then
+		local byValueBG = findDescendantByName(refs.withdrawSlider, "ValueBG")
+		if byValueBG and byValueBG:IsA("GuiObject") then
+			return byValueBG
+		end
+
+		local byName = findDescendantByName(refs.withdrawSlider, "SliderAmount")
+		if byName then
+			return byName
+		end
+
+		for _, tagged in ipairs(CollectionService:GetTagged("SliderAmount")) do
+			if tagged:IsDescendantOf(refs.withdrawSlider) then
+				return tagged
+			end
+		end
+	end
+
+	return nil
+end
+
+local function getWithdrawAmountFromFraction()
+	return math.floor(math.max(0, currentBankMoney) * withdrawSliderFraction + 0.5)
+end
+
+local function refreshWithdrawPreview()
+	if refs.withdrawValueAmount and refs.withdrawValueAmount:IsA("TextLabel") then
+		refs.withdrawValueAmount.Text = "$" .. withCommas(getWithdrawAmountFromFraction())
+	end
+end
+
+local function isPointerOverWithdrawSlider()
+	if not refs.withdrawPage or not refs.withdrawPage:IsA("GuiObject") or not refs.withdrawPage.Visible then
+		return false
+	end
+
+	local pointerPos = UserInputService:GetMouseLocation()
+	if refs.withdrawHandle and refs.withdrawHandle:IsA("GuiObject") and pointInsideGuiObject(refs.withdrawHandle, pointerPos.X, pointerPos.Y) then
+		return true
+	end
+
+	if refs.withdrawSlider and refs.withdrawSlider:IsA("GuiObject") and pointInsideGuiObject(refs.withdrawSlider, pointerPos.X, pointerPos.Y) then
+		return true
+	end
+
+	return false
+end
+
+local function getFractionFromWithdrawHandle()
+	if not refs.withdrawSlider or not refs.withdrawSlider:IsA("GuiObject") then
+		return nil
+	end
+	if not refs.withdrawHandle or not refs.withdrawHandle:IsA("GuiObject") then
+		return nil
+	end
+
+	local sliderLeft = refs.withdrawSlider.AbsolutePosition.X
+	local sliderWidth = refs.withdrawSlider.AbsoluteSize.X
+	local handleLeft = refs.withdrawHandle.AbsolutePosition.X
+	local handleWidth = refs.withdrawHandle.AbsoluteSize.X
+	if sliderWidth <= 1 or handleWidth <= 0 then
+		return nil
+	end
+
+	local travelWidth = math.max(1, sliderWidth - handleWidth)
+	local fraction = math.clamp((handleLeft - sliderLeft) / travelWidth, 0, 1)
+	if fraction <= EDGE_SNAP_EPSILON then
+		return 0
+	end
+	if fraction >= (1 - EDGE_SNAP_EPSILON) then
+		return 1
+	end
+	return fraction
+end
+
+local function getFractionFromWithdrawSliderAmount()
+	if refs.withdrawSliderAmount and refs.withdrawSliderAmount:IsA("GuiObject") then
+		return math.clamp(refs.withdrawSliderAmount.Size.X.Scale, 0, 1)
+	end
+	return nil
+end
+
+local function getActiveWithdrawFraction()
+	return getFractionFromWithdrawHandle() or getFractionFromWithdrawSliderAmount()
+end
+
+local function getFractionFromWithdrawPointer()
+	if not refs.withdrawSlider or not refs.withdrawSlider:IsA("GuiObject") then
+		return nil
+	end
+
+	local mousePos = UserInputService:GetMouseLocation()
+	local sliderLeft = refs.withdrawSlider.AbsolutePosition.X
+	local sliderWidth = math.max(1, refs.withdrawSlider.AbsoluteSize.X)
+	local fraction = math.clamp((mousePos.X - sliderLeft) / sliderWidth, 0, 1)
+	if fraction <= EDGE_SNAP_EPSILON then
+		return 0
+	end
+	if fraction >= (1 - EDGE_SNAP_EPSILON) then
+		return 1
+	end
+	return fraction
+end
+
+local function applyManualWithdrawVisual(fraction)
+	-- Only mutate elements when the withdraw page is actually on screen
+	if not refs.withdrawPage or not refs.withdrawPage:IsA("GuiObject") or not refs.withdrawPage.Visible then
+		return
+	end
+	if refs.withdrawHandle and refs.withdrawHandle:IsA("GuiObject") then
+		local y = refs.withdrawHandle.Position.Y
+		refs.withdrawHandle.Position = UDim2.new(fraction, 0, y.Scale, y.Offset)
+	end
+
+	if refs.withdrawSliderAmount and refs.withdrawSliderAmount:IsA("GuiObject") then
+		local bar = refs.withdrawSliderAmount
+		bar.AnchorPoint = Vector2.new(0, bar.AnchorPoint.Y)
+		bar.Position = UDim2.new(0, 0, bar.Position.Y.Scale, bar.Position.Y.Offset)
+		bar.Size = UDim2.new(fraction, 0, bar.Size.Y.Scale, bar.Size.Y.Offset)
+	end
+end
+
+local function syncWithdrawFractionToPointer()
+	local fraction = getFractionFromWithdrawPointer()
+	if not fraction then
+		return
+	end
+
+	if math.abs(fraction - withdrawSliderFraction) >= 0.001 then
+		withdrawSliderFraction = fraction
+		if withdrawSliderUsesFallback then
+			applyManualWithdrawVisual(fraction)
+		end
+		refreshWithdrawPreview()
+	end
+end
+
+local function createWithdrawSlider()
+	if not refs.withdrawSlider or not refs.withdrawSlider:IsA("GuiObject") then
+		refs.withdrawHandle = findTaggedHandleInWithdrawPage()
+		if refs.withdrawHandle and refs.withdrawHandle.Parent and refs.withdrawHandle.Parent:IsA("GuiObject") then
+			refs.withdrawSlider = refs.withdrawHandle.Parent
+		else
+			return
+		end
+	end
+
+	refs.withdrawHandle = findTaggedHandleInWithdrawPage() or findHandleForWithdrawSlider()
+
+	if withdrawSliderInitialized then
+		refs.withdrawHandle = findTaggedHandleInWithdrawPage() or findHandleForWithdrawSlider()
+		refs.withdrawSliderAmount = findSliderAmountForWithdrawSlider()
+		withdrawSliderFraction = getActiveWithdrawFraction() or withdrawSliderFraction
+		if withdrawSliderUsesFallback then
+			applyManualWithdrawVisual(withdrawSliderFraction)
+		end
+		refreshWithdrawPreview()
+		return
+	end
+
+	withdrawSliderInitialized = true
+	withdrawSliderUsesFallback = true
+	refs.withdrawHandle = findTaggedHandleInWithdrawPage() or findHandleForWithdrawSlider()
+	refs.withdrawSliderAmount = findSliderAmountForWithdrawSlider()
+
+	withdrawSliderFraction = getActiveWithdrawFraction()
+	if withdrawSliderFraction == nil then
+		withdrawSliderFraction = 0.5
+	end
+	applyManualWithdrawVisual(withdrawSliderFraction)
+	refreshWithdrawPreview()
+end
+
+-- ───────────────────────────────────────────────────────────────────────────
 
 local function createDepositSlider()
 	if not refs.depositSlider or not refs.depositSlider:IsA("GuiObject") then
@@ -390,11 +783,56 @@ local function showPage(page)
 	end
 end
 
+local function isPointerOverHackNavigation(screenX, screenY)
+	return (refs.closeButton and refs.closeButton:IsA("GuiObject") and pointInsideGuiObject(refs.closeButton, screenX, screenY))
+		or (refs.backButton and refs.backButton:IsA("GuiObject") and pointInsideGuiObject(refs.backButton, screenX, screenY))
+		or (refs.hackStartButton and refs.hackStartButton:IsA("GuiObject") and pointInsideGuiObject(refs.hackStartButton, screenX, screenY))
+end
+
+local function beginHackMinigameFromPrompt(expectedToken)
+	if expectedToken ~= hackIntroToken then
+		return
+	end
+	if not refs.hackPromptPage or not refs.hackPromptPage:IsA("GuiObject") or not refs.hackPromptPage.Visible then
+		return
+	end
+	if not refs.hackPromptStart or not refs.hackPromptStart:IsA("GuiObject") or not refs.hackPromptStart.Visible then
+		return
+	end
+
+	hackIntroToken += 1
+	setHackPromptStartVisible(false)
+	setHackCodeVisible(true)
+	setHackCodeText("...")
+	actionRemote:FireServer({ action = "ATMHack" })
+end
+
+local function startHackPromptFlow()
+	showPage(refs.hackPromptPage)
+	resetHackPromptState()
+	local token = hackIntroToken
+	task.delay(5, function()
+		beginHackMinigameFromPrompt(token)
+	end)
+end
+
 local function showHomePage()
+	-- Clear slider element refs so they can't corrupt the home page layout
+	refs.depositSlider = nil
+	refs.depositHandle = nil
+	refs.depositSliderAmount = nil
+	refs.withdrawSlider = nil
+	refs.withdrawHandle = nil
+	refs.withdrawSliderAmount = nil
+	resetHackPromptState()
 	showPage(refs.bankHome)
 end
 
 local function closeUi()
+	isAtmOpen = false
+	-- Reset slider state so reopening the ATM starts fresh
+	depositSliderInitialized = false
+	withdrawSliderInitialized = false
 	showHomePage()
 	setRootOpen(false)
 end
@@ -415,15 +853,32 @@ local function applySnapshot(snapshot)
 	end
 
 	refreshDepositPreview()
+	refreshWithdrawPreview()
 end
 
 local function applyATMOpenPayload(payload)
 	local snapshot = payload
 	canHackCurrentATM = false
+	isHackReadyCurrentATM = false
+	hackUnavailableReason = "This ATM cannot be hacked"
+	hackDebugInfo = ""
 
 	if typeof(payload) == "table" and typeof(payload.snapshot) == "table" then
 		snapshot = payload.snapshot
 		canHackCurrentATM = payload.canHack == true
+		isHackReadyCurrentATM = payload.ready == true
+		if typeof(payload.hackReason) == "string" and payload.hackReason ~= "" then
+			hackUnavailableReason = payload.hackReason
+		elseif canHackCurrentATM and not isHackReadyCurrentATM then
+			hackUnavailableReason = "This ATM is not ready to hack"
+		end
+		if typeof(payload.hackDebugInfo) == "string" then
+			hackDebugInfo = payload.hackDebugInfo
+		end
+	end
+
+	if RunService:IsStudio() and hackDebugInfo ~= "" then
+		warn("[ATM Hack Debug] " .. hackDebugInfo)
 	end
 
 	applySnapshot(snapshot)
@@ -455,17 +910,23 @@ local function resolveAndBindUi()
 	refs.depositBackButton = findInATM("BankDepositBack", "BankDepositBack")
 	refs.depositMoneyButton = findInATM("DepositMoney", "DepositMoney")
 	refs.depositValueAmount = findInATM("ValueDepositAmount", "ValueDepositAmount")
-	refs.depositSlider = findInATM("DepositAmountSlider", "AmountSlider")
-	refs.depositHandle = findTaggedHandleInDepositPage() or findHandleForDepositSlider()
-	refs.depositSliderAmount = findSliderAmountForDepositSlider()
-	if (not refs.depositSlider or not refs.depositSlider:IsA("GuiObject")) and refs.depositHandle and refs.depositHandle.Parent and refs.depositHandle.Parent:IsA("GuiObject") then
-		refs.depositSlider = refs.depositHandle.Parent
-	end
+	-- Slider sub-refs (depositSlider, depositHandle, depositSliderAmount) are resolved
+	-- only when the deposit page opens via createDepositSlider(), not here, to avoid
+	-- accidentally grabbing home-page elements with the same names (e.g. "ValueBG").
 	refs.withdrawStartButton = findInATM("BankWithdraw", "BankWithdraw")
+	refs.withdrawBackButton = findInATM("BankWithdrawBack", "BankWithdrawBack")
+	refs.withdrawMoneyButton = findInATM("WithdrawCash", "WithdrawCash")
+	refs.withdrawValueAmount = findInATM("ValueWithdrawAmount", "ValueWithdrawAmount")
+	-- Withdraw slider sub-refs resolved only when withdraw page opens, same reason.
 	refs.hackStartButton = findInATM("HackGUI", "HackGUI")
+	refs.hackPromptStart = findInATM("HackPromptStart", "HackPromptStart")
+	refs.hackCode = findInATM("HackCode", "HackCode")
 	refs.bankValueAmount = findInATM("BankValueAmount", "BankValueAmount")
 	refs.cashValueAmount = findInATM("CashValueAmount", "CashValueAmount")
+	refs.blockAccess = findInATM("BlockAccess", "BlockAccess")
+	refs.responseLabel = findInATM("Response", "Response")
 	refs.statusLabel = findInATM("StatusLabel", "StatusLabel")
+	elevateBlockAccessOverlay()
 
 	disconnectUiConnections()
 	bindButtonClick(refs.closeButton, closeUi)
@@ -491,36 +952,86 @@ local function resolveAndBindUi()
 	end)
 	bindButtonClick(refs.withdrawStartButton, function()
 		showPage(refs.withdrawPage)
+		task.defer(createWithdrawSlider)
+	end)
+	bindButtonClick(refs.withdrawBackButton, function()
+		if isPointerOverWithdrawSlider() then
+			return
+		end
+		showHomePage()
+	end)
+	bindButtonClick(refs.withdrawMoneyButton, function()
+		local amount = getWithdrawAmountFromFraction()
+		if amount <= 0 then
+			setStatus("Select an amount above $0", true)
+			return
+		end
+		actionRemote:FireServer({ action = "ATMWithdrawMoney", amount = amount })
+		-- Reset slider to zero so the amount shown reflects $0 until the server confirms
+		withdrawSliderFraction = 0
+		applyManualWithdrawVisual(0)
+		refreshWithdrawPreview()
 	end)
 	bindButtonClick(refs.hackStartButton, function()
 		if not canHackCurrentATM then
-			setStatus("This ATM cannot be hacked", true)
+			if RunService:IsStudio() and hackDebugInfo ~= "" then
+				warn("[ATM Hack Debug] denied before prompt: " .. hackDebugInfo)
+			end
+			setStatus(hackUnavailableReason, true)
 			return
 		end
-		showPage(refs.hackPromptPage)
+		if not isHackReadyCurrentATM then
+			if RunService:IsStudio() and hackDebugInfo ~= "" then
+				warn("[ATM Hack Debug] not ready: " .. hackDebugInfo)
+			end
+			setStatus(hackUnavailableReason, true)
+			return
+		end
+		startHackPromptFlow()
 	end)
 
-	setRootOpen(false)
+	-- Only reset visibility when first setting up, not while the ATM is already open.
+	if not isAtmOpen then
+		setRootOpen(false)
+		showHomePage()
+	end
+	resetHackPromptState()
+	if refs.blockAccess and refs.blockAccess:IsA("GuiObject") then
+		refs.blockAccess.Visible = false
+	end
 	refreshDepositPreview()
-	showHomePage()
 	return true
 end
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch)
-		and refs.depositPage
-		and refs.depositPage:IsA("GuiObject")
-		and refs.depositPage.Visible then
+	if (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
 		local pointerPos = input.UserInputType == Enum.UserInputType.Touch and input.Position or UserInputService:GetMouseLocation()
-		if (refs.depositSlider and refs.depositSlider:IsA("GuiObject") and pointInsideGuiObject(refs.depositSlider, pointerPos.X, pointerPos.Y))
-			or (refs.depositHandle and refs.depositHandle:IsA("GuiObject") and pointInsideGuiObject(refs.depositHandle, pointerPos.X, pointerPos.Y)) then
-			isDraggingDepositSlider = true
-			syncDepositFractionToPointer()
+
+		if refs.depositPage and refs.depositPage:IsA("GuiObject") and refs.depositPage.Visible then
+			if (refs.depositSlider and refs.depositSlider:IsA("GuiObject") and pointInsideGuiObject(refs.depositSlider, pointerPos.X, pointerPos.Y))
+				or (refs.depositHandle and refs.depositHandle:IsA("GuiObject") and pointInsideGuiObject(refs.depositHandle, pointerPos.X, pointerPos.Y)) then
+				isDraggingDepositSlider = true
+				syncDepositFractionToPointer()
+			end
+		end
+
+		if refs.withdrawPage and refs.withdrawPage:IsA("GuiObject") and refs.withdrawPage.Visible then
+			if (refs.withdrawSlider and refs.withdrawSlider:IsA("GuiObject") and pointInsideGuiObject(refs.withdrawSlider, pointerPos.X, pointerPos.Y))
+				or (refs.withdrawHandle and refs.withdrawHandle:IsA("GuiObject") and pointInsideGuiObject(refs.withdrawHandle, pointerPos.X, pointerPos.Y)) then
+				isDraggingWithdrawSlider = true
+				syncWithdrawFractionToPointer()
+			end
 		end
 	end
 
-	if gameProcessed then
-		return
+	if (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch)
+		and refs.hackPromptPage
+		and refs.hackPromptPage:IsA("GuiObject")
+		and refs.hackPromptPage.Visible then
+		local pointerPos = input.UserInputType == Enum.UserInputType.Touch and input.Position or UserInputService:GetMouseLocation()
+		if not isPointerOverHackNavigation(pointerPos.X, pointerPos.Y) then
+			beginHackMinigameFromPrompt(hackIntroToken)
+		end
 	end
 
 	if input.KeyCode == Enum.KeyCode.Escape then
@@ -531,6 +1042,7 @@ end)
 UserInputService.InputEnded:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		isDraggingDepositSlider = false
+		isDraggingWithdrawSlider = false
 	end
 end)
 
@@ -553,6 +1065,25 @@ RunService.RenderStepped:Connect(function()
 			end
 		end
 	end
+
+	if refs.withdrawPage and refs.withdrawPage:IsA("GuiObject") and refs.withdrawPage.Visible then
+		if (not refs.withdrawHandle or not refs.withdrawHandle:IsA("GuiObject")) then
+			refs.withdrawHandle = findHandleForWithdrawSlider()
+		end
+		if (not refs.withdrawSliderAmount or not refs.withdrawSliderAmount:IsA("GuiObject")) then
+			refs.withdrawSliderAmount = findSliderAmountForWithdrawSlider()
+		end
+
+		if isDraggingWithdrawSlider then
+			syncWithdrawFractionToPointer()
+		else
+			local fraction = getActiveWithdrawFraction()
+			if fraction and math.abs(fraction - withdrawSliderFraction) >= 0.001 then
+				withdrawSliderFraction = fraction
+				refreshWithdrawPreview()
+			end
+		end
+	end
 end)
 
 updatedRemote.OnClientEvent:Connect(function(snapshot)
@@ -566,7 +1097,7 @@ noticeRemote.OnClientEvent:Connect(function(message)
 
 	noticeToken += 1
 	local token = noticeToken
-	setStatus(message, string.find(string.lower(message), "failed", 1, true) ~= nil)
+	setStatus(message, isFailureMessage(message))
 
 	task.delay(2.6, function()
 		if token ~= noticeToken then
@@ -582,6 +1113,7 @@ atmOpenedRemote.OnClientEvent:Connect(function(payload)
 	if not refs.atmGui then
 		resolveAndBindUi()
 	end
+	isAtmOpen = true
 	setRootOpen(true)
 	showHomePage()
 	setStatus("ATM access granted", false)
