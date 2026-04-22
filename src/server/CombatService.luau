@@ -6,6 +6,7 @@ local Debris = game:GetService("Debris")
 local CombatRemotes = require(ReplicatedStorage.Shared.CombatRemotes)
 local InventoryConfig = require(ReplicatedStorage.Shared.InventoryConfig)
 local InventoryService = require(script.Parent.InventoryService)
+local ShieldService = require(script.Parent.ShieldService)
 
 local CombatService = {}
 
@@ -1417,7 +1418,15 @@ function CombatService.ApplyDamage(attacker, targetHumanoid, baseDamage, hitPart
 	end
 
 	local finalDamage, isHeadshot = calculateDamage(baseDamage, damageClass, hitPart)
-	targetHumanoid:TakeDamage(finalDamage)
+	local damageAfterShield = finalDamage
+	local absorbedByShield = 0
+	if targetPlayer then
+		damageAfterShield, absorbedByShield = ShieldService.AbsorbDamage(targetPlayer, finalDamage)
+	end
+
+	if damageAfterShield > 0 then
+		targetHumanoid:TakeDamage(damageAfterShield)
+	end
 
 	if targetPlayer then
 		emitFeedback({
@@ -1426,12 +1435,13 @@ function CombatService.ApplyDamage(attacker, targetHumanoid, baseDamage, hitPart
 			attackerUserId = attacker and attacker.UserId or 0,
 			targetUserId = targetPlayer.UserId,
 			hitPosition = hitPart and hitPart.Position or targetCharacter:GetPivot().Position,
-			damage = finalDamage,
+			damage = damageAfterShield,
+			absorbedByShield = absorbedByShield,
 			isHeadshot = isHeadshot,
 		})
 	end
 
-	return finalDamage, isHeadshot
+	return damageAfterShield, isHeadshot
 end
 
 local function performAttack(attacker, category, tool, itemId)

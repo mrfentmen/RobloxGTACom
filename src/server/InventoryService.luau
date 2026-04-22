@@ -14,6 +14,7 @@ local AdminConfig = require(ReplicatedStorage.Shared.AdminConfig)
 local DownedService = require(script.Parent.DownedService)
 local MoneyService = require(script.Parent.MoneyService)
 local JobService = require(script.Parent.JobService)
+local ShieldService = require(script.Parent.ShieldService)
 
 local InventoryService = {}
 
@@ -22,11 +23,12 @@ local AUTOSAVE_SECONDS = 60
 local PICKUP_TOUCH_COOLDOWN_SECONDS = 0.15
 local BANDAGE_HEAL_AMOUNT = 50
 local BANDAGE_ITEM_ID = "bandage"
+local BODY_ARMOR_ITEM_ID = "bodyarmor"
 local MAX_DROP_STACK = 10
 local SAFE_TAG = "Safe"
 local SAFE_TEST_TAG = "TestSafe"
-local TEST_SAFE_OWNER_USER_ID = BurglaryConfig.TEST_SAFE_OWNER_USER_ID or 123456789
-local TEST_SAFE_OWNER_NAME = BurglaryConfig.TEST_SAFE_OWNER_NAME or "testsafe"
+local TEST_SAFE_OWNER_USER_ID = BurglaryConfig["TEST_SAFE_OWNER_USER_ID"] or 123456789
+local TEST_SAFE_OWNER_NAME = BurglaryConfig["TEST_SAFE_OWNER_NAME"] or "testsafe"
 local SAFE_ACCESS_SECONDS = 120
 local WEAPON_VENDOR_TAG = "WeaponVendor"
 local VENDOR_ACCESS_SECONDS = 120
@@ -1752,7 +1754,7 @@ local function getSafeOwnerUserId(safeInstance)
 	return nil
 end
 
-local function requiresPurchaseClaim(instance)
+local function _requiresPurchaseClaim(instance)
 	local current = instance
 	while current do
 		if current:GetAttribute("RequirePurchaseForOwnership") == true then
@@ -2811,6 +2813,29 @@ local function handleAction(player, payload)
 		if not canUseCarriedItem(player, itemId) then
 			return
 		end
+		if itemId == BODY_ARMOR_ITEM_ID then
+			local canUseArmor, reason = ShieldService.CanUseBodyArmor(player)
+			if not canUseArmor then
+				sendNotice(player, reason or "Shield is already full")
+				return
+			end
+
+			local removedArmor = removeCarriedItems(player, itemId, 1)
+			if removedArmor <= 0 then
+				return
+			end
+
+			local applied, applyReason = ShieldService.ApplyBodyArmor(player)
+			if not applied then
+				addCarriedItem(player, itemId, removedArmor)
+				sendNotice(player, applyReason or "Could not equip body armor")
+				return
+			end
+
+			pushUpdate(player)
+			sendNotice(player, "Body armor equipped")
+			return
+		end
 		amount = clampAmountForItem(itemId, payload.amount or 1)
 		local removed = removeCarriedItems(player, itemId, amount)
 		if removed > 0 then
@@ -2946,6 +2971,32 @@ local function handleAction(player, payload)
 		if applyPlayerState(targetPlayer, payload.stateName) then
 			pushUpdate(targetPlayer)
 		end
+		return
+	end
+
+	if action == "DebugTakeDamage" and (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) then
+		local targetPlayer = resolveTargetPlayer(player, payload)
+		local requested = payload.amount
+		if typeof(requested) ~= "number" then
+			requested = 25
+		end
+		local damageAmount = math.clamp(math.floor(requested), 1, 1000)
+
+		local healthDamage, absorbedByShield = ShieldService.ApplyDamage(targetPlayer, damageAmount)
+		sendNotice(player, string.format("Debug damage -> %s | requested:%d absorbed:%d health:%d", targetPlayer.Name, damageAmount, absorbedByShield, healthDamage))
+		return
+	end
+
+	if action == "DebugAddShield" and (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) then
+		local targetPlayer = resolveTargetPlayer(player, payload)
+		local requested = payload.amount
+		if typeof(requested) ~= "number" then
+			requested = 25
+		end
+		local shieldAmount = math.clamp(math.floor(requested), 1, 1000)
+
+		local added, currentShield, maxShield = ShieldService.AddShield(targetPlayer, shieldAmount)
+		sendNotice(player, string.format("Debug shield -> %s | +%d (%d/%d)", targetPlayer.Name, added, currentShield, maxShield))
 		return
 	end
 

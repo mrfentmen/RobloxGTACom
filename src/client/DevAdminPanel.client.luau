@@ -196,9 +196,13 @@ itemAmountBox.Text = "1"
 local spawnItemButton = createButton(generalPage, "Spawn", 345, 90, 65, themeColor(58, 119, 208))
 
 createLabel(generalPage, "Money", 130)
-local moneyAmountBox = createTextBox(generalPage, "money amount", 10, 152, 190)
+local moneyAmountBox = createTextBox(generalPage, "money amount", 10, 152, 170)
 moneyAmountBox.Text = "100"
-local addMoneyButton = createButton(generalPage, "Add Money", 210, 152, 95, themeColor(47, 155, 91))
+local addMoneyButton = createButton(generalPage, "Add Money", 190, 152, 80, themeColor(47, 155, 91))
+local addShieldButton = createButton(generalPage, "Add Shield", 275, 152, 85, themeColor(60, 120, 200))
+local damageAmountBox = createTextBox(generalPage, "dmg", 365, 152, 40)
+damageAmountBox.Text = "25"
+local takeDamageButton = createButton(generalPage, "Take Damage", 410, 152, 95, themeColor(170, 58, 58))
 
 createLabel(generalPage, "States", 192)
 local normalButton = createButton(generalPage, "Normal", 10, 214, 75, themeColor(58, 119, 208))
@@ -341,6 +345,24 @@ addMoneyButton.MouseButton1Click:Connect(function()
 	local amount = parseAmount(moneyAmountBox.Text, 100)
 	sendMoneyAction({
 		action = "DebugGainMoney",
+		targetName = getTargetName(targetBox),
+		amount = amount,
+	})
+end)
+
+addShieldButton.MouseButton1Click:Connect(function()
+	local amount = parseAmount(moneyAmountBox.Text, 25)
+	sendAction({
+		action = "DebugAddShield",
+		targetName = getTargetName(targetBox),
+		amount = amount,
+	})
+end)
+
+takeDamageButton.MouseButton1Click:Connect(function()
+	local amount = parseAmount(damageAmountBox.Text, 25)
+	sendAction({
+		action = "DebugTakeDamage",
 		targetName = getTargetName(targetBox),
 		amount = amount,
 	})

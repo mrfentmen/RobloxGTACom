@@ -79,6 +79,15 @@ InventoryConfig.Items = {
 		maxStack = 20,
 		useRule = "heal_or_self_revive",
 	},
+	bodyarmor = {
+		displayName = "Body Armor",
+		dropColor = Color3.fromRGB(52, 136, 255),
+		itemType = "resource",
+		category = "armor",
+		maxStack = 5,
+		useRule = "restore_shield",
+		baseValue = 1200,
+	},
 	lockpick = {
 		displayName = "Lockpick",
 		dropColor = Color3.fromRGB(197, 179, 123),
