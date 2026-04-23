@@ -3373,6 +3373,38 @@ function InventoryService.GrantCarriedItem(player, itemId, amount)
 	return granted
 end
 
+function InventoryService.GrantCaseRewardItem(player, itemId, amount)
+	if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+		return false, "invalid_item", 0
+	end
+
+	local state = getState(player)
+	if not state then
+		return false, "no_state", 0
+	end
+
+	local requestAmount = clampAmountForItem(itemId, amount or 1)
+	if requestAmount <= 0 then
+		return false, "invalid_amount", 0
+	end
+
+	local granted = addCarriedItem(player, itemId, requestAmount)
+	if granted > 0 then
+		pushUpdate(player)
+		return true, "inventory", granted
+	end
+
+	local currentSafe = clampAmountForItem(itemId, state.safe[itemId] or 0)
+	state.safe[itemId] = clampAmountForItem(itemId, currentSafe + requestAmount)
+	if InventoryConfig.isWeaponItem(itemId) then
+		state.weaponMeta[itemId] = getFreshWeaponMeta(itemId)
+	end
+	markDirty(player)
+	pushUpdate(player)
+
+	return true, "safe", requestAmount
+end
+
 function InventoryService.SendNotice(player, message)
 	if not player or typeof(message) ~= "string" or message == "" then
 		return

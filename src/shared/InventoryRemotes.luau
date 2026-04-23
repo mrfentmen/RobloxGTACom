@@ -8,5 +8,6 @@ return {
 	RepairOpened = "RepairOpened",
 	PawnOpened = "PawnOpened",
 	StoreOpened = "StoreOpened",
+	WeaponCaseFocus = "WeaponCaseFocus",
 	Notice = "InventoryNotice",
 }
