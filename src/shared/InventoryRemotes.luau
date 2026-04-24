@@ -9,5 +9,6 @@ return {
 	PawnOpened = "PawnOpened",
 	StoreOpened = "StoreOpened",
 	WeaponCaseFocus = "WeaponCaseFocus",
+	WeaponCasePurchased = "WeaponCasePurchased",
 	Notice = "InventoryNotice",
 }

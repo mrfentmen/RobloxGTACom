@@ -32,6 +32,7 @@ local TEST_SAFE_OWNER_NAME = BurglaryConfig["TEST_SAFE_OWNER_NAME"] or "testsafe
 local SAFE_ACCESS_SECONDS = 120
 local WEAPON_VENDOR_TAG = "WeaponVendor"
 local VENDOR_ACCESS_SECONDS = 120
+local DEBUG_WEAPON_VENDOR_FLOW = true
 local REPAIR_TABLE_TAG = "RepairTable"
 local REPAIR_ACCESS_SECONDS = 120
 local PAWN_SHOP_TAG = "PawnShop"
@@ -56,6 +57,7 @@ local safePromptConnections = {}
 local vendorAccessUntil = {}
 local vendorAccessTarget = {}
 local vendorPromptConnections = {}
+local vendorPromptInstances = {}
 local repairAccessUntil = {}
 local repairAccessTarget = {}
 local repairPromptConnections = {}
@@ -69,6 +71,13 @@ local storePromptConnections = {}
 local runtimeToolTemplatesByItemId = {}
 local caseIdByProductId = {}
 local remotes: any = {}
+
+local function logWeaponVendor(message)
+	if not DEBUG_WEAPON_VENDOR_FLOW then
+		return
+	end
+	print(string.format("[WeaponVendorFlow][Server] %s", tostring(message)))
+end
 
 local function shallowCopyMap(source)
 	local result = {}
@@ -1375,6 +1384,17 @@ local function sendWeaponCaseRewardNotice(player, caseId, rewardItemId, destinat
 	sendNotice(player, string.format("%s %s and rolled %s.", caseName, paidText, rewardName))
 end
 
+local function fireWeaponCasePurchased(player, caseId, rewardItemId, destination)
+	if not remotes.weaponCasePurchased then
+		return
+	end
+	remotes.weaponCasePurchased:FireClient(player, {
+		caseId = caseId,
+		rewardItemId = rewardItemId,
+		destination = destination,
+	})
+end
+
 local function buyWeaponCaseWithWallet(player, caseId)
 	if not InventoryConfig.isWeaponCaseId(caseId) then
 		sendNotice(player, "Invalid weapon case")
@@ -1406,6 +1426,7 @@ local function buyWeaponCaseWithWallet(player, caseId)
 	end
 
 	sendWeaponCaseRewardNotice(player, caseId, rewardItemId, destination, string.format("opened for $%d", cost))
+	fireWeaponCasePurchased(player, caseId, rewardItemId, destination)
 end
 
 local function rebuildWeaponCaseProductMap()
@@ -1438,6 +1459,7 @@ local function processWeaponCaseReceipt(receiptInfo)
 	end
 
 	sendWeaponCaseRewardNotice(player, caseId, rewardItemId, destination, "opened through Robux")
+	fireWeaponCasePurchased(player, caseId, rewardItemId, destination)
 	return Enum.ProductPurchaseDecision.PurchaseGranted
 end
 
@@ -1950,11 +1972,24 @@ end
 local function grantVendorAccess(player, vendorInstance)
 	vendorAccessUntil[player.UserId] = os.clock() + VENDOR_ACCESS_SECONDS
 	vendorAccessTarget[player.UserId] = vendorInstance
+	local prompt = vendorPromptInstances[vendorInstance]
+	if prompt and prompt.Parent then
+		prompt.Enabled = false
+		logWeaponVendor(string.format("Disabled prompt for vendor '%s' while UI is open", vendorInstance:GetFullName()))
+	end
 end
 
 local function revokeVendorAccess(player)
+	local vendorInstance = vendorAccessTarget[player.UserId]
 	vendorAccessUntil[player.UserId] = nil
 	vendorAccessTarget[player.UserId] = nil
+	if vendorInstance then
+		local prompt = vendorPromptInstances[vendorInstance]
+		if prompt and prompt.Parent then
+			prompt.Enabled = true
+			logWeaponVendor(string.format("Re-enabled prompt for vendor '%s' after UI close", vendorInstance:GetFullName()))
+		end
+	end
 end
 
 local function _hasVendorAccess(player)
@@ -1978,6 +2013,7 @@ end
 local function ensureVendorPrompt(vendorInstance)
 	local promptPart = resolveVendorPromptPart(vendorInstance)
 	if not promptPart then
+		logWeaponVendor(string.format("Skipped vendor '%s': no prompt part", vendorInstance:GetFullName()))
 		return
 	end
 
@@ -1995,27 +2031,36 @@ local function ensureVendorPrompt(vendorInstance)
 		prompt.MaxActivationDistance = 10
 		prompt.RequiresLineOfSight = false
 		prompt.Parent = promptPart
+		logWeaponVendor(string.format("Created prompt for vendor '%s' on '%s'", vendorInstance:GetFullName(), promptPart:GetFullName()))
 	end
+	vendorPromptInstances[vendorInstance] = prompt
 
 	if vendorPromptConnections[vendorInstance] then
 		return
 	end
 
 	vendorPromptConnections[vendorInstance] = prompt.Triggered:Connect(function(player)
+		logWeaponVendor(string.format("Prompt triggered by %s on vendor '%s'", player.Name, vendorInstance:GetFullName()))
 		grantVendorAccess(player, vendorInstance)
 		pushUpdate(player)
 		if remotes.vendorOpened then
+			logWeaponVendor(string.format("Firing VendorOpened to %s with payload '%s'", player.Name, tostring(vendorInstance.Name)))
 			remotes.vendorOpened:FireClient(player, vendorInstance.Name)
+		else
+			logWeaponVendor("VendorOpened remote missing at trigger time")
 		end
 	end)
 end
 
 local function ensureWeaponVendors()
-	for _, vendorInstance in ipairs(CollectionService:GetTagged(WEAPON_VENDOR_TAG)) do
+	local tagged = CollectionService:GetTagged(WEAPON_VENDOR_TAG)
+	logWeaponVendor(string.format("Scanning tagged vendors: %d", #tagged))
+	for _, vendorInstance in ipairs(tagged) do
 		ensureVendorPrompt(vendorInstance)
 	end
 
 	CollectionService:GetInstanceAddedSignal(WEAPON_VENDOR_TAG):Connect(function(vendorInstance)
+		logWeaponVendor(string.format("Tagged vendor added: %s", vendorInstance:GetFullName()))
 		ensureVendorPrompt(vendorInstance)
 	end)
 end
@@ -3143,6 +3188,17 @@ local function createRemotes()
 		vendorOpenedRemote.Parent = folder
 	end
 
+	local weaponCasePurchasedRemote = folder:FindFirstChild(InventoryRemotes.WeaponCasePurchased)
+	if weaponCasePurchasedRemote and not weaponCasePurchasedRemote:IsA("RemoteEvent") then
+		weaponCasePurchasedRemote:Destroy()
+		weaponCasePurchasedRemote = nil
+	end
+	if not weaponCasePurchasedRemote then
+		weaponCasePurchasedRemote = Instance.new("RemoteEvent")
+		weaponCasePurchasedRemote.Name = InventoryRemotes.WeaponCasePurchased
+		weaponCasePurchasedRemote.Parent = folder
+	end
+
 	local repairOpenedRemote = folder:FindFirstChild(InventoryRemotes.RepairOpened)
 	if repairOpenedRemote and not repairOpenedRemote:IsA("RemoteEvent") then
 		repairOpenedRemote:Destroy()
@@ -3192,6 +3248,7 @@ local function createRemotes()
 	remotes.updated = updatedRemote
 	remotes.safeOpened = safeOpenedRemote
 	remotes.vendorOpened = vendorOpenedRemote
+	remotes.weaponCasePurchased = weaponCasePurchasedRemote
 	remotes.repairOpened = repairOpenedRemote
 	remotes.pawnOpened = pawnOpenedRemote
 	remotes.storeOpened = storeOpenedRemote
