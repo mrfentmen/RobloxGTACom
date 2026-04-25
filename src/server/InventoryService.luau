@@ -255,6 +255,87 @@ local function normalizeItemId(raw)
 	return nil
 end
 
+local function normalizeAssetId(raw)
+	if typeof(raw) == "number" then
+		if raw <= 0 then
+			return nil
+		end
+		return string.format("rbxassetid://%d", math.floor(raw))
+	end
+
+	if typeof(raw) ~= "string" then
+		return nil
+	end
+
+	if raw == "" then
+		return nil
+	end
+
+	if string.match(raw, "^%d+$") then
+		return "rbxassetid://" .. raw
+	end
+
+	return raw
+end
+
+local function inferToolIconAsset(tool)
+	if not tool or not tool:IsA("Tool") then
+		return nil
+	end
+
+	local direct = normalizeAssetId(tool.TextureId)
+	if direct then
+		return direct
+	end
+
+	for _, descendant in ipairs(tool:GetDescendants()) do
+		if descendant:IsA("Decal") or descendant:IsA("Texture") then
+			local fromDecal = normalizeAssetId(descendant.Texture)
+			if fromDecal then
+				return fromDecal
+			end
+		elseif descendant:IsA("SpecialMesh") then
+			local fromMesh = normalizeAssetId(descendant.TextureId)
+			if fromMesh then
+				return fromMesh
+			end
+		elseif descendant:IsA("MeshPart") then
+			local fromMeshPart = normalizeAssetId(descendant.TextureID)
+			if fromMeshPart then
+				return fromMeshPart
+			end
+		elseif descendant:IsA("SurfaceAppearance") then
+			local fromSA = normalizeAssetId(descendant.AlbedoMap)
+			if fromSA then
+				return fromSA
+			end
+		end
+	end
+
+	return nil
+end
+
+local function ensureToolTextureId(tool)
+	if not tool or not tool:IsA("Tool") then
+		return
+	end
+
+	-- InventoryConfig icon takes first priority so designers can override via config.
+	local itemId = tool:GetAttribute("ItemId") or tool:GetAttribute("InventoryItemId")
+	if typeof(itemId) == "string" then
+		local configIcon = InventoryConfig.getItemIcon(itemId)
+		if configIcon then
+			tool.TextureId = configIcon
+			return
+		end
+	end
+
+	local iconAsset = inferToolIconAsset(tool)
+	if iconAsset then
+		tool.TextureId = iconAsset
+	end
+end
+
 local function inferItemIdFromTool(tool)
 	local resolved
 
@@ -280,6 +361,16 @@ local function getToolContainers(player)
 		table.insert(containers, player.Character)
 	end
 	return containers
+end
+
+local function refreshPlayerToolIcons(player)
+	for _, container in ipairs(getToolContainers(player)) do
+		for _, child in ipairs(container:GetChildren()) do
+			if child:IsA("Tool") then
+				ensureToolTextureId(child)
+			end
+		end
+	end
 end
 
 local function clampWeaponDurability(itemId, durability, maxDurability)
@@ -968,6 +1059,7 @@ local function giveToolItem(player, itemId, amount, weaponMeta)
 	local maxStack = InventoryConfig.getMaxStack(itemId)
 	local existingTool = findToolByItemId(player, itemId)
 	if existingTool and maxStack > 1 and not InventoryConfig.isWeaponItem(itemId) then
+		ensureToolTextureId(existingTool)
 		local existingAmount = clampAmountForItem(itemId, existingTool:GetAttribute("Amount") or 1)
 		if existingAmount <= 0 then
 			existingAmount = 1
@@ -994,6 +1086,7 @@ local function giveToolItem(player, itemId, amount, weaponMeta)
 	end
 
 	local tool = template:Clone()
+	ensureToolTextureId(tool)
 
 	tool:SetAttribute("ItemId", itemId)
 	tool:SetAttribute("Amount", giveAmount)
@@ -1270,6 +1363,7 @@ local function loadPlayer(player)
 	end
 	markDirty(player)
 	savePlayer(player)
+	refreshPlayerToolIcons(player)
 
 	pushUpdate(player)
 end

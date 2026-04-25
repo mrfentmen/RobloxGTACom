@@ -589,6 +589,66 @@ InventoryConfig.Items = {
 	},
 }
 
+-- Item hotbar/inventory icon asset IDs.
+-- Set each value to "rbxassetid://XXXXXXX" after uploading your icon images.
+-- These are used for Tool.TextureId (hotbar) and 2D icon panels.
+InventoryConfig.ItemIcons = {
+	-- Weapons - melee
+	knife          = "",
+	sword          = "",
+	bat            = "",
+	hammer         = "",
+	sandal         = "",
+	pipe           = "",
+	brick          = "",
+	-- Weapons - pistols
+	pistol         = "",
+	glock          = "",
+	deserteagle    = "",
+	revolver       = "",
+	m1911          = "",
+	silencedpistol = "",
+	-- Weapons - SMG
+	uzi            = "",
+	mp5            = "",
+	tec9           = "",
+	-- Weapons - shotguns
+	pump           = "",
+	tactical       = "",
+	doublebarrel   = "",
+	-- Weapons - rifles
+	m4a1           = "",
+	ak47           = "",
+	scarl          = "",
+	-- Weapons - heavy
+	sniper         = "",
+	rpg            = "",
+	grenade        = "",
+	molotov        = "",
+	-- Consumables / misc
+	bandage        = "",
+	bodyarmor      = "",
+	lockpick       = "",
+	hackchip       = "",
+	signalbooster  = "",
+	decryptor      = "",
+	quantumspike   = "",
+}
+
+function InventoryConfig.getItemIcon(itemId)
+	if typeof(itemId) ~= "string" then
+		return nil
+	end
+	local raw = InventoryConfig.ItemIcons[itemId]
+	if typeof(raw) ~= "string" or raw == "" then
+		return nil
+	end
+	if string.match(raw, "^%d+$") then
+		return "rbxassetid://" .. raw
+	end
+	return raw
+end
+
 local CATEGORY_SORT_ORDER = {
 	money = 1,
 	medical = 2,

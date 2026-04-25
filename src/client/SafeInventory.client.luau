@@ -223,6 +223,223 @@ local CATEGORY_LABELS = {
 	misc = "Misc",
 }
 
+local function normalizeImageValue(value)
+	if typeof(value) == "number" then
+		if value <= 0 then
+			return nil
+		end
+		return string.format("rbxassetid://%d", math.floor(value))
+	end
+	if typeof(value) ~= "string" then
+		return nil
+	end
+	if value == "" then
+		return nil
+	end
+	if string.match(value, "^%d+$") then
+		return "rbxassetid://" .. value
+	end
+	return value
+end
+
+local function getImageFromTool(tool)
+	if not tool or not tool:IsA("Tool") then
+		return nil
+	end
+
+	local textureId = normalizeImageValue(tool.TextureId)
+	if textureId then
+		return textureId
+	end
+
+	for _, descendant in ipairs(tool:GetDescendants()) do
+		if descendant:IsA("Decal") or descendant:IsA("Texture") then
+			local texture = normalizeImageValue(descendant.Texture)
+			if texture then
+				return texture
+			end
+		end
+	end
+
+	return nil
+end
+
+local function findMatchingToolWithImage(container, itemId)
+	if not container then
+		return nil
+	end
+
+	local wanted = string.lower(itemId)
+	for _, descendant in ipairs(container:GetDescendants()) do
+		if descendant:IsA("Tool") then
+			local attrItemId = descendant:GetAttribute("ItemId")
+			local attrInventoryItemId = descendant:GetAttribute("InventoryItemId")
+			local matches = false
+			if typeof(attrItemId) == "string" and string.lower(attrItemId) == wanted then
+				matches = true
+			elseif typeof(attrInventoryItemId) == "string" and string.lower(attrInventoryItemId) == wanted then
+				matches = true
+			elseif string.lower(descendant.Name) == wanted then
+				matches = true
+			end
+
+			if matches then
+				local image = getImageFromTool(descendant)
+				if image then
+					return image
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local function findMatchingTool(container, itemId)
+	if not container then
+		return nil
+	end
+
+	local wanted = string.lower(itemId)
+	for _, descendant in ipairs(container:GetDescendants()) do
+		if descendant:IsA("Tool") then
+			local attrItemId = descendant:GetAttribute("ItemId")
+			local attrInventoryItemId = descendant:GetAttribute("InventoryItemId")
+			if (typeof(attrItemId) == "string" and string.lower(attrItemId) == wanted)
+				or (typeof(attrInventoryItemId) == "string" and string.lower(attrInventoryItemId) == wanted)
+				or string.lower(descendant.Name) == wanted then
+				return descendant
+			end
+		end
+	end
+
+	return nil
+end
+
+local function resolveItemTool(itemId)
+	local backpack = localPlayer:FindFirstChildOfClass("Backpack")
+	local character = localPlayer.Character
+
+	local fromBackpack = findMatchingTool(backpack, itemId)
+	if fromBackpack then
+		return fromBackpack
+	end
+
+	local fromCharacter = findMatchingTool(character, itemId)
+	if fromCharacter then
+		return fromCharacter
+	end
+
+	local fromPreviewTools = findMatchingTool(ReplicatedStorage:FindFirstChild("WeaponCasePreviewTools"), itemId)
+	if fromPreviewTools then
+		return fromPreviewTools
+	end
+
+	local fromTools = findMatchingTool(ReplicatedStorage:FindFirstChild("Tools"), itemId)
+	if fromTools then
+		return fromTools
+	end
+
+	return nil
+end
+
+local function createViewportIcon(parent, itemId)
+	local sourceTool = resolveItemTool(itemId)
+	if not sourceTool then
+		return false
+	end
+
+	local viewport = Instance.new("ViewportFrame")
+	viewport.Name = "ItemViewportIcon"
+	viewport.BackgroundTransparency = 1
+	viewport.Size = UDim2.fromOffset(20, 20)
+	viewport.Position = UDim2.fromOffset(7, 5)
+	viewport.Ambient = Color3.fromRGB(220, 220, 220)
+	viewport.LightColor = Color3.fromRGB(255, 255, 255)
+	viewport.LightDirection = Vector3.new(-1, -1, -1)
+	viewport.Parent = parent
+
+	local worldModel = Instance.new("WorldModel")
+	worldModel.Parent = viewport
+
+	local model = Instance.new("Model")
+	model.Name = "IconModel"
+	model.Parent = worldModel
+
+	for _, descendant in ipairs(sourceTool:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			local cloned = descendant:Clone()
+			cloned.Anchored = true
+			cloned.CanCollide = false
+			cloned.CanTouch = false
+			cloned.CanQuery = false
+			cloned.Parent = model
+		end
+	end
+
+	if #model:GetChildren() == 0 then
+		viewport:Destroy()
+		return false
+	end
+
+	local boundsCFrame = model:GetBoundingBox()
+	model:PivotTo(model:GetPivot() + (-boundsCFrame.Position))
+
+	local _, centeredSize = model:GetBoundingBox()
+	local maxAxis = math.max(centeredSize.X, centeredSize.Y, centeredSize.Z)
+	local cameraDistance = math.max(1.1, maxAxis * 1.8)
+
+	local camera = Instance.new("Camera")
+	camera.CFrame = CFrame.lookAt(
+		Vector3.new(cameraDistance * 0.85, cameraDistance * 0.65, cameraDistance),
+		Vector3.new(0, 0, 0)
+	)
+	camera.Parent = viewport
+	viewport.CurrentCamera = camera
+
+	return true
+end
+
+local function resolveItemImage(itemId)
+	local itemDef = InventoryConfig.Items[itemId]
+	if typeof(itemDef) == "table" then
+		local direct = normalizeImageValue(itemDef.image)
+			or normalizeImageValue(itemDef.imageId)
+			or normalizeImageValue(itemDef.icon)
+			or normalizeImageValue(itemDef.iconImage)
+			or normalizeImageValue(itemDef.thumbnail)
+			or normalizeImageValue(itemDef.thumbnailId)
+		if direct then
+			return direct
+		end
+	end
+
+	local backpack = localPlayer:FindFirstChildOfClass("Backpack")
+	local character = localPlayer.Character
+
+	local fromBackpack = findMatchingToolWithImage(backpack, itemId)
+	if fromBackpack then
+		return fromBackpack
+	end
+
+	local fromCharacter = findMatchingToolWithImage(character, itemId)
+	if fromCharacter then
+		return fromCharacter
+	end
+
+	local fromPreviewTools = findMatchingToolWithImage(ReplicatedStorage:FindFirstChild("WeaponCasePreviewTools"), itemId)
+	if fromPreviewTools then
+		return fromPreviewTools
+	end
+
+	local fromTools = findMatchingToolWithImage(ReplicatedStorage:FindFirstChild("Tools"), itemId)
+	if fromTools then
+		return fromTools
+	end
+
+	return nil
+end
+
 local function toDisplayCategory(category)
 	if typeof(category) ~= "string" or category == "" then
 		return CATEGORY_LABELS.misc
@@ -304,6 +521,44 @@ local function createItemButton(parent, itemId, amount, actionName)
 	button.TextSize = 13
 	button.TextColor3 = Color3.fromRGB(234, 239, 250)
 	button.Parent = parent
+
+	local textPadding = Instance.new("UIPadding")
+	textPadding.PaddingLeft = UDim.new(0, 34)
+	textPadding.PaddingRight = UDim.new(0, 6)
+	textPadding.Parent = button
+
+	local iconImage = resolveItemImage(itemId)
+	if iconImage then
+		local icon = Instance.new("ImageLabel")
+		icon.Name = "ItemIcon"
+		icon.BackgroundTransparency = 1
+		icon.Size = UDim2.fromOffset(20, 20)
+		icon.Position = UDim2.fromOffset(7, 5)
+		icon.Image = iconImage
+		icon.ScaleType = Enum.ScaleType.Fit
+		icon.Parent = button
+	elseif not createViewportIcon(button, itemId) then
+		local chip = Instance.new("Frame")
+		chip.Name = "ItemIconFallback"
+		chip.BackgroundColor3 = InventoryConfig.getDropColor(itemId)
+		chip.BorderSizePixel = 0
+		chip.Size = UDim2.fromOffset(20, 20)
+		chip.Position = UDim2.fromOffset(7, 5)
+		chip.Parent = button
+
+		local chipCorner = Instance.new("UICorner")
+		chipCorner.CornerRadius = UDim.new(0, 4)
+		chipCorner.Parent = chip
+
+		local chipText = Instance.new("TextLabel")
+		chipText.BackgroundTransparency = 1
+		chipText.Size = UDim2.fromScale(1, 1)
+		chipText.Text = string.upper(string.sub(InventoryConfig.getDisplayName(itemId), 1, 1))
+		chipText.Font = Enum.Font.GothamBold
+		chipText.TextSize = 11
+		chipText.TextColor3 = Color3.fromRGB(255, 255, 255)
+		chipText.Parent = chip
+	end
 
 	local buttonCorner = Instance.new("UICorner")
 	buttonCorner.CornerRadius = UDim.new(0, 6)

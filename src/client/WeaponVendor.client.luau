@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local MarketplaceService = game:GetService("MarketplaceService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 local TweenService = game:GetService("TweenService")
@@ -40,8 +41,10 @@ local CASE_MODEL_NAME_BY_ID = {
 local CASE_FADE_TIME = 0.18
 local CASE_CLOSE_TWEEN_TIME = 0.55
 local CASE_CLOSE_HOLD_AFTER_ROULETTE = 2.0
-local CASE_CAMERA_FOCUS_TWEEN_TIME = 0.4
+local _CASE_CAMERA_FOCUS_TWEEN_TIME = 0.4
 local CASE_CAMERA_FOV = 52
+local DEBUG_CASE_CAMERA = true
+local CASE_CAMERA_DEBUG_LOG_INTERVAL = 0.2
 local PREVIEW_TOOLS_FOLDER_NAME = "WeaponCasePreviewTools"
 local ROULETTE_SPIN_COUNT = 12
 local ROULETTE_WINNER_HOLD_SECONDS = 0.9
@@ -61,7 +64,6 @@ local crateUi = {
 	confirmCloseButton = nil,
 	weaponCaseText = nil,
 	buyCostAmount = nil,
-	confirmCaseLabel = nil,
 	confirmCaseAmount = nil,
 	gateBlocker = nil,
 	gateBlockerText = nil,
@@ -83,12 +85,64 @@ local restoreGameplayCamera
 
 local caseCameraActive = false
 local caseCameraTween = nil
+local cameraLockedCFrame = nil
+local CASE_CAMERA_BIND_NAME = "WeaponVendorCaseCameraLock"
+local caseCameraDebugLastLogAt = 0
+local hiddenCharacterParts = {}
 local savedCamera = {
 	cameraType = nil,
 	cameraSubject = nil,
 	cframe = nil,
 	fieldOfView = nil,
 }
+
+local function setLocalCharacterHidden(hidden)
+	local character = localPlayer.Character
+	if not character then
+		return
+	end
+
+	for _, descendant in ipairs(character:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			if hidden then
+				if hiddenCharacterParts[descendant] == nil then
+					hiddenCharacterParts[descendant] = descendant.LocalTransparencyModifier
+				end
+				descendant.LocalTransparencyModifier = 1
+			else
+				local original = hiddenCharacterParts[descendant]
+				if original ~= nil then
+					descendant.LocalTransparencyModifier = original
+					hiddenCharacterParts[descendant] = nil
+				end
+			end
+		end
+	end
+
+	if not hidden then
+		table.clear(hiddenCharacterParts)
+	end
+end
+
+local function getCameraSubjectName(subject)
+	if not subject then
+		return "nil"
+	end
+	local ok, fullName = pcall(function()
+		return subject:GetFullName()
+	end)
+	if ok and fullName then
+		return fullName
+	end
+	return tostring(subject)
+end
+
+local function logCaseCamera(message)
+	if not DEBUG_CASE_CAMERA then
+		return
+	end
+	print(string.format("[WeaponVendorCameraDebug] %s", message))
+end
 
 local function findTaggedCrateGuiRoot()
 	for _, tagged in ipairs(CollectionService:GetTagged(TAG_CRATE_ROOT)) do
@@ -224,28 +278,85 @@ local function focusCameraOnCase(caseModel)
 		caseCameraTween:Cancel()
 		caseCameraTween = nil
 	end
+	RunService:UnbindFromRenderStep(CASE_CAMERA_BIND_NAME)
 
-	savedCamera.cameraType = camera.CameraType
-	savedCamera.cameraSubject = camera.CameraSubject
-	savedCamera.cframe = camera.CFrame
-	savedCamera.fieldOfView = camera.FieldOfView
+	if not caseCameraActive then
+		savedCamera.cameraType = camera.CameraType
+		savedCamera.cameraSubject = camera.CameraSubject
+		savedCamera.cframe = camera.CFrame
+		savedCamera.fieldOfView = camera.FieldOfView
+	end
 
 	local centerCFrame, size = caseModel:GetBoundingBox()
 	local focusCenter = centerCFrame.Position
 	local maxAxis = math.max(size.X, size.Y, size.Z)
-	local frontOffset = centerCFrame.LookVector * (maxAxis * 2.2)
-	local heightOffset = Vector3.new(0, maxAxis * 0.55, 0)
+	local frontOffset = centerCFrame.LookVector * (maxAxis * 1.4)
+	local heightOffset = Vector3.new(0, maxAxis * 1.1, 0)
 	local targetPosition = focusCenter + frontOffset + heightOffset
-	local targetLook = focusCenter + Vector3.new(0, size.Y * 0.2, 0)
-	local targetCFrame = CFrame.lookAt(targetPosition, targetLook)
+	cameraLockedCFrame = CFrame.lookAt(targetPosition, focusCenter)
+	caseCameraDebugLastLogAt = 0
+
+	logCaseCamera(string.format(
+		"Focus begin | case=%s | savedType=%s | savedSubject=%s | targetPos=(%.2f, %.2f, %.2f) | focusCenter=(%.2f, %.2f, %.2f)",
+		caseModel:GetFullName(),
+		tostring(savedCamera.cameraType),
+		getCameraSubjectName(savedCamera.cameraSubject),
+		targetPosition.X,
+		targetPosition.Y,
+		targetPosition.Z,
+		focusCenter.X,
+		focusCenter.Y,
+		focusCenter.Z
+	))
 
 	camera.CameraType = Enum.CameraType.Scriptable
-	caseCameraTween = TweenService:Create(camera, TweenInfo.new(CASE_CAMERA_FOCUS_TWEEN_TIME, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
-		CFrame = targetCFrame,
-		FieldOfView = CASE_CAMERA_FOV,
-	})
-	caseCameraTween:Play()
+	camera.CameraSubject = nil
+	camera.CFrame = cameraLockedCFrame
+	camera.FieldOfView = CASE_CAMERA_FOV
+	setLocalCharacterHidden(true)
 	caseCameraActive = true
+
+	-- Run after the default camera update so the case camera cannot be overridden.
+	RunService:BindToRenderStep(CASE_CAMERA_BIND_NAME, Enum.RenderPriority.Camera.Value + 1, function()
+		if not caseCameraActive or not cameraLockedCFrame then
+			RunService:UnbindFromRenderStep(CASE_CAMERA_BIND_NAME)
+			logCaseCamera("RenderStep unbound (inactive or missing locked cframe)")
+			return
+		end
+
+		local activeCamera = Workspace.CurrentCamera
+		if not activeCamera then
+			return
+		end
+
+		if DEBUG_CASE_CAMERA then
+			local now = os.clock()
+			local subjectName = getCameraSubjectName(activeCamera.CameraSubject)
+			local posDrift = (activeCamera.CFrame.Position - cameraLockedCFrame.Position).Magnitude
+			local lookDrift = (activeCamera.CFrame.LookVector - cameraLockedCFrame.LookVector).Magnitude
+			local shouldLog = activeCamera.CameraType ~= Enum.CameraType.Scriptable
+				or activeCamera.CameraSubject ~= nil
+				or posDrift > 0.05
+				or lookDrift > 0.01
+
+			if shouldLog and (now - caseCameraDebugLastLogAt) >= CASE_CAMERA_DEBUG_LOG_INTERVAL then
+				caseCameraDebugLastLogAt = now
+				logCaseCamera(string.format(
+					"Override detected BEFORE lock | type=%s | subject=%s | posDrift=%.3f | lookDrift=%.3f | fov=%.2f",
+					tostring(activeCamera.CameraType),
+					subjectName,
+					posDrift,
+					lookDrift,
+					activeCamera.FieldOfView
+				))
+			end
+		end
+
+		activeCamera.CameraType = Enum.CameraType.Scriptable
+		activeCamera.CameraSubject = nil
+		activeCamera.CFrame = cameraLockedCFrame
+		activeCamera.FieldOfView = CASE_CAMERA_FOV
+	end)
 end
 
 restoreGameplayCamera = function()
@@ -253,7 +364,11 @@ restoreGameplayCamera = function()
 		return
 	end
 	caseCameraActive = false
+	cameraLockedCFrame = nil
+	setLocalCharacterHidden(false)
+	logCaseCamera("Restore begin")
 
+	RunService:UnbindFromRenderStep(CASE_CAMERA_BIND_NAME)
 	if caseCameraTween then
 		caseCameraTween:Cancel()
 		caseCameraTween = nil
@@ -275,6 +390,13 @@ restoreGameplayCamera = function()
 	if savedCamera.cameraSubject then
 		camera.CameraSubject = savedCamera.cameraSubject
 	end
+
+	logCaseCamera(string.format(
+		"Restore complete | type=%s | subject=%s | fov=%.2f",
+		tostring(camera.CameraType),
+		getCameraSubjectName(camera.CameraSubject),
+		camera.FieldOfView
+	))
 end
 
 local function findToolTemplate(itemId)
@@ -798,9 +920,11 @@ local function updateCrateTexts()
 
 	setTextOnInstance(crateUi.weaponCaseText, caseName)
 	setTextOnInstance(crateUi.buyCostAmount, string.format("$%d", price))
-	setTextOnInstance(crateUi.confirmCaseLabel, caseName)
 	setTextOnInstance(crateUi.confirmCaseAmount, string.format("$%d", price))
 	showClosedCasePreview(caseId)
+	if crateUi.previewModel and crateUi.previewModel.Parent then
+		focusCameraOnCase(crateUi.previewModel)
+	end
 end
 
 local function showCrateBuyPanel()
@@ -875,7 +999,6 @@ local function resolveCrateUiRefs()
 	crateUi.confirmYesButton = crateUi.confirmPanel and (findTaggedInRoot(crateUi.confirmPanel, "AcceptPurchase") or findDescendantByName(crateUi.confirmPanel, "AcceptPurchase") or findDescendantByName(crateUi.confirmPanel, "Yes")) or nil
 	crateUi.confirmNoButton = crateUi.confirmPanel and (findTaggedInRoot(crateUi.confirmPanel, "DeclinePurchase") or findDescendantByName(crateUi.confirmPanel, "DeclinePurchase") or findDescendantByName(crateUi.confirmPanel, "No")) or nil
 	crateUi.confirmCloseButton = crateUi.confirmPanel and (findTaggedInRoot(crateUi.confirmPanel, "CloseBuyCrate") or findDescendantByName(crateUi.confirmPanel, "CloseBuyCrate") or findDescendantByName(crateUi.confirmPanel, "CloseButton")) or nil
-	crateUi.confirmCaseLabel = crateUi.confirmPanel and (findTaggedInRoot(crateUi.confirmPanel, "CurrentCrate") or findDescendantByName(crateUi.confirmPanel, "CurrentCrate") or findDescendantByName(crateUi.confirmPanel, "CaseLabel")) or nil
 	crateUi.confirmCaseAmount = crateUi.confirmPanel and (findTaggedInRoot(crateUi.confirmPanel, "CaseAmount") or findDescendantByName(crateUi.confirmPanel, "CaseAmount")) or nil
 	crateUi.gateBlocker = crateUi.confirmPanel and findTaggedInRoot(crateUi.confirmPanel, "GateBlocker") or nil
 	crateUi.gateBlockerText = findFirstTextDescendant(crateUi.gateBlocker)
@@ -1512,13 +1635,16 @@ end)
 
 weaponCasePurchasedRemote.OnClientEvent:Connect(function(payload)
 	if typeof(payload) ~= "table" then
+		logCaseCamera("Purchase event ignored: payload not table")
 		return
 	end
 	local caseId = payload.caseId
 	if typeof(caseId) ~= "string" then
+		logCaseCamera("Purchase event ignored: missing caseId")
 		return
 	end
 	local winnerItemId = payload.rewardItemId
+	logCaseCamera(string.format("Purchase event received | caseId=%s | winnerItemId=%s", tostring(caseId), tostring(winnerItemId)))
 
 	if pendingPurchaseCaseId and pendingPurchaseCaseId ~= caseId then
 		print(string.format("[WeaponVendorFlow][Client] Received purchase for %s while pending was %s", caseId, pendingPurchaseCaseId))
@@ -1527,6 +1653,7 @@ weaponCasePurchasedRemote.OnClientEvent:Connect(function(payload)
 	pendingPurchaseCaseId = nil
 
 	if not crateUi.previewModel or not crateUi.previewModel.Parent then
+		logCaseCamera("Preview model missing at purchase time; rebuilding closed preview before focus")
 		showClosedCasePreview(caseId)
 	end
 
@@ -1535,6 +1662,8 @@ weaponCasePurchasedRemote.OnClientEvent:Connect(function(payload)
 		playPurchasedCaseOpenSequence(crateUi.previewModel, function()
 			startPurchaseRoulette(caseId, winnerItemId, crateUi.previewModel)
 		end)
+	else
+		logCaseCamera("Purchase event could not focus camera: preview model still missing")
 	end
 end)
 
