@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
+local CollectionService = game:GetService("CollectionService")
 
 local InventoryRemotes = require(ReplicatedStorage.Shared.InventoryRemotes)
 local InventoryConfig = require(ReplicatedStorage.Shared.InventoryConfig)
@@ -182,6 +183,154 @@ statusLabel.TextSize = 12
 statusLabel.TextColor3 = Color3.fromRGB(206, 226, 200)
 statusLabel.Parent = root
 
+local rodsItemTemplate = nil
+local fishItemTemplate = nil
+local closeButtonConn = nil
+
+local function markTemplateRow(templateRow)
+	if templateRow and templateRow:IsA("GuiObject") then
+		templateRow:SetAttribute("IsTemplateRow", true)
+		templateRow.Visible = false
+	end
+end
+
+local function findAnyDescendantByNames(rootNode, names)
+	if not rootNode then
+		return nil
+	end
+	for _, name in ipairs(names) do
+		local found = rootNode:FindFirstChild(name, true)
+		if found then
+			return found
+		end
+	end
+	return nil
+end
+
+local function setButtonText(button, text)
+	if not button then
+		return
+	end
+
+	if button:IsA("TextButton") then
+		button.Text = text
+		return
+	end
+
+	local textNode = button:FindFirstChild("Buy")
+		or button:FindFirstChild("Text")
+		or button:FindFirstChild("Label")
+		or findAnyDescendantByNames(button, { "ButtonText", "Title", "Item" })
+
+	if textNode and (textNode:IsA("TextLabel") or textNode:IsA("TextButton") or textNode:IsA("TextBox")) then
+		textNode.Text = text
+	end
+end
+
+local function setGuiVisible(instance, visible)
+	if not instance then
+		return
+	end
+	if instance:IsA("ScreenGui") then
+		instance.Enabled = visible
+		return
+	end
+	if instance:IsA("GuiObject") then
+		instance.Visible = visible
+	end
+end
+
+local function resolveFishingStoreGui()
+	for _, tagged in ipairs(CollectionService:GetTagged("FishingStoreGUI")) do
+		if tagged:IsDescendantOf(playerGui) and (tagged:IsA("ScreenGui") or tagged:IsA("Frame")) then
+			screenGui = tagged
+			title = findAnyDescendantByNames(tagged, { "Title" }) or title
+			walletLabel = findAnyDescendantByNames(tagged, { "WalletLabel", "Trasnfer", "Transfer" }) or walletLabel
+			levelLabel = findAnyDescendantByNames(tagged, { "LevelLabel", "FishingLevelLabel" }) or levelLabel
+			hintLabel = findAnyDescendantByNames(tagged, { "HintLabel", "Description" }) or hintLabel
+			closeButton = findAnyDescendantByNames(tagged, { "CloseButton" }) or closeButton
+			statusLabel = findAnyDescendantByNames(tagged, { "StatusLabel", "ResponseLabel" }) or statusLabel
+
+			rodsContainer = findAnyDescendantByNames(tagged, { "LeftBG", "InnerBG", "RodsContainer", "RodContainer", "LeftPanel" }) or rodsContainer
+			rodsTitle = findAnyDescendantByNames(tagged, { "Fishing Rods", "RodsTitle", "RodTitle", "FishingRodsTitle" }) or rodsTitle
+			if rodsContainer then
+				rodsList = findAnyDescendantByNames(rodsContainer, { "ScrollingFrame", "RodsList", "RodList", "List", "LeftList" }) or rodsList
+			end
+
+			fishContainer = findAnyDescendantByNames(tagged, { "RightBG", "rightBG", "FishContainer", "SellFishContainer", "RightPanel" }) or fishContainer
+			fishTitle = findAnyDescendantByNames(tagged, { "Sell Fish", "FishTitle", "SellFishTitle" }) or fishTitle
+			if fishContainer then
+				fishList = findAnyDescendantByNames(fishContainer, { "ScrollingFrame", "FishList", "SellFishList", "RightList" }) or fishList
+			end
+
+			if rodsList then
+				rodsItemTemplate = rodsList:FindFirstChild("FishingRodItem") or rodsList:FindFirstChild("ImageLabel") or rodsList:FindFirstChild("Item")
+				markTemplateRow(rodsItemTemplate)
+			end
+
+			if fishList then
+				fishItemTemplate = fishList:FindFirstChild("FishToSellItem") or fishList:FindFirstChild("Item")
+				markTemplateRow(fishItemTemplate)
+			end
+
+			return true
+		end
+	end
+	return false
+end
+
+local function resolveAmmoStoreGui()
+	for _, tagged in ipairs(CollectionService:GetTagged("AmmoShopGUI")) do
+		if tagged:IsDescendantOf(playerGui) and (tagged:IsA("ScreenGui") or tagged:IsA("Frame")) then
+			screenGui = tagged
+			title = findAnyDescendantByNames(tagged, { "Title" }) or title
+			walletLabel = findAnyDescendantByNames(tagged, { "WalletLabel", "Trasnfer", "Transfer" }) or walletLabel
+			hintLabel = findAnyDescendantByNames(tagged, { "HintLabel", "Hint" }) or hintLabel
+			closeButton = findAnyDescendantByNames(tagged, { "CloseButton" }) or closeButton
+			statusLabel = findAnyDescendantByNames(tagged, { "StatusLabel", "ResponseLabel" }) or statusLabel
+
+			rodsContainer = findAnyDescendantByNames(tagged, { "ListContainer", "InnerBG", "AmmoListContainer", "LeftBG" }) or rodsContainer
+			rodsTitle = findAnyDescendantByNames(tagged, { "AmmoForSale", "RodsTitle", "Title" }) or rodsTitle
+
+			if rodsContainer then
+				rodsList = findAnyDescendantByNames(rodsContainer, { "List", "ScrollingFrame", "AmmoList" }) or rodsList
+			end
+
+			if rodsList then
+				rodsItemTemplate = rodsList:FindFirstChild("AmmoItem") or rodsList:FindFirstChild("Item") or rodsList:FindFirstChild("ImageLabel")
+				markTemplateRow(rodsItemTemplate)
+			end
+
+			return true
+		end
+	end
+
+	local named = playerGui:FindFirstChild("AmmoShop", true)
+	if named and (named:IsA("ScreenGui") or named:IsA("Frame")) then
+		screenGui = named
+		title = findAnyDescendantByNames(named, { "Title" }) or title
+		walletLabel = findAnyDescendantByNames(named, { "WalletLabel", "Trasnfer", "Transfer" }) or walletLabel
+		hintLabel = findAnyDescendantByNames(named, { "HintLabel", "Hint" }) or hintLabel
+		closeButton = findAnyDescendantByNames(named, { "CloseButton" }) or closeButton
+		statusLabel = findAnyDescendantByNames(named, { "StatusLabel", "ResponseLabel" }) or statusLabel
+
+		rodsContainer = findAnyDescendantByNames(named, { "ListContainer", "InnerBG", "AmmoListContainer", "LeftBG" }) or rodsContainer
+		rodsTitle = findAnyDescendantByNames(named, { "AmmoForSale", "RodsTitle", "Title" }) or rodsTitle
+
+		if rodsContainer then
+			rodsList = findAnyDescendantByNames(rodsContainer, { "List", "ScrollingFrame", "AmmoList" }) or rodsList
+		end
+
+		if rodsList then
+			rodsItemTemplate = rodsList:FindFirstChild("AmmoItem") or rodsList:FindFirstChild("Item") or rodsList:FindFirstChild("ImageLabel")
+			markTemplateRow(rodsItemTemplate)
+		end
+
+		return true
+	end
+	return false
+end
+
 local opened = false
 local noticeToken = 0
 local currentStoreName = ""
@@ -195,8 +344,20 @@ local currentWallet = 0
 local currentFishingLevel = 1
 
 local function clearList(container)
+	if not container then
+		return
+	end
 	for _, child in ipairs(container:GetChildren()) do
-		if child:IsA("Frame") or child:IsA("TextLabel") or child:IsA("TextButton") then
+		if child:GetAttribute("IsTemplateRow") == true then
+			if child:IsA("GuiObject") then
+				child.Visible = false
+			end
+			continue
+		end
+		if child:IsA("UIListLayout") or child:IsA("UIPadding") or child:IsA("UIGridLayout") then
+			continue
+		end
+		if child:IsA("GuiObject") then
 			child:Destroy()
 		end
 	end
@@ -205,45 +366,72 @@ end
 local function setStatus(message, duration)
 	noticeToken += 1
 	local token = noticeToken
-	statusLabel.Text = tostring(message or "")
+	if statusLabel then
+		statusLabel.Text = tostring(message or "")
+	end
 
-	if duration and duration > 0 and statusLabel.Text ~= "" then
+	if duration and duration > 0 and statusLabel and statusLabel.Text ~= "" then
 		task.delay(duration, function()
 			if token ~= noticeToken then
 				return
 			end
-			statusLabel.Text = ""
+			if statusLabel then
+				statusLabel.Text = ""
+			end
 		end)
 	end
 end
 
 local function updateTopLabels()
-	walletLabel.Text = string.format("Wallet: $%d", currentWallet)
-	levelLabel.Text = string.format("Fishing Level: %d", currentFishingLevel)
+	if walletLabel then
+		walletLabel.Text = string.format("Wallet: $%d", currentWallet)
+	end
+	if levelLabel then
+		levelLabel.Text = string.format("Fishing Level: %d", currentFishingLevel)
+	end
 end
 
 local function setStoreModeUi(storeType)
 	if storeType == "fishing" then
-		levelLabel.Visible = true
-		hintLabel.Text = "Buy rods and sell fish."
-		rodsContainer.Visible = true
-		rodsContainer.Size = UDim2.new(0.5, -18, 1, -142)
-		fishContainer.Visible = true
+		if levelLabel then
+			levelLabel.Visible = true
+		end
+		if hintLabel then
+			hintLabel.Text = "Buy rods and sell fish."
+		end
+		if rodsContainer then
+			rodsContainer.Visible = true
+		end
+		if fishContainer then
+			fishContainer.Visible = true
+		end
 		return
 	end
 
-	levelLabel.Visible = false
+	if levelLabel then
+		levelLabel.Visible = false
+	end
 	if storeType == "hacking" then
-		hintLabel.Text = "Buy hacking gear and upgrade your breach kit."
-		rodsContainer.Visible = true
-		rodsContainer.Size = UDim2.new(0.5, -18, 1, -142)
-		fishContainer.Visible = true
+		if hintLabel then
+			hintLabel.Text = "Buy hacking gear and upgrade your breach kit."
+		end
+		if rodsContainer then
+			rodsContainer.Visible = true
+		end
+		if fishContainer then
+			fishContainer.Visible = true
+		end
 	else
 		-- ammo: single full-width panel
-		hintLabel.Text = "Buy ammo bundles for your weapons."
-		rodsContainer.Visible = true
-		rodsContainer.Size = UDim2.new(1, -24, 1, -142)
-		fishContainer.Visible = false
+		if hintLabel then
+			hintLabel.Text = "Buy ammo bundles for your weapons."
+		end
+		if rodsContainer then
+			rodsContainer.Visible = true
+		end
+		if fishContainer then
+			fishContainer.Visible = false
+		end
 	end
 end
 
@@ -354,12 +542,56 @@ local function getAmmoRows()
 end
 
 local function renderRods()
+	if not rodsList then
+		return
+	end
+	if rodsItemTemplate and rodsItemTemplate:IsA("GuiObject") then
+		rodsItemTemplate.Visible = false
+	end
 	clearList(rodsList)
-	rodsTitle.Text = "Fishing Rods"
-	rodsTitle.TextColor3 = Color3.fromRGB(223, 244, 206)
+	if rodsTitle then
+		rodsTitle.Text = "Fishing Rods"
+		rodsTitle.TextColor3 = Color3.fromRGB(223, 244, 206)
+	end
 
 	local rows = getRodRows()
 	for _, row in ipairs(rows) do
+		if rodsItemTemplate and rodsItemTemplate:IsA("GuiObject") then
+			local itemRow = rodsItemTemplate:Clone()
+			itemRow:SetAttribute("IsTemplateRow", false)
+			local itemText = itemRow:FindFirstChild("Item") or findAnyDescendantByNames(itemRow, { "ItemName", "Name", "Title", "Details", "DurabilityandSellPrice" })
+			if itemText and (itemText:IsA("TextLabel") or itemText:IsA("TextButton") or itemText:IsA("TextBox")) then
+				itemText.Text = row.name
+			end
+			local amountText = itemRow:FindFirstChild("Amount")
+			if amountText and (amountText:IsA("TextLabel") or amountText:IsA("TextButton") or amountText:IsA("TextBox")) then
+				amountText.Text = string.format("$%d", row.price)
+			end
+			local buyButton = itemRow:FindFirstChild("Buy") or findAnyDescendantByNames(itemRow, { "BuyButton", "BuyItemButton", "ActionButton", "SellItemButton" })
+			if buyButton and buyButton:IsA("GuiButton") then
+				local locked = currentFishingLevel < row.requiredLevel
+				if row.owned then
+					setButtonText(buyButton, "Owned")
+					buyButton.Active = false
+					buyButton.AutoButtonColor = false
+				elseif locked then
+					setButtonText(buyButton, string.format("Level %d", row.requiredLevel))
+					buyButton.Active = false
+					buyButton.AutoButtonColor = false
+				else
+					setButtonText(buyButton, "Buy")
+					buyButton.Active = true
+					buyButton.AutoButtonColor = true
+					buyButton.Activated:Connect(function()
+						inventoryActionRemote:FireServer({ action = "BuyStoreItem", itemId = row.itemId })
+					end)
+				end
+			end
+			itemRow.Visible = true
+			itemRow.Parent = rodsList
+			continue
+		end
+
 		local itemRow = Instance.new("Frame")
 		itemRow.Size = UDim2.new(1, 0, 0, 56)
 		itemRow.BackgroundColor3 = Color3.fromRGB(56, 76, 50)
@@ -402,7 +634,7 @@ local function renderRods()
 			buyButton.AutoButtonColor = false
 			buyButton.BackgroundColor3 = Color3.fromRGB(106, 120, 101)
 		elseif locked then
-			buyButton.Text = "Locked"
+			buyButton.Text = string.format("Level %d", row.requiredLevel)
 			buyButton.Active = false
 			buyButton.AutoButtonColor = false
 			buyButton.BackgroundColor3 = Color3.fromRGB(85, 92, 80)
@@ -419,9 +651,17 @@ local function renderRods()
 end
 
 local function renderFish()
+	if not fishList then
+		return
+	end
+	if fishItemTemplate and fishItemTemplate:IsA("GuiObject") then
+		fishItemTemplate.Visible = false
+	end
 	clearList(fishList)
-	fishTitle.Text = "Sell Fish"
-	fishTitle.TextColor3 = Color3.fromRGB(199, 236, 245)
+	if fishTitle then
+		fishTitle.Text = "Sell Fish"
+		fishTitle.TextColor3 = Color3.fromRGB(199, 236, 245)
+	end
 
 	local rows = getFishRows()
 	if #rows == 0 then
@@ -438,6 +678,39 @@ local function renderFish()
 	end
 
 	for _, row in ipairs(rows) do
+		if fishItemTemplate and fishItemTemplate:IsA("GuiObject") then
+			local itemRow = fishItemTemplate:Clone()
+			itemRow:SetAttribute("IsTemplateRow", false)
+			local itemText = itemRow:FindFirstChild("ItemDetailsQuantityandPrice") or itemRow:FindFirstChild("Item") or findAnyDescendantByNames(itemRow, { "ItemName", "Details", "DurabilityandSellPrice", "Durabilityandrepaircost", "Text" })
+			if itemText and (itemText:IsA("TextLabel") or itemText:IsA("TextButton") or itemText:IsA("TextBox")) then
+				itemText.Text = string.format("%s\nx%d | $%d each | Total $%d", row.name, row.amount, row.unitValue, row.totalValue)
+			end
+			local sellButton = findAnyDescendantByNames(itemRow, { "SellButton", "SellItemButton", "ActionButton", "RepairButton" })
+			if sellButton and sellButton:IsA("GuiButton") then
+				if sellButton:IsA("TextButton") then
+					sellButton.Text = "Sell All"
+				end
+				sellButton.Activated:Connect(function()
+					inventoryActionRemote:FireServer({ action = "SellFish", itemId = row.itemId, amount = row.amount })
+				end)
+			else
+				local clickOverlay = Instance.new("TextButton")
+				clickOverlay.Name = "SellOverlay"
+				clickOverlay.BackgroundTransparency = 1
+				clickOverlay.Size = UDim2.fromScale(1, 1)
+				clickOverlay.Text = ""
+				clickOverlay.BorderSizePixel = 0
+				clickOverlay.ZIndex = 50
+				clickOverlay.Parent = itemRow
+				clickOverlay.Activated:Connect(function()
+					inventoryActionRemote:FireServer({ action = "SellFish", itemId = row.itemId, amount = row.amount })
+				end)
+			end
+			itemRow.Visible = true
+			itemRow.Parent = fishList
+			continue
+		end
+
 		local itemRow = Instance.new("Frame")
 		itemRow.Size = UDim2.new(1, 0, 0, 56)
 		itemRow.BackgroundColor3 = Color3.fromRGB(42, 70, 76)
@@ -482,13 +755,76 @@ local function renderFish()
 end
 
 local function renderAmmo()
+	if not rodsList then
+		return
+	end
+	if rodsItemTemplate and rodsItemTemplate:IsA("GuiObject") then
+		rodsItemTemplate.Visible = false
+	end
 	clearList(rodsList)
 
-	rodsTitle.Text = "Ammunition"
-	rodsTitle.TextColor3 = Color3.fromRGB(255, 210, 100)
+	if rodsTitle then
+		rodsTitle.Text = "Ammunition"
+		rodsTitle.TextColor3 = Color3.fromRGB(255, 210, 100)
+	end
+
+	local function getItemImage(itemId)
+		local item = InventoryConfig.Items[itemId]
+		if typeof(item) ~= "table" then
+			return nil
+		end
+		if typeof(item.image) == "string" and item.image ~= "" then
+			return item.image
+		end
+		if typeof(item.imageId) == "string" and item.imageId ~= "" then
+			return item.imageId
+		end
+		if typeof(item.imageId) == "number" and item.imageId > 0 then
+			return "rbxassetid://" .. tostring(item.imageId)
+		end
+		return nil
+	end
 
 	local rows = getAmmoRows()
 	for _, row in ipairs(rows) do
+		if rodsItemTemplate and rodsItemTemplate:IsA("GuiObject") then
+			local itemRow = rodsItemTemplate:Clone()
+			itemRow:SetAttribute("IsTemplateRow", false)
+
+			local nameText = findAnyDescendantByNames(itemRow, { "ItemName", "Name", "Title", "Item" })
+			if nameText and (nameText:IsA("TextLabel") or nameText:IsA("TextButton") or nameText:IsA("TextBox")) then
+				nameText.Text = row.name
+			end
+
+			local priceText = findAnyDescendantByNames(itemRow, { "AmmoountandPrice", "AmountandPrice", "Amount", "Price", "Details" })
+			if priceText and (priceText:IsA("TextLabel") or priceText:IsA("TextButton") or priceText:IsA("TextBox")) then
+				local bundleLabel = row.bundleSize > 1 and string.format("x%d | ", row.bundleSize) or ""
+				priceText.Text = string.format("%s$%d", bundleLabel, row.price)
+			end
+
+			local ammoImage = findAnyDescendantByNames(itemRow, { "AmmoImage", "Image", "Icon" })
+			if ammoImage and ammoImage:IsA("ImageLabel") then
+				local imageValue = getItemImage(row.itemId)
+				if imageValue then
+					ammoImage.Image = imageValue
+				end
+			end
+
+			local buyButton = findAnyDescendantByNames(itemRow, { "BuyAmmo", "BuyButton", "Buy" })
+			if buyButton and buyButton:IsA("GuiButton") then
+				setButtonText(buyButton, "Buy")
+				buyButton.Active = true
+				buyButton.AutoButtonColor = true
+				buyButton.Activated:Connect(function()
+					inventoryActionRemote:FireServer({ action = "BuyStoreItem", itemId = row.itemId })
+				end)
+			end
+
+			itemRow.Visible = true
+			itemRow.Parent = rodsList
+			continue
+		end
+
 		local itemRow = Instance.new("Frame")
 		itemRow.Size = UDim2.new(1, 0, 0, 56)
 		itemRow.BackgroundColor3 = Color3.fromRGB(56, 76, 50)
@@ -536,12 +872,19 @@ local function renderAmmo()
 end
 
 local function renderHacking()
+	if not rodsList then
+		return
+	end
 	clearList(rodsList)
 	clearList(fishList)
 
-	rodsTitle.Text = "Hacking Gear"
-	fishTitle.Text = "Owned"
-	fishTitle.TextColor3 = Color3.fromRGB(199, 236, 245)
+	if rodsTitle then
+		rodsTitle.Text = "Hacking Gear"
+	end
+	if fishTitle then
+		fishTitle.Text = "Owned"
+		fishTitle.TextColor3 = Color3.fromRGB(199, 236, 245)
+	end
 
 	local rows = getHackingRows()
 	for _, row in ipairs(rows) do
@@ -678,12 +1021,10 @@ local function closeStoreUi()
 		return
 	end
 	opened = false
-	screenGui.Enabled = false
+	setGuiVisible(screenGui, false)
 	setStatus("", 0)
 	inventoryActionRemote:FireServer({ action = "CloseStore" })
 end
-
-closeButton.MouseButton1Click:Connect(closeStoreUi)
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then
@@ -734,8 +1075,26 @@ storeOpenedRemote.OnClientEvent:Connect(function(payload)
 		currentStoreName = tostring(payload or "Store")
 		currentStoreType = string.find(string.lower(currentStoreName), "fishing") and "fishing" or "ammo"
 	end
-	title.Text = string.format("Store: %s", currentStoreName)
-	screenGui.Enabled = true
+	if currentStoreType == "fishing" then
+		resolveFishingStoreGui()
+	elseif currentStoreType == "ammo" then
+		resolveAmmoStoreGui()
+	end
+	if closeButton and closeButton:IsA("GuiButton") then
+		if closeButtonConn then
+			closeButtonConn:Disconnect()
+			closeButtonConn = nil
+		end
+		closeButtonConn = closeButton.Activated:Connect(closeStoreUi)
+	end
+	if title and (title:IsA("TextLabel") or title:IsA("TextButton") or title:IsA("TextBox")) then
+		if currentStoreType == "fishing" then
+			title.Text = "Fishing Store"
+		else
+			title.Text = string.format("Store: %s", currentStoreName)
+		end
+	end
+	setGuiVisible(screenGui, true)
 	setStatus("", 0)
 
 	local okInventory, inventorySnapshot = pcall(function()

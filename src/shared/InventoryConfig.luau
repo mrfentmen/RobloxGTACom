@@ -226,6 +226,7 @@ InventoryConfig.Items = {
 	},
 	pistolammo = {
 		displayName = "9mm Ammo",
+		imageId = "rbxassetid://139785157186801",
 		dropColor = Color3.fromRGB(255, 176, 60),
 		itemType = "tool",
 		category = "ammo",
@@ -238,6 +239,7 @@ InventoryConfig.Items = {
 	},
 	shotgunammo = {
 		displayName = "12 Gauge Shells",
+		imageId = "rbxassetid://113347013696964",
 		dropColor = Color3.fromRGB(220, 80, 40),
 		itemType = "tool",
 		category = "ammo",
@@ -250,6 +252,7 @@ InventoryConfig.Items = {
 	},
 	smgammo = {
 		displayName = "SMG Ammo",
+		imageId = "rbxassetid://13488840422",
 		dropColor = Color3.fromRGB(180, 150, 60),
 		itemType = "tool",
 		category = "ammo",
@@ -261,6 +264,7 @@ InventoryConfig.Items = {
 	},
 	rifleammo = {
 		displayName = "Rifle Ammo",
+		imageId = "rbxassetid://138970527929048",
 		dropColor = Color3.fromRGB(100, 180, 80),
 		itemType = "tool",
 		category = "ammo",
@@ -272,6 +276,7 @@ InventoryConfig.Items = {
 	},
 	explosiveammo = {
 		displayName = "RPG Rocket",
+		imageId = "rbxassetid://80079462370842",
 		dropColor = Color3.fromRGB(200, 100, 50),
 		itemType = "tool",
 		category = "ammo",
@@ -283,6 +288,7 @@ InventoryConfig.Items = {
 	},
 	sniperAmmo = {
 		displayName = "Sniper Rounds",
+		imageId = "rbxassetid://17741727825",
 		dropColor = Color3.fromRGB(140, 200, 230),
 		itemType = "tool",
 		category = "ammo",

@@ -21,13 +21,9 @@ local getJobSnapshotRemote = jobRemoteFolder:WaitForChild(JobRemotes.GetSnapshot
 local jobUpdatedRemote = jobRemoteFolder:WaitForChild(JobRemotes.Updated)
 
 local fishingLevel = 1
-local armedUntil = 0
-local chargeBeganAt = nil
-local isCharging = false
 local waitingForBite = false
 local inBiteWindow = false
-local isHoldingMinigame = false
-local awaitingMinigameDismiss = false
+local claimWindowOpen = false
 
 local activeLure = nil
 local activeHookAttachment = nil
@@ -38,930 +34,1023 @@ local hookNoiseStrength = 0
 local lastSplashAt = 0
 local bobbleSeed = math.random(1000, 9000)
 local renderConnection = nil
-local minigameRenderConnection = nil
+local meterUpdateConnection = nil
 
-local linePosition = 0
+local isHoldingLmb = false
+local fillPosition = 0
+local fillSpeed = 0.5
+local fillDirection = 1
+local inPullWindow = false
+local lockedZone = nil
+local lockedPosition = nil
+
 local biteGreenCenter = 0.72
 local biteGreenSize = 0.3
-local displayLinePosition = 0
-local targetLinePosition = 0
-local estimatedLineVelocity = 0
-local biteWindowStartedAt = 0
-local lastServerUpdateAt = 0
-local lastServerLineAt = 0
-local biteCancelSent = false
 local biteYellowCenter = 0.95
 local biteYellowSize = 0.1
-local biteWindowDuration = 0
 
 local TIP_TAG = "tip"
 local clearLureVisuals
 
+local taggedGui = nil
+local rootFrame = nil
+local pullButton = nil
+local statusLabel = nil
+local fishingMeter = nil
+local meterBg = nil
+local failZone = nil
+local successZone = nil
+local successLuckZone = nil
+local winFill = nil
+local greenZoneVisual = nil
+local luckZoneVisual = nil
+
+local claimPanel = nil
+local claimLabel = nil
+local claimAmountLabel = nil
+local claimButton = nil
+local claimCashIcon = nil
+local claimFishIcon = nil
+local claimButtonConnection = nil
+local pullButtonConnection = nil
+
 local function now()
-	return os.clock()
+return os.clock()
 end
 
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "FishingHud"
-screenGui.ResetOnSpawn = false
-screenGui.Enabled = false
-screenGui.Parent = playerGui
+local ZONE_EPSILON = 1e-3
 
-local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(410, 190)
-panel.Position = UDim2.new(0.5, -205, 1, -230)
-panel.BackgroundColor3 = Color3.fromRGB(16, 27, 42)
-panel.BackgroundTransparency = 0.12
-panel.BorderSizePixel = 0
-panel.Parent = screenGui
-Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
+local function isInZone(position, center, size)
+local safePosition = math.clamp(position or 0, 0, 1)
+local safeCenter = center or 0.5
+local half = math.max(0, size or 0) * 0.5
+local minBound = math.max(0, safeCenter - half) - ZONE_EPSILON
+local maxBound = math.min(1, safeCenter + half) + ZONE_EPSILON
+return safePosition >= minBound and safePosition <= maxBound
+end
 
-local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -16, 0, 28)
-statusLabel.Position = UDim2.fromOffset(8, 8)
-statusLabel.BackgroundTransparency = 1
-statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-statusLabel.TextColor3 = Color3.fromRGB(224, 236, 255)
-statusLabel.Font = Enum.Font.GothamSemibold
-statusLabel.TextSize = 14
-statusLabel.Text = "Find a fishing area and equip a rod"
-statusLabel.Parent = panel
+local DEBUG_FISHING_PULL = true
 
-local subLabel = Instance.new("TextLabel")
-subLabel.Size = UDim2.new(1, -16, 0, 20)
-subLabel.Position = UDim2.fromOffset(8, 34)
-subLabel.BackgroundTransparency = 1
-subLabel.TextXAlignment = Enum.TextXAlignment.Left
-subLabel.TextColor3 = Color3.fromRGB(170, 194, 225)
-subLabel.Font = Enum.Font.Gotham
-subLabel.TextSize = 12
-subLabel.Text = "Tap LMB to arm, hold LMB to charge, release to cast"
-subLabel.Parent = panel
+local function debugPull(...)
+if not DEBUG_FISHING_PULL then
+return
+end
+warn("[FishingClient]", ...)
+end
 
-local minigameBack = Instance.new("Frame")
-minigameBack.Size = UDim2.new(0, 78, 0.8, 0)
-minigameBack.AnchorPoint = Vector2.new(0.5, 0.5)
-minigameBack.Position = UDim2.new(0.88, 0, 0.5, 0)
-minigameBack.BackgroundColor3 = Color3.fromRGB(22, 36, 58)
-minigameBack.BorderSizePixel = 0
-minigameBack.Parent = screenGui
-Instance.new("UICorner", minigameBack).CornerRadius = UDim.new(0, 14)
+local function isTextGuiObject(gui)
+return gui and (gui:IsA("TextLabel") or gui:IsA("TextButton") or gui:IsA("TextBox"))
+end
 
-local minigameTrackStroke = Instance.new("UIStroke")
-minigameTrackStroke.Color = Color3.fromRGB(108, 160, 224)
-minigameTrackStroke.Transparency = 0.35
-minigameTrackStroke.Thickness = 2
-minigameTrackStroke.Parent = minigameBack
+local function findAnyDescendantByNames(root, names)
+if not root then
+return nil
+end
 
-local greenZone = Instance.new("Frame")
-greenZone.Size = UDim2.new(1, -10, 0.3, 0)
-greenZone.AnchorPoint = Vector2.new(0.5, 0)
-greenZone.Position = UDim2.new(0.5, 0, 0.55, 0)
-greenZone.BackgroundColor3 = Color3.fromRGB(82, 188, 96)
-greenZone.BackgroundTransparency = 0.18
-greenZone.BorderSizePixel = 0
-greenZone.Parent = minigameBack
-Instance.new("UICorner", greenZone).CornerRadius = UDim.new(0, 8)
+for _, name in ipairs(names) do
+local direct = root:FindFirstChild(name)
+if direct then
+return direct
+end
+end
 
-local yellowZone = Instance.new("Frame")
-yellowZone.Size = UDim2.new(1, -10, 0.1, 0)
-yellowZone.AnchorPoint = Vector2.new(0.5, 0)
-yellowZone.Position = UDim2.new(0.5, 0, 0, 0)
-yellowZone.BackgroundColor3 = Color3.fromRGB(241, 205, 62)
-yellowZone.BackgroundTransparency = 0.12
-yellowZone.BorderSizePixel = 0
-yellowZone.Parent = minigameBack
-Instance.new("UICorner", yellowZone).CornerRadius = UDim.new(0, 8)
+for _, descendant in ipairs(root:GetDescendants()) do
+for _, name in ipairs(names) do
+if descendant.Name == name then
+return descendant
+end
+end
+end
 
-local lineMarker = Instance.new("Frame")
-lineMarker.Size = UDim2.new(1, -12, 0, FishingConfig.MARKER_PIXEL_HEIGHT)
-lineMarker.AnchorPoint = Vector2.new(0.5, 0.5)
-lineMarker.Position = UDim2.new(0.5, 0, 1, 0)
-lineMarker.BackgroundColor3 = Color3.fromRGB(235, 245, 255)
-lineMarker.BorderSizePixel = 0
-lineMarker.Parent = minigameBack
-Instance.new("UICorner", lineMarker).CornerRadius = UDim.new(0, 5)
+return nil
+end
 
-local lineMarkerStroke = Instance.new("UIStroke")
-lineMarkerStroke.Color = Color3.fromRGB(120, 170, 230)
-lineMarkerStroke.Transparency = 0.25
-lineMarkerStroke.Thickness = 1
-lineMarkerStroke.Parent = lineMarker
-
-local minigameHintLabel = Instance.new("TextLabel")
-minigameHintLabel.Size = UDim2.new(1, -16, 0, 16)
-minigameHintLabel.Position = UDim2.fromOffset(8, 62)
-minigameHintLabel.BackgroundTransparency = 1
-minigameHintLabel.TextXAlignment = Enum.TextXAlignment.Left
-minigameHintLabel.TextColor3 = Color3.fromRGB(186, 219, 255)
-minigameHintLabel.Font = Enum.Font.Gotham
-minigameHintLabel.TextSize = 11
-minigameHintLabel.Text = "Hold LMB to sweep up/down. Release to lock your catch."
-minigameHintLabel.Parent = panel
-
-local progressBack = Instance.new("Frame")
-progressBack.Size = UDim2.new(1, -16, 0, 10)
-progressBack.Position = UDim2.fromOffset(8, 88)
-progressBack.BackgroundColor3 = Color3.fromRGB(36, 43, 66)
-progressBack.BorderSizePixel = 0
-progressBack.Parent = panel
-Instance.new("UICorner", progressBack).CornerRadius = UDim.new(0, 6)
-
-local progressFill = Instance.new("Frame")
-progressFill.Size = UDim2.new(0, 0, 1, 0)
-progressFill.BackgroundColor3 = Color3.fromRGB(94, 178, 255)
-progressFill.BorderSizePixel = 0
-progressFill.Parent = progressBack
-Instance.new("UICorner", progressFill).CornerRadius = UDim.new(0, 6)
-
-local rodDurabilityBack = Instance.new("Frame")
-rodDurabilityBack.Size = UDim2.new(1, -16, 0, 10)
-rodDurabilityBack.Position = UDim2.fromOffset(8, 114)
-rodDurabilityBack.BackgroundColor3 = Color3.fromRGB(44, 50, 40)
-rodDurabilityBack.BorderSizePixel = 0
-rodDurabilityBack.Parent = panel
-Instance.new("UICorner", rodDurabilityBack).CornerRadius = UDim.new(0, 6)
-
-local rodDurabilityFill = Instance.new("Frame")
-rodDurabilityFill.Size = UDim2.new(1, 0, 1, 0)
-rodDurabilityFill.BackgroundColor3 = Color3.fromRGB(142, 220, 103)
-rodDurabilityFill.BorderSizePixel = 0
-rodDurabilityFill.Parent = rodDurabilityBack
-Instance.new("UICorner", rodDurabilityFill).CornerRadius = UDim.new(0, 6)
-
-local rodDurabilityLabel = Instance.new("TextLabel")
-rodDurabilityLabel.Size = UDim2.new(1, -16, 0, 16)
-rodDurabilityLabel.Position = UDim2.fromOffset(8, 128)
-rodDurabilityLabel.BackgroundTransparency = 1
-rodDurabilityLabel.TextXAlignment = Enum.TextXAlignment.Left
-rodDurabilityLabel.TextColor3 = Color3.fromRGB(188, 230, 168)
-rodDurabilityLabel.Font = Enum.Font.Gotham
-rodDurabilityLabel.TextSize = 11
-rodDurabilityLabel.Text = "Rod durability: -"
-rodDurabilityLabel.Parent = panel
+local function setGuiEnabled(enabled)
+if taggedGui and taggedGui:IsA("ScreenGui") then
+taggedGui.Enabled = enabled
+elseif rootFrame and rootFrame:IsA("GuiObject") then
+rootFrame.Visible = enabled
+end
+end
 
 local function setStatus(text)
-	statusLabel.Text = text
+if isTextGuiObject(statusLabel) then
+statusLabel.Text = tostring(text or "")
+end
 end
 
-local function updateMinigameMarkerVisual()
-	lineMarker.Position = UDim2.new(0.5, 0, 1 - math.clamp(displayLinePosition, 0, 1), 0)
+local setClaimWindowVisible
+
+local function setClaimPanelEnabled(panel, enabled)
+if not panel then
+return
+end
+if panel:IsA("ScreenGui") then
+panel.Enabled = enabled
+elseif panel:IsA("GuiObject") then
+panel.Visible = enabled
+end
 end
 
-local function stopMinigameRender()
-	if minigameRenderConnection then
-		minigameRenderConnection:Disconnect()
-		minigameRenderConnection = nil
-	end
+local function ensureClaimPanel()
+local resolved = nil
+for _, tagged in ipairs(CollectionService:GetTagged("ClaimRewards")) do
+if tagged:IsDescendantOf(playerGui) and (tagged:IsA("ScreenGui") or tagged:IsA("Frame")) then
+resolved = tagged
+break
+end
 end
 
-local function startMinigameRender()
-	stopMinigameRender()
-	minigameRenderConnection = RunService.RenderStepped:Connect(function(deltaTime)
-		if not inBiteWindow then
-			return
-		end
+if not resolved then
+local byName = playerGui:FindFirstChild("ClaimRewards")
+if byName and (byName:IsA("ScreenGui") or byName:IsA("Frame")) then
+resolved = byName
+end
+end
 
-		local nowTs = now()
-		local predicted = targetLinePosition + (estimatedLineVelocity * (nowTs - lastServerLineAt))
-		predicted = math.clamp(predicted, 0, 1)
-		local smoothAlpha = math.clamp(deltaTime * 12, 0, 1)
-		displayLinePosition += (predicted - displayLinePosition) * smoothAlpha
-		updateMinigameMarkerVisual()
+if not resolved then
+claimPanel = nil
+claimLabel = nil
+claimAmountLabel = nil
+claimButton = nil
+claimCashIcon = nil
+claimFishIcon = nil
+return
+end
 
-		if biteWindowDuration > 0 and biteWindowStartedAt > 0 then
-			local elapsedRatio = math.clamp((nowTs - biteWindowStartedAt) / biteWindowDuration, 0, 1)
-			progressFill.Size = UDim2.new(elapsedRatio, 0, 1, 0)
-		end
+local previousButton = claimButton
+claimPanel = resolved
+claimAmountLabel = findAnyDescendantByNames(resolved, { "RewardsAmount" })
+claimLabel = claimAmountLabel or findAnyDescendantByNames(resolved, { "Rewards" })
+claimButton = findAnyDescendantByNames(resolved, { "ClaimButton", "ClaimRewardButton" })
+claimCashIcon = findAnyDescendantByNames(resolved, { "CashIcon" })
+claimFishIcon = findAnyDescendantByNames(resolved, { "FishIcon" })
 
-		if (nowTs - lastServerUpdateAt) > 0.75 and not biteCancelSent then
-			biteCancelSent = true
-			fishingActionRemote:FireServer({ action = "Cancel" })
-			setStatus("Bite interrupted, recast")
-			subLabel.Text = "Server update stalled; try casting again"
-			clearLureVisuals()
-			return
-		end
+if claimButton ~= previousButton then
+if claimButtonConnection then
+claimButtonConnection:Disconnect()
+claimButtonConnection = nil
+end
 
-		if biteWindowStartedAt > 0 and (nowTs - biteWindowStartedAt) > (biteWindowDuration + 1.5) and not biteCancelSent then
-			biteCancelSent = true
-			fishingActionRemote:FireServer({ action = "Cancel" })
-			setStatus("Bite ended, recast")
-			subLabel.Text = "Try another cast"
-			clearLureVisuals()
-			return
-		end
-	end)
+if claimButton then
+local function onClaimClicked()
+if not claimWindowOpen then
+debugPull("Claim click ignored", "claimWindowOpen=false")
+return
+end
+claimWindowOpen = false
+setClaimWindowVisible(false)
+debugPull("Claim clicked", "sending Claim")
+fishingActionRemote:FireServer({ action = "Claim" })
+end
+
+if claimButton:IsA("GuiButton") then
+claimButtonConnection = claimButton.Activated:Connect(onClaimClicked)
+else
+claimButton.Active = true
+claimButtonConnection = claimButton.InputBegan:Connect(function(input)
+if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+onClaimClicked()
+end
+end)
+end
+end
+end
+end
+
+setClaimWindowVisible = function(visible)
+ensureClaimPanel()
+setClaimPanelEnabled(claimPanel, visible)
+
+if claimCashIcon and claimCashIcon:IsA("GuiObject") then
+claimCashIcon.Visible = not visible
+end
+if claimFishIcon and claimFishIcon:IsA("GuiObject") then
+claimFishIcon.Visible = visible
+end
+
+if claimButton then
+if claimButton:IsA("GuiButton") then
+claimButton.Active = visible
+claimButton.AutoButtonColor = visible
+end
+if isTextGuiObject(claimButton) then
+claimButton.Text = "Claim"
+end
+end
+end
+
+local function updateWinFillVisual()
+if not winFill or not winFill:IsA("GuiObject") then
+return
+end
+local clamped = math.clamp(fillPosition, 0, 1)
+winFill.AnchorPoint = Vector2.new(0, 1)
+winFill.Position = UDim2.new(0, 0, 1, 0)
+winFill.Size = UDim2.new(1, 0, clamped, 0)
+end
+
+local function applyZoneVisual(zoneGui, center, size)
+if not zoneGui or not zoneGui:IsA("GuiObject") then
+return
+end
+local clampedSize = math.clamp(size or 0.2, 0.02, 1)
+local top = 1 - math.clamp((center or 0.5) + (clampedSize * 0.5), 0, 1)
+zoneGui.AnchorPoint = Vector2.new(0, 0)
+zoneGui.Position = UDim2.new(0, 0, top, 0)
+zoneGui.Size = UDim2.new(1, 0, clampedSize, 0)
+end
+
+local function stopFillLoop()
+if meterUpdateConnection then
+meterUpdateConnection:Disconnect()
+meterUpdateConnection = nil
+end
+end
+
+local function flashResultFrame(frame, duration)
+if not frame or not frame:IsA("GuiObject") then
+return
+end
+frame.Visible = true
+task.delay(duration or 2, function()
+if frame then
+frame.Visible = false
+end
+end)
 end
 
 local function setMinigameVisible(visible)
-	minigameBack.Visible = visible
-	greenZone.Visible = visible
-	yellowZone.Visible = visible
-	lineMarker.Visible = visible
-	minigameHintLabel.Visible = visible
-	progressBack.Visible = visible
-	progressFill.Visible = visible
+if fishingMeter and fishingMeter:IsA("GuiObject") then
+fishingMeter.Visible = visible
+end
+if meterBg and meterBg:IsA("GuiObject") then
+meterBg.Visible = visible
+end
+if winFill and winFill:IsA("GuiObject") then
+winFill.Visible = visible
+end
+if greenZoneVisual and greenZoneVisual:IsA("GuiObject") then
+greenZoneVisual.Visible = visible
+end
+if luckZoneVisual and luckZoneVisual:IsA("GuiObject") then
+luckZoneVisual.Visible = visible
+end
+if not visible then
+if failZone and failZone:IsA("GuiObject") then failZone.Visible = false end
+if successZone and successZone:IsA("GuiObject") then successZone.Visible = false end
+if successLuckZone and successLuckZone:IsA("GuiObject") then successLuckZone.Visible = false end
+if pullButton and pullButton:IsA("GuiObject") then pullButton.Visible = false end
+setClaimWindowVisible(false)
+end
 end
 
+local function startFillLoop()
+stopFillLoop()
+meterUpdateConnection = RunService.RenderStepped:Connect(function(deltaTime)
+if not inBiteWindow then
+return
+end
+if isHoldingLmb then
+fillPosition += fillSpeed * deltaTime * fillDirection
+if fillPosition >= 1 then
+fillPosition = 1
+fillDirection = -1
+elseif fillPosition <= 0 then
+fillPosition = 0
+fillDirection = 1
+end
+updateWinFillVisual()
+end
+end)
+end
+
+local function resolveFishingMiniGameGui()
+local resolvedRoot = nil
+for _, tagged in ipairs(CollectionService:GetTagged("FishingMiniGame")) do
+if tagged:IsDescendantOf(playerGui) and (tagged:IsA("ScreenGui") or tagged:IsA("Frame")) then
+resolvedRoot = tagged
+break
+end
+end
+
+if not resolvedRoot then
+local named = playerGui:FindFirstChild("FishingMiniGame", true)
+if named and (named:IsA("ScreenGui") or named:IsA("Frame")) then
+resolvedRoot = named
+end
+end
+
+if not resolvedRoot then
+return false
+end
+
+taggedGui = resolvedRoot
+rootFrame = resolvedRoot:IsA("ScreenGui") and findAnyDescendantByNames(resolvedRoot, { "Frame" }) or resolvedRoot
+if not rootFrame then
+rootFrame = resolvedRoot
+end
+
+pullButton = findAnyDescendantByNames(resolvedRoot, { "Pull", "PullButton" })
+statusLabel = findAnyDescendantByNames(resolvedRoot, { "Status", "StatusLabel", "Description" })
+fishingMeter = findAnyDescendantByNames(resolvedRoot, { "FishingMeter" })
+meterBg = findAnyDescendantByNames(resolvedRoot, { "BG" })
+failZone = findAnyDescendantByNames(resolvedRoot, { "Fail" })
+successZone = findAnyDescendantByNames(resolvedRoot, { "Success" })
+successLuckZone = findAnyDescendantByNames(resolvedRoot, { "SuccessLuckX" })
+winFill = findAnyDescendantByNames(resolvedRoot, { "WinFill" })
+greenZoneVisual = findAnyDescendantByNames(resolvedRoot, { "FishingMeterGreenZone" })
+luckZoneVisual = findAnyDescendantByNames(resolvedRoot, { "FishingMeterLuckZone" })
+
+if pullButtonConnection then
+pullButtonConnection:Disconnect()
+pullButtonConnection = nil
+end
+
+if pullButton and pullButton:IsA("GuiButton") then
+pullButton.Visible = false
+pullButton.Active = false
+pullButton.AutoButtonColor = false
+pullButtonConnection = pullButton.Activated:Connect(function()
+if not inPullWindow then
+debugPull("Pull click ignored", "inPullWindow=false", "inBiteWindow=", inBiteWindow, "fillPosition=", string.format("%.3f", fillPosition))
+return
+end
+debugPull("Pull clicked", "position=", string.format("%.3f", fillPosition), "lockedZone=", tostring(lockedZone))
+inPullWindow = false
+inBiteWindow = false
+pullButton.Active = false
+pullButton.AutoButtonColor = false
+pullButton.Visible = false
+stopFillLoop()
+local submittedPosition = lockedPosition or fillPosition
+debugPull("Submitting pull position", string.format("%.3f", submittedPosition), "lockedPosition=", tostring(lockedPosition))
+fishingActionRemote:FireServer({ action = "Pull", position = submittedPosition })
+end)
+end
+
+setGuiEnabled(false)
 setMinigameVisible(false)
+setStatus("Click water in fishing area to cast")
+return true
+end
 
 local function inferItemIdFromTool(tool)
-	if not tool then
-		return nil
-	end
+if not tool then
+return nil
+end
 
-	local fromInventory = tool:GetAttribute("InventoryItemId")
-	if typeof(fromInventory) == "string" and FishingConfig.isRodItemId(fromInventory) then
-		return fromInventory
-	end
+local fromInventory = tool:GetAttribute("InventoryItemId")
+if typeof(fromInventory) == "string" and FishingConfig.isRodItemId(fromInventory) then
+return fromInventory
+end
 
-	local fromItem = tool:GetAttribute("ItemId")
-	if typeof(fromItem) == "string" and FishingConfig.isRodItemId(fromItem) then
-		return fromItem
-	end
+local fromItem = tool:GetAttribute("ItemId")
+if typeof(fromItem) == "string" and FishingConfig.isRodItemId(fromItem) then
+return fromItem
+end
 
-	local foldedName = string.lower(string.gsub(tool.Name, "%s+", ""))
-	if FishingConfig.isRodItemId(foldedName) then
-		return foldedName
-	end
+local foldedName = string.lower(string.gsub(tool.Name, "%s+", ""))
+if FishingConfig.isRodItemId(foldedName) then
+return foldedName
+end
 
-	return nil
+return nil
 end
 
 local function getCharacter()
-	return localPlayer.Character
+return localPlayer.Character
 end
 
 local function getRoot()
-	local character = getCharacter()
-	if not character then
-		return nil
-	end
-	return character:FindFirstChild("HumanoidRootPart")
+local character = getCharacter()
+if not character then
+return nil
+end
+return character:FindFirstChild("HumanoidRootPart")
 end
 
 local function getEquippedRod()
-	local character = getCharacter()
-	if not character then
-		return nil, nil
-	end
+local character = getCharacter()
+if not character then
+return nil, nil
+end
 
-	for _, child in ipairs(character:GetChildren()) do
-		if child:IsA("Tool") then
-			local rodItemId = inferItemIdFromTool(child)
-			if rodItemId then
-				CollectionService:AddTag(child, FishingConfig.Tags.Rod)
-				return child, rodItemId
-			end
-		end
-	end
+for _, child in ipairs(character:GetChildren()) do
+if child:IsA("Tool") then
+local rodItemId = inferItemIdFromTool(child)
+if rodItemId then
+CollectionService:AddTag(child, FishingConfig.Tags.Rod)
+return child, rodItemId
+end
+end
+end
 
-	return nil, nil
+return nil, nil
 end
 
 local function findRodTipPart(rodTool)
-	if not rodTool then
-		return nil
-	end
+if not rodTool then
+return nil
+end
 
-	for _, descendant in ipairs(rodTool:GetDescendants()) do
-		if descendant:IsA("BasePart") and CollectionService:HasTag(descendant, TIP_TAG) then
-			return descendant
-		end
-	end
+for _, descendant in ipairs(rodTool:GetDescendants()) do
+if descendant:IsA("BasePart") and CollectionService:HasTag(descendant, TIP_TAG) then
+return descendant
+end
+end
 
-	for _, descendant in ipairs(rodTool:GetDescendants()) do
-		if descendant:IsA("BasePart") and string.lower(descendant.Name) == "tip" then
-			return descendant
-		end
-	end
+for _, descendant in ipairs(rodTool:GetDescendants()) do
+if descendant:IsA("BasePart") and string.lower(descendant.Name) == "tip" then
+return descendant
+end
+end
 
-	local handle = rodTool:FindFirstChild("Handle")
-	if handle and handle:IsA("BasePart") then
-		return handle
-	end
+local handle = rodTool:FindFirstChild("Handle")
+if handle and handle:IsA("BasePart") then
+return handle
+end
 
-	return nil
+return nil
 end
 
 local function getOrCreateTipAttachment(rodTool)
-	local tipPart = findRodTipPart(rodTool)
-	if not tipPart then
-		return nil
-	end
+local tipPart = findRodTipPart(rodTool)
+if not tipPart then
+return nil
+end
 
-	local attachment = tipPart:FindFirstChild("FishingLineStart")
-	if attachment and attachment:IsA("Attachment") then
-		return attachment
-	end
+local attachment = tipPart:FindFirstChild("FishingLineStart")
+if attachment and attachment:IsA("Attachment") then
+return attachment
+end
 
-	attachment = Instance.new("Attachment")
-	attachment.Name = "FishingLineStart"
-	attachment.Parent = tipPart
-	return attachment
+attachment = Instance.new("Attachment")
+attachment.Name = "FishingLineStart"
+attachment.Parent = tipPart
+return attachment
 end
 
 local function getRodCastOrigin(rodTool)
-	local tipPart = findRodTipPart(rodTool)
-	if tipPart then
-		return tipPart.Position
-	end
-	local root = getRoot()
-	if root then
-		return root.Position
-	end
-	return nil
+local tipPart = findRodTipPart(rodTool)
+if tipPart then
+return tipPart.Position
+end
+local root = getRoot()
+if root then
+return root.Position
+end
+return nil
 end
 
 local function getAreaType(areaPart)
-	return FishingConfig.normalizeAreaType(areaPart:GetAttribute("FishingAreaType"))
+return FishingConfig.normalizeAreaType(areaPart:GetAttribute("FishingAreaType"))
 end
 
 local function nearestValidArea()
-	local root = getRoot()
-	if not root then
-		return nil
-	end
+local root = getRoot()
+if not root then
+return nil
+end
 
-	local best = nil
-	local bestDistance = math.huge
-	for _, item in ipairs(CollectionService:GetTagged(FishingConfig.Tags.Area)) do
-		if item:IsA("BasePart") then
-			local distance = (item.Position - root.Position).Magnitude
-			if distance <= FishingConfig.START_DISTANCE and distance < bestDistance then
-				local areaType = getAreaType(item)
-				if fishingLevel >= FishingConfig.getAreaUnlockLevel(areaType) then
-					best = item
-					bestDistance = distance
-				end
-			end
-		end
-	end
+local best = nil
+local bestDistance = math.huge
+for _, item in ipairs(CollectionService:GetTagged(FishingConfig.Tags.Area)) do
+if item:IsA("BasePart") then
+local distance = (item.Position - root.Position).Magnitude
+if distance <= FishingConfig.START_DISTANCE and distance < bestDistance then
+local areaType = getAreaType(item)
+if fishingLevel >= FishingConfig.getAreaUnlockLevel(areaType) then
+best = item
+bestDistance = distance
+end
+end
+end
+end
 
-	return best
+return best
 end
 
 local function withinArea(areaPart, point)
-	local localPoint = areaPart.CFrame:PointToObjectSpace(point)
-	local half = areaPart.Size * 0.5
-	return math.abs(localPoint.X) <= half.X and math.abs(localPoint.Z) <= half.Z
+local localPoint = areaPart.CFrame:PointToObjectSpace(point)
+local half = areaPart.Size * 0.5
+return math.abs(localPoint.X) <= half.X and math.abs(localPoint.Z) <= half.Z
 end
 
 local function clampToAreaSurface(areaPart, desiredPoint)
-	local localPoint = areaPart.CFrame:PointToObjectSpace(desiredPoint)
-	local half = areaPart.Size * 0.5
-	local clamped = Vector3.new(
-		math.clamp(localPoint.X, -half.X, half.X),
-		half.Y + 0.7,
-		math.clamp(localPoint.Z, -half.Z, half.Z)
-	)
-	return areaPart.CFrame:PointToWorldSpace(clamped)
-end
-
-local function setRodDurabilityUi(current, maxDurability)
-	if typeof(current) ~= "number" or typeof(maxDurability) ~= "number" or maxDurability <= 0 then
-		rodDurabilityFill.Size = UDim2.new(1, 0, 1, 0)
-		rodDurabilityFill.BackgroundColor3 = Color3.fromRGB(142, 220, 103)
-		rodDurabilityLabel.Text = "Rod durability: -"
-		return
-	end
-
-	local ratio = math.clamp(current / maxDurability, 0, 1)
-	rodDurabilityFill.Size = UDim2.new(ratio, 0, 1, 0)
-	rodDurabilityFill.BackgroundColor3 = Color3.fromRGB(
-		math.floor(230 - (120 * ratio)),
-		math.floor(90 + (130 * ratio)),
-		math.floor(80 + (23 * ratio))
-	)
-	rodDurabilityLabel.Text = string.format("Rod durability: %d/%d", math.max(0, math.floor(current + 0.5)), math.max(1, math.floor(maxDurability + 0.5)))
-end
-
-local function refreshRodDurabilityFromEquipped()
-	local rodTool = getEquippedRod()
-	if not rodTool then
-		setRodDurabilityUi(nil, nil)
-		return
-	end
-	setRodDurabilityUi(rodTool:GetAttribute("Durability"), rodTool:GetAttribute("MaxDurability"))
+local localPoint = areaPart.CFrame:PointToObjectSpace(desiredPoint)
+local half = areaPart.Size * 0.5
+local clamped = Vector3.new(
+math.clamp(localPoint.X, -half.X, half.X),
+half.Y + 0.05,
+math.clamp(localPoint.Z, -half.Z, half.Z)
+)
+return areaPart.CFrame:PointToWorldSpace(clamped)
 end
 
 local function emitSplash(strength)
-	if not activeLure then
-		return
-	end
+if not activeLure then
+return
+end
 
-	local splash = Instance.new("ParticleEmitter")
-	splash.Texture = "rbxasset://textures/particles/smoke_main.dds"
-	splash.Lifetime = NumberRange.new(0.25, 0.45)
-	splash.Speed = NumberRange.new(3, 6 + (strength * 4))
-	splash.Rate = 0
-	splash.SpreadAngle = Vector2.new(360, 40)
-	splash.Rotation = NumberRange.new(0, 360)
-	splash.RotSpeed = NumberRange.new(-140, 140)
-	splash.Size = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.15 + (strength * 0.12)),
-		NumberSequenceKeypoint.new(1, 0),
-	})
-	splash.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0.2),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	splash.Color = ColorSequence.new(Color3.fromRGB(180, 220, 255), Color3.fromRGB(220, 240, 255))
-	splash.Parent = activeLure
-	splash:Emit(9 + math.floor(strength * 10))
-	task.delay(0.5, function()
-		if splash.Parent then
-			splash:Destroy()
-		end
-	end)
+local splash = Instance.new("ParticleEmitter")
+splash.Texture = "rbxasset://textures/particles/smoke_main.dds"
+splash.Lifetime = NumberRange.new(0.25, 0.45)
+splash.Speed = NumberRange.new(3, 6 + (strength * 4))
+splash.Rate = 0
+splash.SpreadAngle = Vector2.new(360, 40)
+splash.Rotation = NumberRange.new(0, 360)
+splash.RotSpeed = NumberRange.new(-140, 140)
+splash.Size = NumberSequence.new({
+NumberSequenceKeypoint.new(0, 0.15 + (strength * 0.12)),
+NumberSequenceKeypoint.new(1, 0),
+})
+splash.Transparency = NumberSequence.new({
+NumberSequenceKeypoint.new(0, 0.2),
+NumberSequenceKeypoint.new(1, 1),
+})
+splash.Color = ColorSequence.new(Color3.fromRGB(180, 220, 255), Color3.fromRGB(220, 240, 255))
+splash.Parent = activeLure
+splash:Emit(9 + math.floor(strength * 10))
+task.delay(0.5, function()
+if splash.Parent then
+splash:Destroy()
+end
+end)
 end
 
 clearLureVisuals = function()
-	if renderConnection then
-		renderConnection:Disconnect()
-		renderConnection = nil
-	end
-	stopMinigameRender()
-	if activeLine then
-		activeLine:Destroy()
-		activeLine = nil
-	end
-	if activeLure then
-		activeLure:Destroy()
-		activeLure = nil
-	end
-	activeHookAttachment = nil
-	activeRodAttachment = nil
-	castLandedBasePosition = nil
-	hookNoiseStrength = 0
-	lastSplashAt = 0
-	waitingForBite = false
-	inBiteWindow = false
-	isHoldingMinigame = false
-	setMinigameVisible(false)
-	progressFill.Size = UDim2.new(0, 0, 1, 0)
-	linePosition = 0
-	displayLinePosition = 0
-	targetLinePosition = 0
-	estimatedLineVelocity = 0
-	biteWindowStartedAt = 0
-	lastServerUpdateAt = 0
-	lastServerLineAt = 0
-	biteCancelSent = false
-	awaitingMinigameDismiss = false
+if renderConnection then
+renderConnection:Disconnect()
+renderConnection = nil
+end
+stopFillLoop()
+if activeLine then
+activeLine:Destroy()
+activeLine = nil
+end
+if activeLure then
+activeLure:Destroy()
+activeLure = nil
+end
+activeHookAttachment = nil
+activeRodAttachment = nil
+castLandedBasePosition = nil
+hookNoiseStrength = 0
+lastSplashAt = 0
+waitingForBite = false
+inBiteWindow = false
+inPullWindow = false
+isHoldingLmb = false
+lockedZone = nil
+lockedPosition = nil
+claimWindowOpen = false
+setMinigameVisible(false)
+setClaimWindowVisible(false)
+fillPosition = 0
+fillDirection = 1
 end
 
 local function refreshHudVisibility()
-	local rodTool = getEquippedRod()
-	local shouldShow = rodTool ~= nil
-	if screenGui.Enabled == shouldShow then
-		return
-	end
-
-	screenGui.Enabled = shouldShow
-	if shouldShow then
-		setStatus("Find a fishing area and equip a rod")
-		subLabel.Text = "Tap LMB to arm, hold LMB to charge, release to cast"
-		refreshRodDurabilityFromEquipped()
-	else
-		if isCharging or waitingForBite or inBiteWindow or activeLure then
-			fishingActionRemote:FireServer({ action = "Cancel" })
-		end
-		isCharging = false
-		chargeBeganAt = nil
-		armedUntil = 0
-		clearLureVisuals()
-		setRodDurabilityUi(nil, nil)
-	end
+local rodTool = getEquippedRod()
+local shouldShow = rodTool ~= nil and taggedGui ~= nil
+setGuiEnabled(shouldShow)
+if shouldShow then
+setStatus("Click water in fishing area to cast")
+else
+if waitingForBite or inBiteWindow or claimWindowOpen or activeLure then
+fishingActionRemote:FireServer({ action = "Cancel" })
+end
+clearLureVisuals()
+end
 end
 
 local function createLureAndLine(rodTool)
-	clearLureVisuals()
+clearLureVisuals()
 
-	activeRodAttachment = getOrCreateTipAttachment(rodTool)
-	if not activeRodAttachment then
-		return false
-	end
+activeRodAttachment = getOrCreateTipAttachment(rodTool)
+if not activeRodAttachment then
+return false
+end
 
-	local lure = Instance.new("Part")
-	lure.Name = "FishingHookLure"
-	lure.Shape = Enum.PartType.Ball
-	lure.Material = Enum.Material.Metal
-	lure.Color = Color3.fromRGB(225, 225, 235)
-	lure.Size = Vector3.new(0.35, 0.35, 0.35)
-	lure.Anchored = true
-	lure.CanCollide = false
-	lure.Massless = true
-	lure.Parent = workspace
-	CollectionService:AddTag(lure, FishingConfig.Tags.Hook)
+local lure = Instance.new("Part")
+lure.Name = "FishingHookLure"
+lure.Shape = Enum.PartType.Ball
+lure.Material = Enum.Material.Metal
+lure.Color = Color3.fromRGB(225, 225, 235)
+lure.Size = Vector3.new(0.35, 0.35, 0.35)
+lure.Anchored = true
+lure.CanCollide = false
+lure.Massless = true
+lure.Parent = workspace
+CollectionService:AddTag(lure, FishingConfig.Tags.Hook)
 
-	local hookAttachment = Instance.new("Attachment")
-	hookAttachment.Name = "FishingHookAttachment"
-	hookAttachment.Parent = lure
+local hookAttachment = Instance.new("Attachment")
+hookAttachment.Name = "FishingHookAttachment"
+hookAttachment.Parent = lure
 
-	local beam = Instance.new("Beam")
-	beam.Name = "FishingLine"
-	beam.Width0 = 0.03
-	beam.Width1 = 0.02
-	beam.Color = ColorSequence.new(Color3.fromRGB(220, 235, 255))
-	beam.FaceCamera = true
-	beam.Attachment0 = activeRodAttachment
-	beam.Attachment1 = hookAttachment
-	beam.Parent = activeRodAttachment.Parent
-	CollectionService:AddTag(beam, FishingConfig.Tags.Line)
+local beam = Instance.new("Beam")
+beam.Name = "FishingLine"
+beam.Width0 = 0.03
+beam.Width1 = 0.02
+beam.Color = ColorSequence.new(Color3.fromRGB(220, 235, 255))
+beam.FaceCamera = true
+beam.Attachment0 = activeRodAttachment
+beam.Attachment1 = hookAttachment
+beam.Parent = activeRodAttachment.Parent
+CollectionService:AddTag(beam, FishingConfig.Tags.Line)
 
-	activeLure = lure
-	activeHookAttachment = hookAttachment
-	activeLine = beam
-	return true
+activeLure = lure
+activeHookAttachment = hookAttachment
+activeLine = beam
+return true
 end
 
 local function cubicBezier(p0, p1, p2, p3, t)
-	local inv = 1 - t
-	return (inv ^ 3) * p0 + 3 * (inv ^ 2) * t * p1 + 3 * inv * (t ^ 2) * p2 + (t ^ 3) * p3
+local inv = 1 - t
+return (inv ^ 3) * p0 + 3 * (inv ^ 2) * t * p1 + 3 * inv * (t ^ 2) * p2 + (t ^ 3) * p3
 end
 
 local function animateCast(power, targetPosition)
-	local rodTool = getEquippedRod()
-	if not rodTool then
-		return
-	end
-
-	if not createLureAndLine(rodTool) then
-		return
-	end
-
-	local startPos = activeRodAttachment.WorldPosition
-	local endPos = targetPosition
-	local rise = 8 + (power * 14)
-	local p1 = startPos + Vector3.new(0, rise, 0)
-	local p2 = endPos + Vector3.new(0, rise * 0.55, 0)
-	local duration = 0.35 + (power * 0.45)
-	local began = now()
-	local arcStrength = 3.5 + (power * 8.5)
-
-	if renderConnection then
-		renderConnection:Disconnect()
-		renderConnection = nil
-	end
-
-	renderConnection = RunService.RenderStepped:Connect(function()
-		if not activeLure then
-			return
-		end
-
-		local alpha = math.clamp((now() - began) / duration, 0, 1)
-		local curvePos = cubicBezier(startPos, p1, p2, endPos, alpha)
-		activeLure.Position = curvePos
-		if activeLine then
-			local apexBlend = math.sin(alpha * math.pi)
-			local curve = arcStrength * apexBlend
-			activeLine.CurveSize0 = curve
-			activeLine.CurveSize1 = -curve * 0.75
-		end
-
-		if alpha >= 1 then
-			castLandedBasePosition = endPos
-			if activeLine then
-				activeLine.CurveSize0 = 0
-				activeLine.CurveSize1 = 0
-			end
-			if renderConnection then
-				renderConnection:Disconnect()
-				renderConnection = nil
-			end
-
-			renderConnection = RunService.RenderStepped:Connect(function()
-				if not activeLure or not castLandedBasePosition then
-					return
-				end
-
-				local t = now()
-				local amp = 0.14 + (hookNoiseStrength * 0.55)
-				local x = math.noise(t * 1.4, bobbleSeed, 0) * amp
-				local z = math.noise(bobbleSeed * 0.5, t * 1.2, 0) * amp
-				activeLure.Position = Vector3.new(castLandedBasePosition.X + x, castLandedBasePosition.Y, castLandedBasePosition.Z + z)
-
-				if hookNoiseStrength > 0.45 and (t - lastSplashAt) > 0.32 then
-					lastSplashAt = t
-					emitSplash(hookNoiseStrength)
-				end
-			end)
-		end
-	end)
+local rodTool = getEquippedRod()
+if not rodTool then
+return
 end
 
-local function updateMinigameUi(position, timeLeft, maxTime)
-	linePosition = math.clamp(position or linePosition, 0, 1)
-	targetLinePosition = linePosition
+if not createLureAndLine(rodTool) then
+return
+end
 
-	if typeof(timeLeft) == "number" and typeof(maxTime) == "number" and maxTime > 0 then
-		local elapsedRatio = math.clamp(1 - (timeLeft / maxTime), 0, 1)
-		progressFill.Size = UDim2.new(elapsedRatio, 0, 1, 0)
-	end
+local startPos = activeRodAttachment.WorldPosition
+local endPos = targetPosition
+local rise = 8 + (power * 14)
+local p1 = startPos + Vector3.new(0, rise, 0)
+local p2 = endPos + Vector3.new(0, rise * 0.55, 0)
+local duration = 0.35 + (power * 0.45)
+local began = now()
+local arcStrength = 3.5 + (power * 8.5)
+
+if renderConnection then
+renderConnection:Disconnect()
+renderConnection = nil
+end
+
+renderConnection = RunService.RenderStepped:Connect(function()
+if not activeLure then
+return
+end
+
+local alpha = math.clamp((now() - began) / duration, 0, 1)
+local curvePos = cubicBezier(startPos, p1, p2, endPos, alpha)
+activeLure.Position = curvePos
+if activeLine then
+local apexBlend = math.sin(alpha * math.pi)
+local curve = arcStrength * apexBlend
+activeLine.CurveSize0 = curve
+activeLine.CurveSize1 = -curve * 0.75
+end
+
+if alpha >= 1 then
+castLandedBasePosition = endPos
+if activeLine then
+activeLine.CurveSize0 = 0
+activeLine.CurveSize1 = 0
+end
+if renderConnection then
+renderConnection:Disconnect()
+renderConnection = nil
+end
+
+renderConnection = RunService.RenderStepped:Connect(function()
+if not activeLure or not castLandedBasePosition then
+return
+end
+
+local t = now()
+local amp = 0.14 + (hookNoiseStrength * 0.55)
+local x = math.noise(t * 1.4, bobbleSeed, 0) * amp
+local z = math.noise(bobbleSeed * 0.5, t * 1.2, 0) * amp
+activeLure.Position = Vector3.new(castLandedBasePosition.X + x, castLandedBasePosition.Y, castLandedBasePosition.Z + z)
+
+if hookNoiseStrength > 0.45 and (t - lastSplashAt) > 0.32 then
+lastSplashAt = t
+emitSplash(hookNoiseStrength)
+end
+end)
+end
+end)
 end
 
 local function beginBiteWindow(payload)
-	inBiteWindow = true
-	waitingForBite = false
-	isHoldingMinigame = false
-	biteCancelSent = false
-	biteWindowStartedAt = now()
-	lastServerUpdateAt = biteWindowStartedAt
-	lastServerLineAt = biteWindowStartedAt
+inBiteWindow = true
+waitingForBite = false
+claimWindowOpen = false
+isHoldingLmb = false
+fillPosition = 0
+lockedPosition = nil
+fillSpeed = math.max(0.1, payload.fillSpeed or 1.05)
+fillDirection = 1
+inPullWindow = false
+lockedZone = nil
 
-	biteGreenCenter = payload.greenCenter or biteGreenCenter
-	biteGreenSize = payload.greenSize or biteGreenSize
-	biteYellowCenter = payload.yellowCenter or biteYellowCenter
-	biteYellowSize = payload.yellowSize or biteYellowSize
+biteGreenCenter = payload.greenCenter or biteGreenCenter
+biteGreenSize = payload.greenSize or biteGreenSize
+biteYellowCenter = payload.yellowCenter or biteYellowCenter
+biteYellowSize = payload.yellowSize or biteYellowSize
 
-	greenZone.Size = UDim2.new(1, -10, biteGreenSize, 0)
-	greenZone.Position = UDim2.new(0.5, 0, 1 - (biteGreenCenter + (biteGreenSize * 0.5)), 0)
-	yellowZone.Size = UDim2.new(1, -10, biteYellowSize, 0)
-	yellowZone.Position = UDim2.new(0.5, 0, 1 - (biteYellowCenter + (biteYellowSize * 0.5)), 0)
+applyZoneVisual(greenZoneVisual, biteGreenCenter, biteGreenSize)
+applyZoneVisual(luckZoneVisual, biteYellowCenter, biteYellowSize)
 
-	setMinigameVisible(true)
-	linePosition = math.clamp(payload.linePosition or 0, 0, 1)
-	targetLinePosition = linePosition
-	displayLinePosition = linePosition
-	estimatedLineVelocity = 0
-	updateMinigameMarkerVisual()
-	progressFill.Size = UDim2.new(0, 0, 1, 0)
-	startMinigameRender()
-
-	setStatus("Fish bite! Hold to sweep meter, release to lock")
-	subLabel.Text = "Yellow at top = best luck. Green below = normal catch."
-	hookNoiseStrength = 0.95
-	emitSplash(1)
+updateWinFillVisual()
+setMinigameVisible(true)
+if pullButton and pullButton:IsA("GuiButton") then
+pullButton.Visible = false
+pullButton.Active = false
+pullButton.AutoButtonColor = false
 end
 
-local function endBiteWindow(keepVisible)
-	inBiteWindow = false
-	isHoldingMinigame = false
-	stopMinigameRender()
-	awaitingMinigameDismiss = keepVisible == true
-	if keepVisible ~= true and not biteCancelSent then
-		fishingActionRemote:FireServer({ action = "SetHolding", isHolding = false })
-	end
-	if keepVisible ~= true then
-		setMinigameVisible(false)
-	end
-	hookNoiseStrength = 0.25
+setStatus("Fish bite! Hold LMB to fill the meter, release to lock")
+hookNoiseStrength = 0.95
+emitSplash(1)
+startFillLoop()
+end
+
+local function openClaimWindow(payload)
+claimWindowOpen = true
+if pullButton and pullButton:IsA("GuiObject") then
+pullButton.Visible = false
+end
+setClaimWindowVisible(true)
+local fishText = tostring(payload.fishName or "Fish")
+if claimAmountLabel and isTextGuiObject(claimAmountLabel) then
+claimAmountLabel.Text = fishText
+end
+if claimLabel and claimLabel ~= claimAmountLabel and isTextGuiObject(claimLabel) then
+claimLabel.Text = fishText
+end
+if claimButton then
+if claimButton:IsA("GuiButton") then
+	claimButton.Active = true
+	claimButton.AutoButtonColor = true
+end
+if isTextGuiObject(claimButton) then
+claimButton.Text = "Claim"
+end
+end
+debugPull("Claim window opened", "fish=", tostring(payload.fishName), "size=", tostring(payload.sizeLabel), "zone=", tostring(payload.zone))
 end
 
 local function onJobSnapshot(snapshot)
-	if typeof(snapshot) ~= "table" then
-		return
-	end
-	if typeof(snapshot.jobs) == "table" and typeof(snapshot.jobs.fishing) == "table" then
-		local level = snapshot.jobs.fishing.level
-		if typeof(level) == "number" then
-			fishingLevel = math.max(1, math.floor(level))
-		end
-	end
+if typeof(snapshot) ~= "table" then
+return
+end
+if typeof(snapshot.jobs) == "table" and typeof(snapshot.jobs.fishing) == "table" then
+local level = snapshot.jobs.fishing.level
+if typeof(level) == "number" then
+fishingLevel = math.max(1, math.floor(level))
+end
+end
 end
 
 local function refreshJobSnapshot()
-	local ok, result = pcall(function()
-		return getJobSnapshotRemote:InvokeServer()
-	end)
-	if ok then
-		onJobSnapshot(result)
-	end
+local ok, result = pcall(function()
+return getJobSnapshotRemote:InvokeServer()
+end)
+if ok then
+onJobSnapshot(result)
 end
+end
+
+if not resolveFishingMiniGameGui() then
+warn("FishingMiniGame tag not found under PlayerGui")
+end
+
+CollectionService:GetInstanceAddedSignal("FishingMiniGame"):Connect(function(instance)
+if instance:IsDescendantOf(playerGui) and (instance:IsA("ScreenGui") or instance:IsA("Frame")) then
+if resolveFishingMiniGameGui() then
+refreshHudVisibility()
+end
+end
+end)
+
+playerGui.DescendantAdded:Connect(function(instance)
+if instance.Name == "FishingMiniGame" and (instance:IsA("ScreenGui") or instance:IsA("Frame")) then
+if resolveFishingMiniGameGui() then
+refreshHudVisibility()
+end
+end
+end)
 
 refreshJobSnapshot()
 jobUpdatedRemote.OnClientEvent:Connect(onJobSnapshot)
 
 fishingUpdatedRemote.OnClientEvent:Connect(function(payload)
-	if typeof(payload) ~= "table" then
-		return
-	end
+if typeof(payload) ~= "table" then
+return
+end
 
-	local action = payload.action
-	if action == "CastDenied" then
-		setStatus(payload.reason or "Cast denied")
-		clearLureVisuals()
-		return
-	end
+local action = payload.action
+if action == "CastDenied" then
+setStatus(payload.reason or "Cast denied")
+clearLureVisuals()
+return
+end
 
-	if action == "CastAccepted" then
-		waitingForBite = true
-		setStatus("Waiting for a bite...")
-		subLabel.Text = "Stay ready. Bite window is short."
-		refreshRodDurabilityFromEquipped()
-		return
-	end
+if action == "CastAccepted" then
+waitingForBite = true
+setStatus("Waiting for a bite...")
+return
+end
 
-	if action == "BiteStarted" then
-		biteWindowDuration = math.max(0.1, payload.duration or FishingConfig.MINIGAME_WINDOW_SECONDS)
-		beginBiteWindow(payload)
-		return
-	end
+if action == "BiteStarted" then
+beginBiteWindow(payload)
+return
+end
 
-	if action == "MinigameUpdate" then
-		local nowTs = now()
-		local incoming = math.clamp(payload.linePosition or linePosition, 0, 1)
-		local dt = math.max(1 / 240, nowTs - lastServerLineAt)
-		estimatedLineVelocity = math.clamp((incoming - targetLinePosition) / dt, -6, 6)
-		linePosition = incoming
-		targetLinePosition = incoming
-		lastServerLineAt = nowTs
-		lastServerUpdateAt = nowTs
-		updateMinigameUi(payload.linePosition, payload.timeLeft, biteWindowDuration)
-		if typeof(payload.timeLeft) == "number" then
-			setStatus(string.format("Control the line (%.1fs)", math.max(0, payload.timeLeft)))
-		end
-		return
-	end
+if action == "PullSuccess" then
+debugPull("PullSuccess received", "serverZone=", tostring(payload.zone), "clientLockedZone=", tostring(lockedZone), "fish=", tostring(payload.fishName), "size=", tostring(payload.sizeLabel))
+inBiteWindow = false
+inPullWindow = false
+isHoldingLmb = false
+stopFillLoop()
+if lockedZone == "yellow" then
+flashResultFrame(successLuckZone, 2)
+else
+flashResultFrame(successZone, 2)
+end
+setStatus(string.format("Locked in: %s %s!", payload.sizeLabel or "Small", payload.fishName or "Fish"))
+hookNoiseStrength = 0.6
+emitSplash(0.8)
+task.delay(2, function()
+openClaimWindow(payload)
+end)
+return
+end
 
-	if action == "CatchResolved" then
-		endBiteWindow(true)
-		local zone = payload.zone == "yellow" and "YELLOW" or "GREEN"
-		local sizeLabel = payload.sizeLabel or "Small"
-		setStatus(string.format("%s hit! Caught %s %s (+%d XP)", zone, sizeLabel, payload.fishName or "fish", payload.xp or 0))
-		subLabel.Text = "Minigame frozen for screenshot. Click LMB once to close it."
-		hookNoiseStrength = 0.6
-		emitSplash(0.8)
-		return
-	end
+if action == "CatchResolved" then
+claimWindowOpen = false
+setClaimWindowVisible(false)
+setStatus(string.format("Caught %s %s (+%d XP)", payload.sizeLabel or "Small", payload.fishName or "Fish", payload.xp or 0))
+clearLureVisuals()
+return
+end
 
-	if action == "InventoryFull" then
-		endBiteWindow(true)
-		setStatus("Inventory full. Free a slot before fishing more")
-		subLabel.Text = "Minigame frozen for screenshot. Click LMB once to close it."
-		return
-	end
+if action == "InventoryFull" then
+claimWindowOpen = false
+setClaimWindowVisible(false)
+setStatus("Inventory full")
+clearLureVisuals()
+return
+end
 
-	if action == "Escaped" then
-		endBiteWindow(true)
-		setStatus(payload.reason or "The fish escaped")
-		subLabel.Text = "Minigame frozen for screenshot. Click LMB once to close it."
-		return
-	end
-
-	if action == "RodDurability" then
-		if typeof(payload.durability) == "number" and typeof(payload.maxDurability) == "number" then
-			setRodDurabilityUi(payload.durability, payload.maxDurability)
-		end
-		return
-	end
+if action == "Escaped" then
+debugPull("Escaped received", "reason=", tostring(payload.reason), "lockedZone=", tostring(lockedZone), "fillPosition=", string.format("%.3f", fillPosition))
+inBiteWindow = false
+inPullWindow = false
+isHoldingLmb = false
+stopFillLoop()
+claimWindowOpen = false
+setClaimWindowVisible(false)
+flashResultFrame(failZone, 2)
+setStatus(payload.reason or "The fish escaped")
+task.delay(2, clearLureVisuals)
+return
+end
 end)
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if gameProcessed then
-		return
-	end
-	if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
-		return
-	end
+if gameProcessed then
+return
+end
+if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+return
+end
 
-	if awaitingMinigameDismiss then
-		clearLureVisuals()
-		setStatus("Find a fishing area and equip a rod")
-		subLabel.Text = "Tap LMB to arm, hold LMB to charge, release to cast"
-		return
-	end
+if claimWindowOpen then
+return
+end
 
-	local rodTool, rodItemId = getEquippedRod()
-	if not rodTool or not rodItemId then
-		setStatus("Equip a fishing rod to fish")
-		return
-	end
+if inBiteWindow then
+isHoldingLmb = true
+return
+end
 
-	if inBiteWindow then
-		if not isHoldingMinigame then
-			isHoldingMinigame = true
-			setStatus("Meter moving... release in green/yellow")
-			fishingActionRemote:FireServer({ action = "SetHolding", isHolding = true })
-		end
-		return
-	end
+if waitingForBite then
+setStatus("Wait for the bite")
+return
+end
 
-	if waitingForBite then
-		setStatus("Wait for the bite")
-		return
-	end
+local rodTool, rodItemId = getEquippedRod()
+if not rodTool or not rodItemId then
+setStatus("Equip a fishing rod")
+return
+end
 
-	local area = nearestValidArea()
-	if not area then
-		setStatus("Move closer to a valid fishing area")
-		return
-	end
+local area = nearestValidArea()
+if not area then
+setStatus("Move closer to a fishing area")
+return
+end
 
-	if now() > armedUntil then
-		armedUntil = now() + 4
-		setStatus("Fishing armed. Hold LMB, then release to cast")
-		return
-	end
+local castOrigin = getRodCastOrigin(rodTool)
+if not castOrigin then
+return
+end
 
-	isCharging = true
-	chargeBeganAt = now()
-	setStatus("Charging cast power...")
+local root = getRoot()
+local fallbackDirection = root and root.CFrame.LookVector or Vector3.new(0, 0, -1)
+local desired = mouse.Hit and mouse.Hit.Position or (castOrigin + fallbackDirection * 30)
+local targetPosition = desired
+if withinArea(area, targetPosition) then
+local localPoint = area.CFrame:PointToObjectSpace(targetPosition)
+local half = area.Size * 0.5
+targetPosition = area.CFrame:PointToWorldSpace(Vector3.new(localPoint.X, half.Y + 0.05, localPoint.Z))
+else
+targetPosition = clampToAreaSurface(area, targetPosition)
+end
+
+if (targetPosition - castOrigin).Magnitude > FishingConfig.MAX_CAST_DISTANCE then
+local toTarget = targetPosition - castOrigin
+local direction = toTarget.Magnitude > 0.001 and toTarget.Unit or fallbackDirection
+targetPosition = castOrigin + direction * FishingConfig.MAX_CAST_DISTANCE
+targetPosition = clampToAreaSurface(area, targetPosition)
+end
+
+waitingForBite = true
+setStatus("Cast sent...")
+animateCast(1, targetPosition)
+fishingActionRemote:FireServer({
+action = "Cast",
+power = 1,
+targetPosition = targetPosition,
+})
 end)
 
-UserInputService.InputEnded:Connect(function(input)
-	if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
-		return
-	end
-
-	if inBiteWindow then
-		if isHoldingMinigame then
-			isHoldingMinigame = false
-			setStatus("Checking catch...")
-			local markerSize = FishingConfig.DEFAULT_MARKER_NORMALIZED_SIZE
-			if minigameBack.AbsoluteSize.Y > 0 then
-				markerSize = math.clamp(lineMarker.AbsoluteSize.Y / minigameBack.AbsoluteSize.Y, 0.001, 0.25)
-			end
-			fishingActionRemote:FireServer({
-				action = "SetHolding",
-				isHolding = false,
-				releasePosition = math.clamp(displayLinePosition, 0, 1),
-				markerSize = markerSize,
-			})
-		end
-		return
-	end
-
-	if not isCharging then
-		return
-	end
-
-	isCharging = false
-	local held = now() - (chargeBeganAt or now())
-	chargeBeganAt = nil
-
-	if held < FishingConfig.MIN_CHARGE_TIME then
-		setStatus("Hold a bit longer to cast")
-		return
-	end
-
-	local rodTool = getEquippedRod()
-	if not rodTool then
-		setStatus("Equip a fishing rod")
-		return
-	end
-	refreshRodDurabilityFromEquipped()
-
-	local area = nearestValidArea()
-	if not area then
-		setStatus("No valid fishing area nearby")
-		return
-	end
-
-	local power = math.clamp(held / FishingConfig.MAX_CHARGE_TIME, 0.1, 1)
-	local castOrigin = getRodCastOrigin(rodTool)
-	if not castOrigin then
-		return
-	end
-
-	local root = getRoot()
-	local fallbackDirection = root and root.CFrame.LookVector or Vector3.new(0, 0, -1)
-	local desired = mouse.Hit and mouse.Hit.Position or (castOrigin + fallbackDirection * 30)
-	if not withinArea(area, desired) then
-		desired = clampToAreaSurface(area, desired)
-	end
-
-	local targetPosition = clampToAreaSurface(area, desired)
-	if (targetPosition - castOrigin).Magnitude > FishingConfig.MAX_CAST_DISTANCE then
-		targetPosition = castOrigin + (targetPosition - castOrigin).Unit * FishingConfig.MAX_CAST_DISTANCE
-		targetPosition = clampToAreaSurface(area, targetPosition)
-	end
-
-	armedUntil = 0
-	waitingForBite = true
-	setStatus("Cast sent...")
-	subLabel.Text = "Wait for a bite"
-
-	animateCast(power, targetPosition)
-	fishingActionRemote:FireServer({
-		action = "Cast",
-		power = power,
-		targetPosition = targetPosition,
-	})
+UserInputService.InputEnded:Connect(function(input, gameProcessed)
+if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+return
+end
+if not inBiteWindow or not isHoldingLmb then
+return
+end
+isHoldingLmb = false
+local locked = fillPosition
+lockedPosition = locked
+local hitYellow = isInZone(locked, biteYellowCenter, biteYellowSize)
+local hitGreen = isInZone(locked, biteGreenCenter, biteGreenSize)
+if hitYellow then
+lockedZone = "yellow"
+elseif hitGreen then
+lockedZone = "green"
+else
+lockedZone = nil
+end
+debugPull("Released LMB", "locked=", string.format("%.3f", locked), "yellowCenter=", string.format("%.3f", biteYellowCenter), "yellowHalf=", string.format("%.3f", biteYellowSize * 0.5), "greenCenter=", string.format("%.3f", biteGreenCenter), "greenHalf=", string.format("%.3f", biteGreenSize * 0.5), "lockedZone=", tostring(lockedZone))
+if lockedZone then
+inBiteWindow = false
+inPullWindow = true
+stopFillLoop()
+if pullButton and pullButton:IsA("GuiButton") then
+pullButton.Visible = true
+pullButton.Active = true
+pullButton.AutoButtonColor = true
+end
+debugPull("Opening pull window", "lockedZone=", tostring(lockedZone), "position=", string.format("%.3f", locked))
+setStatus("Press Pull!")
+else
+inBiteWindow = false
+inPullWindow = false
+stopFillLoop()
+flashResultFrame(failZone, 2)
+debugPull("Missed zone on release", "position=", string.format("%.3f", locked), "sending Cancel")
+setStatus("Missed!")
+fishingActionRemote:FireServer({ action = "Cancel" })
+task.delay(2, function()
+setMinigameVisible(false)
+end)
+end
 end)
 
 localPlayer.CharacterRemoving:Connect(function()
-	clearLureVisuals()
-	refreshHudVisibility()
+clearLureVisuals()
+refreshHudVisibility()
 end)
 
 local function wireCharacterHudUpdates(character)
-	if not character then
-		return
-	end
-	character.ChildAdded:Connect(refreshHudVisibility)
-	character.ChildRemoved:Connect(refreshHudVisibility)
-	refreshHudVisibility()
+if not character then
+return
+end
+character.ChildAdded:Connect(refreshHudVisibility)
+character.ChildRemoved:Connect(refreshHudVisibility)
+refreshHudVisibility()
 end
 
 localPlayer.CharacterAdded:Connect(function(character)
-	wireCharacterHudUpdates(character)
+wireCharacterHudUpdates(character)
 end)
 
 if localPlayer.Character then
-	wireCharacterHudUpdates(localPlayer.Character)
+wireCharacterHudUpdates(localPlayer.Character)
 else
-	refreshHudVisibility()
+refreshHudVisibility()
 end

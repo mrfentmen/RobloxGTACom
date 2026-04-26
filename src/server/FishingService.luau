@@ -17,9 +17,29 @@ local remotes = {}
 local ROD_DURABILITY_ATTR = "Durability"
 local ROD_MAX_DURABILITY_ATTR = "MaxDurability"
 local ROD_BROKEN_ATTR = "Broken"
+local DEBUG_FISHING_PULL = true
 
 local function now()
 	return os.clock()
+end
+
+local ZONE_EPSILON = 1e-3
+
+local function isInZone(position, center, size)
+	local safePosition = math.clamp(position or 0, 0, 1)
+	local safeCenter = center or 0.5
+	local half = math.max(0, size or 0) * 0.5
+	local minBound = math.max(0, safeCenter - half) - ZONE_EPSILON
+	local maxBound = math.min(1, safeCenter + half) + ZONE_EPSILON
+	return safePosition >= minBound and safePosition <= maxBound
+end
+
+local function debugPull(player, ...)
+	if not DEBUG_FISHING_PULL then
+		return
+	end
+	local who = player and player.Name or "unknown"
+	print("[FishingServer][" .. who .. "]", ...)
 end
 
 local function normalizedSigmoid(position, steepness)
@@ -233,6 +253,7 @@ local function buildSession(player, rodItemId, areaType)
 	local randomSource = Random.new(math.floor(now() * 1000) + player.UserId)
 	local biteWindow = randomSource:NextNumber(FishingConfig.MIN_BITE_SECONDS, FishingConfig.MAX_BITE_SECONDS)
 	biteWindow += math.abs(math.noise(now() * 0.4, player.UserId * 0.001)) * 1.4
+	local fillSpeed = randomSource:NextNumber(FishingConfig.MINIGAME_FILL_SPEED_MIN, FishingConfig.MINIGAME_FILL_SPEED_MAX)
 
 	return {
 		phase = "waiting_bite",
@@ -242,17 +263,16 @@ local function buildSession(player, rodItemId, areaType)
 		biteWindow = biteWindow,
 		castCooldownUntil = now() + FishingConfig.CAST_COOLDOWN_SECONDS,
 		randomSource = randomSource,
-		holding = false,
+		fillSpeed = fillSpeed,
 		linePosition = 0,
-		sweepPhase = 0,
-		sweepDirection = 1,
-		endpointHoldUntil = 0,
-		hasStartedSweep = false,
 		windowEndsAt = 0,
+		pullEndsAt = 0,
+		claimEndsAt = 0,
 		greenCenter = 0.5,
 		greenSize = 0.3,
 		yellowCenter = 0.5,
 		yellowSize = 0.1,
+		pendingReward = nil,
 		lastUpdateSentAt = 0,
 	}
 end
@@ -262,6 +282,7 @@ local function failSession(player, reason)
 	if not session then
 		return
 	end
+	debugPull(player, "failSession", "phase=", tostring(session.phase), "reason=", tostring(reason))
 
 	if session.phase == "bite_window" then
 		local rodTool, rodItemId = getEquippedRod(player)
@@ -331,80 +352,6 @@ local function validateCast(player, payload)
 	return true, nil, rodTool, rodItemId, areaType
 end
 
-local function resolveBiteWindow(player, session, releasePosition)
-	local resolvedPosition = session.linePosition
-	local resolvedMarkerSize = FishingConfig.DEFAULT_MARKER_NORMALIZED_SIZE
-	local usedClientReleasePosition = false
-	if typeof(releasePosition) == "number" then
-		local clampedReleasePosition = math.clamp(releasePosition, 0, 1)
-		if math.abs(clampedReleasePosition - session.linePosition) <= FishingConfig.RELEASE_SYNC_TOLERANCE then
-			resolvedPosition = clampedReleasePosition
-			usedClientReleasePosition = true
-		end
-	end
-	if typeof(session.releaseMarkerSize) == "number" then
-		resolvedMarkerSize = math.max(0.001, session.releaseMarkerSize)
-	end
-
-	local greenOverlap = FishingConfig.getZoneOverlapRatio(resolvedPosition, resolvedMarkerSize, session.greenCenter, session.greenSize)
-	local yellowOverlap = FishingConfig.getZoneOverlapRatio(resolvedPosition, resolvedMarkerSize, session.yellowCenter, session.yellowSize)
-	local inGreen = greenOverlap > 0
-	local inYellow = yellowOverlap >= FishingConfig.YELLOW_REQUIRED_OVERLAP
-	print(string.format(
-		"[FISHING DEBUG] player=%s serverPos=%.4f releasePos=%s resolvedPos=%.4f usedClient=%s markerSize=%.4f greenOverlap=%.4f yellowOverlap=%.4f inGreen=%s inYellow=%s",
-		player.Name,
-		session.linePosition,
-		typeof(releasePosition) == "number" and string.format("%.4f", math.clamp(releasePosition, 0, 1)) or "nil",
-		resolvedPosition,
-		tostring(usedClientReleasePosition),
-		resolvedMarkerSize,
-		greenOverlap,
-		yellowOverlap,
-		tostring(inGreen),
-		tostring(inYellow)
-	))
-
-	if not inYellow and not inGreen then
-		print(string.format("[FISHING DEBUG] result=escaped player=%s", player.Name))
-		failSession(player, "The fish slipped away")
-		return
-	end
-
-	local zone = inYellow and "yellow" or "green"
-	local luckBonus = inYellow and FishingConfig.YELLOW_LUCK_BONUS or FishingConfig.GREEN_LUCK_BONUS
-	print(string.format("[FISHING DEBUG] result=catch player=%s zone=%s luckBonus=%.2f", player.Name, zone, luckBonus))
-
-	local fishItemId = FishingConfig.rollFishWithLuck(session.areaType, session.rodItemId, luckBonus, session.randomSource)
-	local sizeId, sizeLabel = FishingConfig.rollFishSizeLabel(session.areaType, session.rodItemId, luckBonus, session.randomSource)
-
-	local granted = InventoryService.GrantCarriedItem(player, fishItemId, 1)
-	if granted <= 0 then
-		sendUpdate(player, { action = "InventoryFull" })
-		clearSession(player)
-		return
-	end
-
-	local rodTool, rodItemId = getEquippedRod(player)
-	if rodTool and rodItemId == session.rodItemId then
-		applyRodWear(player, rodTool, session.rodItemId, FishingConfig.getRodWearOnCatch(session.rodItemId))
-	end
-
-	JobService.AddXp(player, "fishing", FishingConfig.CATCH_XP)
-
-	sendUpdate(player, {
-		action = "CatchResolved",
-		zone = zone,
-		luckBonus = luckBonus,
-		fishItemId = fishItemId,
-		fishName = InventoryConfig.getDisplayName(fishItemId),
-		sizeId = sizeId,
-		sizeLabel = sizeLabel,
-		xp = FishingConfig.CATCH_XP,
-	})
-
-	clearSession(player)
-end
-
 local function onCast(player, payload)
 	local ok, reason, rodTool, rodItemId, areaType = validateCast(player, payload)
 	if not ok then
@@ -428,25 +375,101 @@ local function onCast(player, payload)
 	})
 end
 
-local function onSetHolding(player, payload)
+local function onPull(player, payload)
 	local session = getSession(player)
 	if not session or session.phase ~= "bite_window" then
+		debugPull(player, "Pull ignored", "no session or wrong phase", session and session.phase or "nil")
 		return
 	end
 
-	local isHolding = payload.isHolding == true
-	if isHolding then
-		session.holding = true
-		session.hasStartedSweep = true
+	if now() >= session.windowEndsAt then
+		debugPull(player, "Pull too late", "windowEndsAt=", session.windowEndsAt, "now=", now())
+		failSession(player, "The fish escaped")
 		return
 	end
 
-	local wasHolding = session.holding == true
-	session.holding = false
-	session.releaseMarkerSize = typeof(payload.markerSize) == "number" and payload.markerSize or FishingConfig.DEFAULT_MARKER_NORMALIZED_SIZE
-	if wasHolding and session.hasStartedSweep then
-		resolveBiteWindow(player, session, payload.releasePosition)
+	local position = typeof(payload) == "table" and typeof(payload.position) == "number"
+		and math.clamp(payload.position, 0, 1) or -1
+	local inYellow = isInZone(position, session.yellowCenter, session.yellowSize)
+	local inGreen = isInZone(position, session.greenCenter, session.greenSize)
+	local zone = nil
+	debugPull(
+		player,
+		"Pull payload",
+		"position=", string.format("%.3f", position),
+		"yellowCenter=", string.format("%.3f", session.yellowCenter),
+		"yellowHalf=", string.format("%.3f", session.yellowSize * 0.5),
+		"greenCenter=", string.format("%.3f", session.greenCenter),
+		"greenHalf=", string.format("%.3f", session.greenSize * 0.5)
+	)
+	if inYellow then
+		zone = "yellow"
+	elseif inGreen then
+		zone = "green"
 	end
+
+	if not zone then
+		debugPull(player, "Pull missed zone", "position=", string.format("%.3f", position))
+		failSession(player, "Missed the zone")
+		return
+	end
+
+	local luckBonus = zone == "yellow" and FishingConfig.YELLOW_LUCK_BONUS or FishingConfig.GREEN_LUCK_BONUS
+	local fishItemId = FishingConfig.rollFishWithLuck(session.areaType, session.rodItemId, luckBonus, session.randomSource)
+	local sizeId, sizeLabel = FishingConfig.rollFishSizeLabel(session.areaType, session.rodItemId, luckBonus, session.randomSource)
+
+	session.pendingReward = {
+		zone = zone,
+		luckBonus = luckBonus,
+		fishItemId = fishItemId,
+		fishName = InventoryConfig.getDisplayName(fishItemId),
+		sizeId = sizeId,
+		sizeLabel = sizeLabel,
+	}
+	session.phase = "await_claim"
+	session.claimEndsAt = 0
+	debugPull(player, "Pull accepted", "zone=", zone, "fish=", session.pendingReward.fishName, "size=", sizeLabel)
+
+	sendUpdate(player, {
+		action = "PullSuccess",
+		zone = zone,
+		fishName = session.pendingReward.fishName,
+		sizeLabel = sizeLabel,
+	})
+end
+
+local function onClaim(player)
+	local session = getSession(player)
+	if not session or session.phase ~= "await_claim" or not session.pendingReward then
+		return
+	end
+
+	local granted = InventoryService.GrantCarriedItem(player, session.pendingReward.fishItemId, 1)
+	if granted <= 0 then
+		sendUpdate(player, { action = "InventoryFull" })
+		clearSession(player)
+		return
+	end
+
+	local rodTool, rodItemId = getEquippedRod(player)
+	if rodTool and rodItemId == session.rodItemId then
+		applyRodWear(player, rodTool, session.rodItemId, FishingConfig.getRodWearOnCatch(session.rodItemId))
+	end
+
+	JobService.AddXp(player, "fishing", FishingConfig.CATCH_XP)
+
+	sendUpdate(player, {
+		action = "CatchResolved",
+		zone = session.pendingReward.zone,
+		luckBonus = session.pendingReward.luckBonus,
+		fishItemId = session.pendingReward.fishItemId,
+		fishName = session.pendingReward.fishName,
+		sizeId = session.pendingReward.sizeId,
+		sizeLabel = session.pendingReward.sizeLabel,
+		xp = FishingConfig.CATCH_XP,
+	})
+
+	clearSession(player)
 end
 
 local function handleAction(player, payload)
@@ -455,10 +478,15 @@ local function handleAction(player, payload)
 	end
 
 	local action = payload.action
+	if action == "Pull" or action == "Claim" or action == "Cancel" then
+		debugPull(player, "Action", tostring(action), "payloadPosition=", tostring(payload.position))
+	end
 	if action == "Cast" then
 		onCast(player, payload)
-	elseif action == "SetHolding" then
-		onSetHolding(player, payload)
+	elseif action == "Pull" then
+		onPull(player, payload)
+	elseif action == "Claim" then
+		onClaim(player)
 	elseif action == "Cancel" then
 		failSession(player, "Cancelled")
 	end
@@ -478,12 +506,7 @@ local function heartbeatUpdate(dt)
 				local zones = FishingConfig.buildBiteZones(session.randomSource)
 				session.phase = "bite_window"
 				session.windowEndsAt = timeNow + FishingConfig.MINIGAME_WINDOW_SECONDS
-				session.holding = false
-				session.sweepPhase = 0
 				session.linePosition = 0
-				session.sweepDirection = 1
-				session.endpointHoldUntil = 0
-				session.hasStartedSweep = false
 				session.greenCenter = zones.greenCenter
 				session.greenSize = zones.greenSize
 				session.yellowCenter = zones.yellowCenter
@@ -493,6 +516,7 @@ local function heartbeatUpdate(dt)
 				sendUpdate(player, {
 					action = "BiteStarted",
 					duration = FishingConfig.MINIGAME_WINDOW_SECONDS,
+					fillSpeed = session.fillSpeed,
 					linePosition = session.linePosition,
 					greenCenter = session.greenCenter,
 					greenSize = session.greenSize,
@@ -501,37 +525,11 @@ local function heartbeatUpdate(dt)
 				})
 			end
 		elseif session.phase == "bite_window" then
-			if session.holding then
-				if timeNow >= (session.endpointHoldUntil or 0) then
-					session.sweepPhase += session.sweepDirection * FishingConfig.LINE_HOLD_ACCEL * dt
-					if session.sweepPhase >= 1 then
-						session.sweepPhase = 1
-						session.sweepDirection = -1
-						session.endpointHoldUntil = timeNow + FishingConfig.LINE_ENDPOINT_DWELL_SECONDS
-					elseif session.sweepPhase <= 0 then
-						session.sweepPhase = 0
-						session.sweepDirection = 1
-						session.endpointHoldUntil = timeNow + FishingConfig.LINE_ENDPOINT_DWELL_SECONDS
-					end
-				end
-
-				session.linePosition = normalizedSigmoid(session.sweepPhase, FishingConfig.LINE_SIGMOID_STEEPNESS)
-			end
-
-			local timeLeft = math.max(0, session.windowEndsAt - timeNow)
-			if (timeNow - session.lastUpdateSentAt) >= FishingConfig.MINIGAME_UPDATE_RATE then
-				session.lastUpdateSentAt = timeNow
-				sendUpdate(player, {
-					action = "MinigameUpdate",
-					linePosition = session.linePosition,
-					timeLeft = timeLeft,
-					isHolding = session.holding,
-				})
-			end
-
 			if timeNow >= session.windowEndsAt then
-				resolveBiteWindow(player, session)
+				failSession(player, "The fish escaped")
 			end
+		elseif session.phase == "await_claim" then
+			-- No timeout after a successful pull. Player can claim when ready.
 		end
 	end
 end
