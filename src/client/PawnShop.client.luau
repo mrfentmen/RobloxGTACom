@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
+local CollectionService = game:GetService("CollectionService")
 
 local InventoryRemotes = require(ReplicatedStorage.Shared.InventoryRemotes)
 local InventoryConfig = require(ReplicatedStorage.Shared.InventoryConfig)
@@ -20,154 +21,71 @@ local moneyFolder = ReplicatedStorage:WaitForChild(MoneyRemotes.FolderName)
 local getMoneySnapshotRemote = moneyFolder:WaitForChild(MoneyRemotes.GetSnapshot)
 local moneyUpdatedRemote = moneyFolder:WaitForChild(MoneyRemotes.Updated)
 
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "PawnShop"
-screenGui.ResetOnSpawn = false
-screenGui.Enabled = false
-screenGui.Parent = playerGui
+local screenGui = nil
+local title = nil
+local walletLabel = nil
+local buyHintLabel = nil
+local lockpickLabel = nil
+local lockpickCostLabel = nil
+local buyLockpickButton = nil
+local closeButton = nil
+local list = nil
+local statusLabel = nil
+local itemTemplate = nil
+local pawnGuiWired = false
+local missingTemplateFieldsWarned = false
 
-local root = Instance.new("Frame")
-root.Name = "Root"
-root.AnchorPoint = Vector2.new(0.5, 0.5)
-root.Position = UDim2.fromScale(0.5, 0.5)
-root.Size = UDim2.fromOffset(560, 500)
-root.BackgroundColor3 = Color3.fromRGB(28, 23, 19)
-root.BorderSizePixel = 0
-root.Parent = screenGui
+local function findAnyDescendantByNames(root, names)
+	if not root then
+		return nil
+	end
+	for _, name in ipairs(names) do
+		local found = root:FindFirstChild(name, true)
+		if found then
+			return found
+		end
+	end
+	return nil
+end
 
-local rootCorner = Instance.new("UICorner")
-rootCorner.CornerRadius = UDim.new(0, 10)
-rootCorner.Parent = root
+local function setGuiVisible(instance, visible)
+	if not instance then
+		return
+	end
+	if instance:IsA("ScreenGui") then
+		instance.Enabled = visible
+		return
+	end
+	if instance:IsA("GuiObject") then
+		instance.Visible = visible
+	end
+end
 
-local title = Instance.new("TextLabel")
-title.BackgroundTransparency = 1
-title.Position = UDim2.fromOffset(12, 10)
-title.Size = UDim2.new(1, -120, 0, 28)
-title.Text = "Pawn Shop"
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Font = Enum.Font.GothamBold
-title.TextSize = 20
-title.TextColor3 = Color3.fromRGB(247, 232, 203)
-title.Parent = root
-
-local walletLabel = Instance.new("TextLabel")
-walletLabel.BackgroundTransparency = 1
-walletLabel.Position = UDim2.fromOffset(12, 40)
-walletLabel.Size = UDim2.new(1, -24, 0, 18)
-walletLabel.Text = "Wallet: $0"
-walletLabel.TextXAlignment = Enum.TextXAlignment.Left
-walletLabel.Font = Enum.Font.Gotham
-walletLabel.TextSize = 12
-walletLabel.TextColor3 = Color3.fromRGB(196, 226, 170)
-walletLabel.Parent = root
-
-local hintLabel = Instance.new("TextLabel")
-hintLabel.BackgroundTransparency = 1
-hintLabel.Position = UDim2.fromOffset(12, 60)
-hintLabel.Size = UDim2.new(1, -24, 0, 18)
-hintLabel.Text = "Buy lockpicks and pawn carried weapons for cash."
-hintLabel.TextXAlignment = Enum.TextXAlignment.Left
-hintLabel.Font = Enum.Font.Gotham
-hintLabel.TextSize = 12
-hintLabel.TextColor3 = Color3.fromRGB(206, 182, 150)
-hintLabel.Parent = root
-
-local shopRow = Instance.new("Frame")
-shopRow.BackgroundColor3 = Color3.fromRGB(52, 40, 31)
-shopRow.BorderSizePixel = 0
-shopRow.Position = UDim2.fromOffset(12, 88)
-shopRow.Size = UDim2.new(1, -24, 0, 36)
-shopRow.Parent = root
-
-local shopRowCorner = Instance.new("UICorner")
-shopRowCorner.CornerRadius = UDim.new(0, 6)
-shopRowCorner.Parent = shopRow
-
-local lockpickLabel = Instance.new("TextLabel")
-lockpickLabel.BackgroundTransparency = 1
-lockpickLabel.Position = UDim2.fromOffset(10, 0)
-lockpickLabel.Size = UDim2.new(1, -110, 1, 0)
-lockpickLabel.Text = string.format("%s | $%d", InventoryConfig.getDisplayName("lockpick"), InventoryConfig.getItemBaseValue("lockpick"))
-lockpickLabel.TextXAlignment = Enum.TextXAlignment.Left
-lockpickLabel.Font = Enum.Font.Gotham
-lockpickLabel.TextSize = 12
-lockpickLabel.TextColor3 = Color3.fromRGB(244, 228, 204)
-lockpickLabel.Parent = shopRow
-
-local buyLockpickButton = Instance.new("TextButton")
-buyLockpickButton.Size = UDim2.fromOffset(88, 24)
-buyLockpickButton.Position = UDim2.new(1, -96, 0.5, -12)
-buyLockpickButton.BackgroundColor3 = Color3.fromRGB(154, 126, 67)
-buyLockpickButton.BorderSizePixel = 0
-buyLockpickButton.Text = "Buy"
-buyLockpickButton.Font = Enum.Font.GothamBold
-buyLockpickButton.TextSize = 12
-buyLockpickButton.TextColor3 = Color3.fromRGB(245, 250, 255)
-buyLockpickButton.Parent = shopRow
-
-local buyLockpickCorner = Instance.new("UICorner")
-buyLockpickCorner.CornerRadius = UDim.new(0, 6)
-buyLockpickCorner.Parent = buyLockpickButton
-
-local closeButton = Instance.new("TextButton")
-closeButton.AnchorPoint = Vector2.new(1, 0)
-closeButton.Position = UDim2.new(1, -12, 0, 10)
-closeButton.Size = UDim2.fromOffset(88, 30)
-closeButton.Text = "Close"
-closeButton.Font = Enum.Font.GothamBold
-closeButton.TextSize = 13
-closeButton.TextColor3 = Color3.fromRGB(244, 238, 230)
-closeButton.BackgroundColor3 = Color3.fromRGB(97, 70, 56)
-closeButton.BorderSizePixel = 0
-closeButton.Parent = root
-
-local closeCorner = Instance.new("UICorner")
-closeCorner.CornerRadius = UDim.new(0, 6)
-closeCorner.Parent = closeButton
-
-local listContainer = Instance.new("Frame")
-listContainer.BackgroundColor3 = Color3.fromRGB(45, 34, 28)
-listContainer.BorderSizePixel = 0
-listContainer.Position = UDim2.fromOffset(12, 132)
-listContainer.Size = UDim2.new(1, -24, 1, -168)
-listContainer.Parent = root
-
-local listCorner = Instance.new("UICorner")
-listCorner.CornerRadius = UDim.new(0, 8)
-listCorner.Parent = listContainer
-
-local listTitle = Instance.new("TextLabel")
-listTitle.BackgroundTransparency = 1
-listTitle.Position = UDim2.fromOffset(10, 8)
-listTitle.Size = UDim2.new(1, -20, 0, 20)
-listTitle.Text = "Carried Weapons"
-listTitle.TextXAlignment = Enum.TextXAlignment.Left
-listTitle.Font = Enum.Font.GothamBold
-listTitle.TextSize = 15
-listTitle.TextColor3 = Color3.fromRGB(245, 228, 201)
-listTitle.Parent = listContainer
-
-local list = Instance.new("Frame")
-list.BackgroundTransparency = 1
-list.Position = UDim2.fromOffset(10, 34)
-list.Size = UDim2.new(1, -20, 1, -44)
-list.Parent = listContainer
-
-local listLayout = Instance.new("UIListLayout")
-listLayout.SortOrder = Enum.SortOrder.LayoutOrder
-listLayout.Padding = UDim.new(0, 6)
-listLayout.Parent = list
-
-local statusLabel = Instance.new("TextLabel")
-statusLabel.BackgroundTransparency = 1
-statusLabel.Position = UDim2.new(0, 12, 1, -24)
-statusLabel.Size = UDim2.new(1, -24, 0, 18)
-statusLabel.Text = ""
-statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-statusLabel.Font = Enum.Font.Gotham
-statusLabel.TextSize = 12
-statusLabel.TextColor3 = Color3.fromRGB(223, 194, 159)
-statusLabel.Parent = root
+local function resolvePawnGui()
+	for _, tagged in ipairs(CollectionService:GetTagged("PawnShopGUI")) do
+		if tagged:IsDescendantOf(playerGui) and (tagged:IsA("ScreenGui") or tagged:IsA("Frame")) then
+			screenGui = tagged
+			title = findAnyDescendantByNames(tagged, { "Title" })
+			walletLabel = findAnyDescendantByNames(tagged, { "WalletLabel" })
+			buyHintLabel = findAnyDescendantByNames(tagged, { "HintLabel" })
+			lockpickLabel = findAnyDescendantByNames(tagged, { "LockpickLabel" })
+			lockpickCostLabel = findAnyDescendantByNames(tagged, { "Cost" })
+			buyLockpickButton = findAnyDescendantByNames(tagged, { "BuyLockPickButton", "BuyLockpickButton" })
+			closeButton = findAnyDescendantByNames(tagged, { "CloseButton" })
+			statusLabel = findAnyDescendantByNames(tagged, { "StatusLabel", "ResponseLabel", "HintLabel" })
+			list = findAnyDescendantByNames(tagged, { "List" })
+			if list then
+				itemTemplate = list:FindFirstChild("Item")
+				if itemTemplate and itemTemplate:IsA("GuiObject") then
+					itemTemplate.Visible = false
+				end
+			end
+			return true
+		end
+	end
+	warn("[PawnShop] No tagged GUI 'PawnShopGUI' found in PlayerGui")
+	return false
+end
 
 local opened = false
 local noticeToken = 0
@@ -178,29 +96,123 @@ local currentSnapshot = {
 }
 local currentWallet = 0
 
+local function normalizeItemId(raw)
+	if typeof(raw) ~= "string" then
+		return nil
+	end
+	raw = string.match(raw, "^%s*(.-)%s*$")
+	if raw == "" then
+		return nil
+	end
+	if InventoryConfig.isValidItem(raw) then
+		return raw
+	end
+	local folded = string.lower(raw):gsub("%s+", "")
+	if InventoryConfig.isValidItem(folded) then
+		return folded
+	end
+	return nil
+end
+
+local function getPawnItemImage(itemId)
+	local normalizedTarget = normalizeItemId(itemId)
+	if not normalizedTarget then
+		return "", InventoryConfig.getDropColor(itemId)
+	end
+
+	for _, container in ipairs({ localPlayer.Backpack, localPlayer.Character }) do
+		if not container then
+			continue
+		end
+		for _, tool in ipairs(container:GetChildren()) do
+			if not tool:IsA("Tool") then
+				continue
+			end
+			local inferredId = normalizeItemId(tool:GetAttribute("ItemId"))
+				or normalizeItemId(tool:GetAttribute("InventoryItemId"))
+				or normalizeItemId(tool.Name)
+			if inferredId == normalizedTarget and typeof(tool.TextureId) == "string" and tool.TextureId ~= "" then
+				return tool.TextureId, nil
+			end
+		end
+	end
+
+	local configImg = InventoryConfig.getImage(itemId)
+	if configImg ~= "" then
+		return configImg, nil
+	end
+
+	return "", InventoryConfig.getDropColor(itemId)
+end
+
+local function getLiveToolDurability(itemId)
+	local normalizedTarget = normalizeItemId(itemId)
+	if not normalizedTarget then
+		return nil, nil
+	end
+
+	for _, container in ipairs({ localPlayer.Backpack, localPlayer.Character }) do
+		if not container then
+			continue
+		end
+		for _, tool in ipairs(container:GetChildren()) do
+			if not tool:IsA("Tool") then
+				continue
+			end
+			local inferredId = normalizeItemId(tool:GetAttribute("ItemId"))
+				or normalizeItemId(tool:GetAttribute("InventoryItemId"))
+				or normalizeItemId(tool.Name)
+			if inferredId == normalizedTarget then
+				local liveDurability = tool:GetAttribute("Durability")
+				local liveMaxDurability = tool:GetAttribute("MaxDurability")
+				if typeof(liveDurability) == "number" and typeof(liveMaxDurability) == "number" and liveMaxDurability > 0 then
+					return math.floor(liveDurability), math.floor(liveMaxDurability)
+				end
+			end
+		end
+	end
+
+	return nil, nil
+end
+
 local function clearList(container)
+	if not container then
+		return
+	end
 	for _, child in ipairs(container:GetChildren()) do
-		if child:IsA("Frame") or child:IsA("TextLabel") or child:IsA("TextButton") then
+		if child == itemTemplate then
+			continue
+		end
+		if child:IsA("UIListLayout") or child:IsA("UIPadding") or child:IsA("UIGridLayout") then
+			continue
+		end
+		if child:IsA("GuiObject") then
 			child:Destroy()
 		end
 	end
 end
 
 local function updateWalletLabel()
-	walletLabel.Text = string.format("Wallet: $%d", currentWallet)
+	if walletLabel then
+		walletLabel.Text = string.format("Wallet: $%d", currentWallet)
+	end
 end
 
 local function setStatus(message, duration)
 	noticeToken += 1
 	local token = noticeToken
-	statusLabel.Text = tostring(message or "")
+	if statusLabel then
+		statusLabel.Text = tostring(message or "")
+	end
 
-	if duration and duration > 0 and statusLabel.Text ~= "" then
+	if duration and duration > 0 and statusLabel and statusLabel.Text ~= "" then
 		task.delay(duration, function()
 			if token ~= noticeToken then
 				return
 			end
-			statusLabel.Text = ""
+			if statusLabel then
+				statusLabel.Text = ""
+			end
 		end)
 	end
 end
@@ -210,8 +222,9 @@ local function getWeaponRows()
 	for itemId, amount in pairs(currentSnapshot.carried or {}) do
 		if amount > 0 and InventoryConfig.isWeaponItem(itemId) then
 			local meta = currentSnapshot.weaponMeta and currentSnapshot.weaponMeta[itemId] or nil
-			local maxDurability = meta and meta.maxDurability or InventoryConfig.getWeaponMaxDurability(itemId)
-			local durability = meta and meta.durability or maxDurability
+			local liveDurability, liveMaxDurability = getLiveToolDurability(itemId)
+			local maxDurability = (meta and meta.maxDurability) or liveMaxDurability or InventoryConfig.getWeaponMaxDurability(itemId)
+			local durability = (meta and meta.durability) or liveDurability or maxDurability
 			durability = math.clamp(math.floor(durability), 0, maxDurability)
 			local value = InventoryConfig.getWeaponValueForDurability(itemId, durability, maxDurability)
 
@@ -239,6 +252,9 @@ local function render()
 	if not opened then
 		return
 	end
+	if not screenGui then
+		return
+	end
 
 	updateWalletLabel()
 	clearList(list)
@@ -253,11 +269,65 @@ local function render()
 		emptyLabel.Font = Enum.Font.Gotham
 		emptyLabel.TextSize = 13
 		emptyLabel.TextColor3 = Color3.fromRGB(171, 148, 122)
-		emptyLabel.Parent = list
+		if list then
+			emptyLabel.Parent = list
+		end
 		return
 	end
 
 	for _, row in ipairs(rows) do
+		if itemTemplate and itemTemplate:IsA("GuiObject") then
+			local itemRow = itemTemplate:Clone()
+			local itemText = itemRow:FindFirstChild("DurabilityandSellPrice")
+				or itemRow:FindFirstChild("Durabilityandrepaircost")
+				or itemRow:FindFirstChild("DurabilityAndRepairCost")
+			if itemText and (itemText:IsA("TextLabel") or itemText:IsA("TextButton") or itemText:IsA("TextBox")) then
+				itemText.Text = string.format("Durability %d/%d | Sell Price $%d", row.durability, row.maxDurability, row.value)
+			end
+			local nameOnly = itemRow:FindFirstChild("ItemName")
+			if nameOnly and (nameOnly:IsA("TextLabel") or nameOnly:IsA("TextButton") or nameOnly:IsA("TextBox")) then
+				nameOnly.Text = row.name
+			end
+			local imageLabel = itemRow:FindFirstChild("ToolImage") or itemRow:FindFirstChild("ItemImage")
+			if imageLabel and (imageLabel:IsA("ImageLabel") or imageLabel:IsA("ImageButton")) then
+				local imageId = getPawnItemImage(row.itemId)
+				if imageId ~= "" then
+					imageLabel.Image = imageId
+					imageLabel.ImageColor3 = Color3.fromRGB(255, 255, 255)
+					imageLabel.ImageTransparency = 0
+				else
+					imageLabel.Image = ""
+					imageLabel.ImageColor3 = Color3.fromRGB(255, 255, 255)
+					imageLabel.ImageTransparency = 1
+				end
+			end
+			local pawnButton = itemRow:FindFirstChild("SellItemButton")
+				or itemRow:FindFirstChild("SellButton")
+				or itemRow:FindFirstChild("RepairButton")
+				or itemRow:FindFirstChild("PawnButton")
+				or itemRow:FindFirstChild("ActionButton")
+			if pawnButton and pawnButton:IsA("GuiButton") then
+				pawnButton.Active = true
+				if pawnButton:IsA("TextButton") then
+					pawnButton.Text = "Sell"
+				end
+				pawnButton.Activated:Connect(function()
+					inventoryActionRemote:FireServer({ action = "SellWeapon", itemId = row.itemId })
+				end)
+			elseif not missingTemplateFieldsWarned then
+				missingTemplateFieldsWarned = true
+				warn("[PawnShop] Item template is missing a sell button (SellItemButton/SellButton/RepairButton/PawnButton/ActionButton)")
+			end
+
+			if (not itemText or not nameOnly) and not missingTemplateFieldsWarned then
+				missingTemplateFieldsWarned = true
+				warn("[PawnShop] Item template is missing expected labels (ItemName and DurabilityandSellPrice)")
+			end
+			itemRow.Visible = true
+			itemRow.Parent = list
+			continue
+		end
+
 		local itemRow = Instance.new("Frame")
 		itemRow.Size = UDim2.new(1, 0, 0, 52)
 		itemRow.BackgroundColor3 = Color3.fromRGB(64, 48, 38)
@@ -277,7 +347,7 @@ local function render()
 		itemText.Font = Enum.Font.Gotham
 		itemText.TextSize = 12
 		itemText.TextColor3 = Color3.fromRGB(244, 228, 204)
-		itemText.Text = string.format("%s\nDurability %d/%d | Pawn $%d", row.name, row.durability, row.maxDurability, row.value)
+		itemText.Text = string.format("%s\nDurability %d/%d | Sell Price $%d", row.name, row.durability, row.maxDurability, row.value)
 		itemText.Parent = itemRow
 
 		local pawnButton = Instance.new("TextButton")
@@ -333,15 +403,10 @@ local function closePawnUi()
 		return
 	end
 	opened = false
-	screenGui.Enabled = false
+	setGuiVisible(screenGui, false)
 	setStatus("", 0)
 	inventoryActionRemote:FireServer({ action = "ClosePawn" })
 end
-
-closeButton.MouseButton1Click:Connect(closePawnUi)
-buyLockpickButton.MouseButton1Click:Connect(function()
-	inventoryActionRemote:FireServer({ action = "BuyPawnItem", itemId = "lockpick" })
-end)
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then
@@ -377,9 +442,34 @@ inventoryNoticeRemote.OnClientEvent:Connect(function(message)
 end)
 
 pawnOpenedRemote.OnClientEvent:Connect(function(pawnName)
+	if not resolvePawnGui() then
+		return
+	end
+	if not pawnGuiWired then
+		pawnGuiWired = true
+		if closeButton and closeButton:IsA("GuiButton") then
+			closeButton.Activated:Connect(closePawnUi)
+		end
+		if buyLockpickButton and buyLockpickButton:IsA("GuiButton") then
+			buyLockpickButton.Activated:Connect(function()
+				inventoryActionRemote:FireServer({ action = "BuyPawnItem", itemId = "lockpick" })
+			end)
+		end
+	end
 	opened = true
-	title.Text = string.format("Pawn Shop: %s", tostring(pawnName or "Pawn Shop"))
-	screenGui.Enabled = true
+	if title and (title:IsA("TextLabel") or title:IsA("TextButton") or title:IsA("TextBox")) then
+		title.Text = "Pawn Shop"
+	end
+	if buyHintLabel and (buyHintLabel:IsA("TextLabel") or buyHintLabel:IsA("TextButton") or buyHintLabel:IsA("TextBox")) then
+		buyHintLabel.Text = "Buy lockpicks and pawn carried weapons for cash."
+	end
+	if lockpickLabel and (lockpickLabel:IsA("TextLabel") or lockpickLabel:IsA("TextButton") or lockpickLabel:IsA("TextBox")) then
+		lockpickLabel.Text = InventoryConfig.getDisplayName("lockpick")
+	end
+	if lockpickCostLabel and (lockpickCostLabel:IsA("TextLabel") or lockpickCostLabel:IsA("TextButton") or lockpickCostLabel:IsA("TextBox")) then
+		lockpickCostLabel.Text = string.format("Cost $%d", InventoryConfig.getItemBaseValue("lockpick"))
+	end
+	setGuiVisible(screenGui, true)
 	setStatus("", 0)
 
 	local okInventory, inventorySnapshot = pcall(function()
