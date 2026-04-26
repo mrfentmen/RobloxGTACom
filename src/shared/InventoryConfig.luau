@@ -589,66 +589,6 @@ InventoryConfig.Items = {
 	},
 }
 
--- Item hotbar/inventory icon asset IDs.
--- Set each value to "rbxassetid://XXXXXXX" after uploading your icon images.
--- These are used for Tool.TextureId (hotbar) and 2D icon panels.
-InventoryConfig.ItemIcons = {
-	-- Weapons - melee
-	knife          = "",
-	sword          = "",
-	bat            = "",
-	hammer         = "",
-	sandal         = "",
-	pipe           = "",
-	brick          = "",
-	-- Weapons - pistols
-	pistol         = "",
-	glock          = "",
-	deserteagle    = "",
-	revolver       = "",
-	m1911          = "",
-	silencedpistol = "",
-	-- Weapons - SMG
-	uzi            = "",
-	mp5            = "",
-	tec9           = "",
-	-- Weapons - shotguns
-	pump           = "",
-	tactical       = "",
-	doublebarrel   = "",
-	-- Weapons - rifles
-	m4a1           = "",
-	ak47           = "",
-	scarl          = "",
-	-- Weapons - heavy
-	sniper         = "",
-	rpg            = "",
-	grenade        = "",
-	molotov        = "",
-	-- Consumables / misc
-	bandage        = "",
-	bodyarmor      = "",
-	lockpick       = "",
-	hackchip       = "",
-	signalbooster  = "",
-	decryptor      = "",
-	quantumspike   = "",
-}
-
-function InventoryConfig.getItemIcon(itemId)
-	if typeof(itemId) ~= "string" then
-		return nil
-	end
-	local raw = InventoryConfig.ItemIcons[itemId]
-	if typeof(raw) ~= "string" or raw == "" then
-		return nil
-	end
-	if string.match(raw, "^%d+$") then
-		return "rbxassetid://" .. raw
-	end
-	return raw
-end
-
 local CATEGORY_SORT_ORDER = {
 	money = 1,
 	medical = 2,
@@ -680,6 +620,34 @@ function InventoryConfig.getDropColor(itemId)
 		return Color3.fromRGB(255, 255, 255)
 	end
 	return item.dropColor
+end
+
+function InventoryConfig.getImage(itemId)
+	local item = InventoryConfig.Items[itemId]
+	if not item then
+		return ""
+	end
+
+	local image = item.image or item.imageId or item.icon or item.iconImage
+	if typeof(image) == "number" then
+		return "rbxassetid://" .. tostring(math.floor(image))
+	end
+	if typeof(image) ~= "string" then
+		return ""
+	end
+
+	if image == "" then
+		return ""
+	end
+
+	if string.find(image, "rbxassetid://", 1, true) == 1 then
+		return image
+	end
+	if tonumber(image) ~= nil then
+		return "rbxassetid://" .. image
+	end
+
+	return image
 end
 
 function InventoryConfig.usesTool(itemId)
