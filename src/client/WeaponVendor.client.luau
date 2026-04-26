@@ -1100,204 +1100,47 @@ local function openTaggedWeaponCrateGui()
 	return true
 end
 
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "WeaponVendor"
-screenGui.ResetOnSpawn = false
-screenGui.Enabled = false
-screenGui.Parent = playerGui
+-- RepairTable GUI elements resolved from the tagged ScreenGui (tag = "RepairTable")
+local screenGui = nil
+local title = nil
+local secondaryTitle = nil
+local walletLabel = nil
+local hintLabel = nil
+local closeButton = nil
+local list = nil         -- ScrollingFrame that item rows are parented into
+local statusLabel = nil
+local itemTemplate = nil -- "Item" frame used as clone template
+-- Vendor/case containers are not present in the RepairTable GUI; kept as nil for render() guards
+local caseContainer = nil
+local caseList = nil
+local weaponsTabButton = nil
+local cratesTabButton = nil
+local repairGuiWired = false
 
-local root = Instance.new("Frame")
-root.Name = "Root"
-root.AnchorPoint = Vector2.new(0.5, 0.5)
-root.Position = UDim2.fromScale(0.5, 0.5)
-root.Size = UDim2.fromOffset(580, 560)
-root.BackgroundColor3 = Color3.fromRGB(22, 26, 36)
-root.BorderSizePixel = 0
-root.Parent = screenGui
-
-local rootCorner = Instance.new("UICorner")
-rootCorner.CornerRadius = UDim.new(0, 10)
-rootCorner.Parent = root
-
-local title = Instance.new("TextLabel")
-title.Name = "Title"
-title.BackgroundTransparency = 1
-title.Position = UDim2.fromOffset(12, 10)
-title.Size = UDim2.new(1, -120, 0, 28)
-title.Text = "Weapon Vendor"
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Font = Enum.Font.GothamBold
-title.TextSize = 20
-title.TextColor3 = Color3.fromRGB(232, 240, 255)
-title.Parent = root
-
-local walletLabel = Instance.new("TextLabel")
-walletLabel.BackgroundTransparency = 1
-walletLabel.Position = UDim2.fromOffset(12, 40)
-walletLabel.Size = UDim2.new(1, -24, 0, 18)
-walletLabel.Text = "Wallet: $0"
-walletLabel.TextXAlignment = Enum.TextXAlignment.Left
-walletLabel.Font = Enum.Font.Gotham
-walletLabel.TextSize = 12
-walletLabel.TextColor3 = Color3.fromRGB(168, 211, 168)
-walletLabel.Parent = root
-
-local hintLabel = Instance.new("TextLabel")
-hintLabel.BackgroundTransparency = 1
-hintLabel.Position = UDim2.fromOffset(12, 60)
-hintLabel.Size = UDim2.new(1, -24, 0, 18)
-hintLabel.Text = "Repair or sell carried weapons."
-hintLabel.TextXAlignment = Enum.TextXAlignment.Left
-hintLabel.Font = Enum.Font.Gotham
-hintLabel.TextSize = 12
-hintLabel.TextColor3 = Color3.fromRGB(168, 180, 205)
-hintLabel.Parent = root
-
-local tabBar = Instance.new("Frame")
-tabBar.Name = "TabBar"
-tabBar.BackgroundTransparency = 1
-tabBar.Position = UDim2.fromOffset(12, 84)
-tabBar.Size = UDim2.new(1, -24, 0, 30)
-tabBar.Parent = root
-
-local weaponsTabButton = Instance.new("TextButton")
-weaponsTabButton.Name = "WeaponsTab"
-weaponsTabButton.Size = UDim2.fromOffset(110, 28)
-weaponsTabButton.Position = UDim2.fromOffset(0, 0)
-weaponsTabButton.BorderSizePixel = 0
-weaponsTabButton.Text = "Weapons"
-weaponsTabButton.Font = Enum.Font.GothamBold
-weaponsTabButton.TextSize = 12
-weaponsTabButton.TextColor3 = Color3.fromRGB(235, 241, 253)
-weaponsTabButton.Parent = tabBar
-
-local weaponsTabCorner = Instance.new("UICorner")
-weaponsTabCorner.CornerRadius = UDim.new(0, 6)
-weaponsTabCorner.Parent = weaponsTabButton
-
-local cratesTabButton = Instance.new("TextButton")
-cratesTabButton.Name = "CratesTab"
-cratesTabButton.Size = UDim2.fromOffset(132, 28)
-cratesTabButton.Position = UDim2.fromOffset(118, 0)
-cratesTabButton.BorderSizePixel = 0
-cratesTabButton.Text = "Weapon Crates"
-cratesTabButton.Font = Enum.Font.GothamBold
-cratesTabButton.TextSize = 12
-cratesTabButton.TextColor3 = Color3.fromRGB(235, 241, 253)
-cratesTabButton.Parent = tabBar
-
-local cratesTabCorner = Instance.new("UICorner")
-cratesTabCorner.CornerRadius = UDim.new(0, 6)
-cratesTabCorner.Parent = cratesTabButton
-
-local caseContainer = Instance.new("Frame")
-caseContainer.Name = "CaseContainer"
-caseContainer.BackgroundColor3 = Color3.fromRGB(28, 36, 49)
-caseContainer.BorderSizePixel = 0
-caseContainer.Position = UDim2.fromOffset(12, 122)
-caseContainer.Size = UDim2.new(1, -24, 1, -158)
-caseContainer.Parent = root
-
-local caseCorner = Instance.new("UICorner")
-caseCorner.CornerRadius = UDim.new(0, 8)
-caseCorner.Parent = caseContainer
-
-local caseTitle = Instance.new("TextLabel")
-caseTitle.BackgroundTransparency = 1
-caseTitle.Position = UDim2.fromOffset(10, 8)
-caseTitle.Size = UDim2.new(1, -20, 0, 20)
-caseTitle.Text = "Weapon Crates"
-caseTitle.TextXAlignment = Enum.TextXAlignment.Left
-caseTitle.Font = Enum.Font.GothamBold
-caseTitle.TextSize = 15
-caseTitle.TextColor3 = Color3.fromRGB(226, 235, 252)
-caseTitle.Parent = caseContainer
-
-local caseHint = Instance.new("TextLabel")
-caseHint.BackgroundTransparency = 1
-caseHint.Position = UDim2.fromOffset(10, 28)
-caseHint.Size = UDim2.new(1, -20, 0, 16)
-caseHint.Text = "Buy crates and instantly roll one weapon reward."
-caseHint.TextXAlignment = Enum.TextXAlignment.Left
-caseHint.Font = Enum.Font.Gotham
-caseHint.TextSize = 11
-caseHint.TextColor3 = Color3.fromRGB(163, 178, 204)
-caseHint.Parent = caseContainer
-
-local caseList = Instance.new("Frame")
-caseList.Name = "CaseList"
-caseList.BackgroundTransparency = 1
-caseList.Position = UDim2.fromOffset(10, 52)
-caseList.Size = UDim2.new(1, -20, 1, -62)
-caseList.Parent = caseContainer
-
-local caseLayout = Instance.new("UIListLayout")
-caseLayout.SortOrder = Enum.SortOrder.LayoutOrder
-caseLayout.Padding = UDim.new(0, 6)
-caseLayout.Parent = caseList
-
-local closeButton = Instance.new("TextButton")
-closeButton.Name = "CloseButton"
-closeButton.AnchorPoint = Vector2.new(1, 0)
-closeButton.Position = UDim2.new(1, -12, 0, 10)
-closeButton.Size = UDim2.fromOffset(88, 30)
-closeButton.Text = "Close"
-closeButton.Font = Enum.Font.GothamBold
-closeButton.TextSize = 13
-closeButton.TextColor3 = Color3.fromRGB(237, 241, 255)
-closeButton.BackgroundColor3 = Color3.fromRGB(57, 68, 90)
-closeButton.BorderSizePixel = 0
-closeButton.Parent = root
-
-local closeCorner = Instance.new("UICorner")
-closeCorner.CornerRadius = UDim.new(0, 6)
-closeCorner.Parent = closeButton
-
-local listContainer = Instance.new("Frame")
-listContainer.Name = "ListContainer"
-listContainer.BackgroundColor3 = Color3.fromRGB(30, 38, 52)
-listContainer.BorderSizePixel = 0
-listContainer.Position = UDim2.fromOffset(12, 122)
-listContainer.Size = UDim2.new(1, -24, 1, -158)
-listContainer.Parent = root
-
-local listCorner = Instance.new("UICorner")
-listCorner.CornerRadius = UDim.new(0, 8)
-listCorner.Parent = listContainer
-
-local list = Instance.new("Frame")
-list.Name = "List"
-list.BackgroundTransparency = 1
-list.Position = UDim2.fromOffset(10, 34)
-list.Size = UDim2.new(1, -20, 1, -44)
-list.Parent = listContainer
-
-local listTitle = Instance.new("TextLabel")
-listTitle.BackgroundTransparency = 1
-listTitle.Position = UDim2.fromOffset(10, 8)
-listTitle.Size = UDim2.new(1, -20, 0, 20)
-listTitle.Text = "Carried Weapons"
-listTitle.TextXAlignment = Enum.TextXAlignment.Left
-listTitle.Font = Enum.Font.GothamBold
-listTitle.TextSize = 15
-listTitle.TextColor3 = Color3.fromRGB(226, 235, 252)
-listTitle.Parent = listContainer
-
-local listLayout = Instance.new("UIListLayout")
-listLayout.SortOrder = Enum.SortOrder.LayoutOrder
-listLayout.Padding = UDim.new(0, 6)
-listLayout.Parent = list
-
-local statusLabel = Instance.new("TextLabel")
-statusLabel.BackgroundTransparency = 1
-statusLabel.Position = UDim2.new(0, 12, 1, -24)
-statusLabel.Size = UDim2.new(1, -24, 0, 18)
-statusLabel.Text = ""
-statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-statusLabel.Font = Enum.Font.Gotham
-statusLabel.TextSize = 12
-statusLabel.TextColor3 = Color3.fromRGB(174, 196, 235)
-statusLabel.Parent = root
+local function findAndResolveRepairGui()
+	for _, tagged in ipairs(CollectionService:GetTagged("RepairTable")) do
+		if tagged:IsDescendantOf(playerGui) and tagged:IsA("ScreenGui") then
+			screenGui = tagged
+			title       = tagged:FindFirstChild("Title",        true)
+			secondaryTitle = tagged:FindFirstChild("RepairTitle", true)
+			walletLabel = tagged:FindFirstChild("WalletLabel",  true)
+			hintLabel   = tagged:FindFirstChild("HintLabel",    true)
+			closeButton = tagged:FindFirstChild("CloseButton",  true)
+			statusLabel = tagged:FindFirstChild("StatusLabel",  true)
+			local listFrame = tagged:FindFirstChild("List", true)
+			list = listFrame
+			if listFrame then
+				itemTemplate = listFrame:FindFirstChild("Item")
+				if itemTemplate then
+					itemTemplate.Visible = false
+				end
+			end
+			return true
+		end
+	end
+	warn("[RepairTable] No ScreenGui tagged 'RepairTable' found in PlayerGui")
+	return false
+end
 
 local opened = false
 local openMode = "vendor"
@@ -1321,31 +1164,63 @@ local CASE_RARITY_COLORS = {
 
 local function clearList(container)
 	for _, child in ipairs(container:GetChildren()) do
-		if child:IsA("Frame") or child:IsA("TextLabel") or child:IsA("TextButton") then
+		if child == itemTemplate then
+			continue
+		end
+		if child:IsA("UIListLayout") or child:IsA("UIPadding") or child:IsA("UIGridLayout") then
+			continue
+		end
+		if child:IsA("GuiObject") then
 			child:Destroy()
 		end
 	end
 end
 
 local function updateWalletLabel()
-	walletLabel.Text = string.format("Wallet: $%d", currentWallet)
+	if walletLabel then
+		walletLabel.Text = string.format("Wallet: $%d", currentWallet)
+	end
 end
 
 local function setStatus(message, color, duration)
 	noticeToken += 1
 	local token = noticeToken
-	statusLabel.Text = tostring(message or "")
-	statusLabel.TextColor3 = color or DEFAULT_STATUS_COLOR
+	if statusLabel then
+		statusLabel.Text = tostring(message or "")
+		statusLabel.TextColor3 = color or DEFAULT_STATUS_COLOR
+	end
 
-	if duration and duration > 0 and statusLabel.Text ~= "" then
+	if statusLabel and duration and duration > 0 and tostring(message or "") ~= "" then
 		task.delay(duration, function()
 			if token ~= noticeToken then
 				return
 			end
-			statusLabel.Text = ""
-			statusLabel.TextColor3 = DEFAULT_STATUS_COLOR
+			if statusLabel then
+				statusLabel.Text = ""
+				statusLabel.TextColor3 = DEFAULT_STATUS_COLOR
+			end
 		end)
 	end
+end
+
+local function getRepairItemImage(itemId)
+	for _, container in ipairs({ localPlayer.Backpack, localPlayer.Character }) do
+		if not container then continue end
+		for _, tool in ipairs(container:GetChildren()) do
+			if not tool:IsA("Tool") then continue end
+			local id = tool:GetAttribute("ItemId")
+				or tool:GetAttribute("InventoryItemId")
+				or tool.Name:lower():gsub("%s+", "")
+			if id == itemId and tool.TextureId and tool.TextureId ~= "" then
+				return tool.TextureId, nil
+			end
+		end
+	end
+	local configImg = InventoryConfig.getImage(itemId)
+	if configImg ~= "" then
+		return configImg, nil
+	end
+	return "", InventoryConfig.getDropColor(itemId)
 end
 
 local function getCaseRows()
@@ -1362,6 +1237,30 @@ local function getCaseRows()
 	return rows
 end
 
+local function getLiveToolDurability(itemId)
+	for _, container in ipairs({ localPlayer.Backpack, localPlayer.Character }) do
+		if not container then
+			continue
+		end
+		for _, tool in ipairs(container:GetChildren()) do
+			if not tool:IsA("Tool") then
+				continue
+			end
+			local inferredId = tool:GetAttribute("ItemId")
+				or tool:GetAttribute("InventoryItemId")
+				or tool.Name:lower():gsub("%s+", "")
+			if inferredId == itemId then
+				local liveDurability = tool:GetAttribute("Durability")
+				local liveMaxDurability = tool:GetAttribute("MaxDurability")
+				if typeof(liveDurability) == "number" and typeof(liveMaxDurability) == "number" and liveMaxDurability > 0 then
+					return math.floor(liveDurability), math.floor(liveMaxDurability)
+				end
+			end
+		end
+	end
+	return nil, nil
+end
+
 local function getWeaponRows()
 	local rows = {}
 	for itemId, amount in pairs(currentSnapshot.carried or {}) do
@@ -1369,7 +1268,15 @@ local function getWeaponRows()
 			local meta = currentSnapshot.weaponMeta and currentSnapshot.weaponMeta[itemId] or nil
 			local maxDurability = meta and meta.maxDurability or InventoryConfig.getWeaponMaxDurability(itemId)
 			local durability = meta and meta.durability or maxDurability
+			local liveDurability, liveMaxDurability = getLiveToolDurability(itemId)
+			if liveDurability and liveMaxDurability then
+				durability = liveDurability
+				maxDurability = liveMaxDurability
+			end
 			durability = math.clamp(math.floor(durability), 0, maxDurability)
+			if durability >= maxDurability then
+				continue
+			end
 			local value = InventoryConfig.getWeaponValueForDurability(itemId, durability, maxDurability)
 			local repairCost = InventoryConfig.getWeaponRepairCost(itemId)
 
@@ -1398,23 +1305,27 @@ local function render()
 	if not opened then
 		return
 	end
+	if not screenGui then
+		return
+	end
 
 	local isRepairMode = openMode == "repair"
 	local isVendorMode = openMode == "vendor"
-	weaponsTabButton.Visible = false
-	cratesTabButton.Visible = false
+	if weaponsTabButton then weaponsTabButton.Visible = false end
+	if cratesTabButton then cratesTabButton.Visible = false end
 
-	local showingWeaponsTab = isRepairMode
-	listContainer.Visible = showingWeaponsTab
-	caseContainer.Visible = isVendorMode
-	hintLabel.Text = isRepairMode and "Repair carried weapons."
-		or "Buy weapon crates and roll rewards."
+	local _showingWeaponsTab = isRepairMode
+	if caseContainer then caseContainer.Visible = isVendorMode end
+	if hintLabel then
+		hintLabel.Text = isRepairMode and "Repair carried weapons."
+			or "Buy weapon crates and roll rewards."
+	end
 
 	updateWalletLabel()
-	clearList(caseList)
-	clearList(list)
+	if caseList then clearList(caseList) end
+	if list then clearList(list) end
 
-	for _, row in ipairs(getCaseRows()) do
+	for _, row in ipairs(caseList and getCaseRows() or {}) do
 		local itemRow = Instance.new("Frame")
 		itemRow.Size = UDim2.new(1, 0, 0, 42)
 		itemRow.BackgroundColor3 = Color3.fromRGB(45, 56, 74)
@@ -1485,11 +1396,14 @@ local function render()
 	end
 
 	local rows = getWeaponRows()
+	if not list then
+		return
+	end
 	if #rows == 0 then
 		local emptyLabel = Instance.new("TextLabel")
 		emptyLabel.BackgroundTransparency = 1
 		emptyLabel.Size = UDim2.new(1, 0, 0, 24)
-		emptyLabel.Text = "No carried weapons"
+		emptyLabel.Text = "No weapons need repair"
 		emptyLabel.TextXAlignment = Enum.TextXAlignment.Left
 		emptyLabel.Font = Enum.Font.Gotham
 		emptyLabel.TextSize = 13
@@ -1499,46 +1413,45 @@ local function render()
 	end
 
 	for _, row in ipairs(rows) do
-		local itemRow = Instance.new("Frame")
-		itemRow.Size = UDim2.new(1, 0, 0, 52)
-		itemRow.BackgroundColor3 = Color3.fromRGB(45, 56, 74)
-		itemRow.BorderSizePixel = 0
-		itemRow.Parent = list
+		if not itemTemplate then
+			warn("[RepairTable] Item template not found; skipping row:", row.itemId)
+			break
+		end
+		local clone = itemTemplate:Clone()
 
-		local rowCorner = Instance.new("UICorner")
-		rowCorner.CornerRadius = UDim.new(0, 6)
-		rowCorner.Parent = itemRow
+		local nameLabel = clone:FindFirstChild("ItemName", true)
+		if nameLabel then
+			nameLabel.Text = row.name
+		end
 
-		local itemText = Instance.new("TextLabel")
-		itemText.BackgroundTransparency = 1
-		itemText.Position = UDim2.fromOffset(8, 6)
-		itemText.Size = UDim2.new(1, -200, 1, -12)
-		itemText.TextXAlignment = Enum.TextXAlignment.Left
-		itemText.TextYAlignment = Enum.TextYAlignment.Top
-		itemText.Font = Enum.Font.Gotham
-		itemText.TextSize = 12
-		itemText.TextColor3 = Color3.fromRGB(235, 240, 252)
-		itemText.Text = string.format("%s\nDurability %d/%d | Repair $%d", row.name, row.durability, row.maxDurability, row.repairCost)
-		itemText.Parent = itemRow
+		local durLabel = clone:FindFirstChild("DurabilityAndRepairCost", true)
+			or clone:FindFirstChild("Durabilityandrepaircost", true)
+			or clone:FindFirstChild("Durability and repair cost", true)
+		if durLabel then
+			durLabel.Text = string.format("Durability %d/%d  |  Repair Cost $%d", row.durability, row.maxDurability, row.repairCost)
+		end
 
-		local repairButton = Instance.new("TextButton")
-		repairButton.Size = UDim2.fromOffset(88, 28)
-		repairButton.Position = UDim2.new(1, -96, 0.5, -14)
-		repairButton.BackgroundColor3 = Color3.fromRGB(61, 141, 96)
-		repairButton.BorderSizePixel = 0
-		repairButton.Text = "Repair"
-		repairButton.Font = Enum.Font.GothamBold
-		repairButton.TextSize = 12
-		repairButton.TextColor3 = Color3.fromRGB(245, 250, 255)
-		repairButton.Parent = itemRow
+		local toolImage = clone:FindFirstChild("ToolImage", true)
+		if toolImage then
+			local img, tint = getRepairItemImage(row.itemId)
+			if img ~= "" then
+				toolImage.Image = img
+				toolImage.ImageColor3 = Color3.fromRGB(255, 255, 255)
+			elseif tint then
+				toolImage.Image = ""
+				toolImage.BackgroundColor3 = tint
+			end
+		end
 
-		local repairCorner = Instance.new("UICorner")
-		repairCorner.CornerRadius = UDim.new(0, 6)
-		repairCorner.Parent = repairButton
+		local repairButton = clone:FindFirstChild("RepairButton", true)
+		if repairButton then
+			repairButton.MouseButton1Click:Connect(function()
+				inventoryActionRemote:FireServer({ action = "RepairWeapon", itemId = row.itemId })
+			end)
+		end
 
-		repairButton.MouseButton1Click:Connect(function()
-			inventoryActionRemote:FireServer({ action = "RepairWeapon", itemId = row.itemId })
-		end)
+		clone.Visible = true
+		clone.Parent = list
 	end
 end
 
@@ -1574,7 +1487,7 @@ local function closeVendorUi()
 		return
 	end
 	opened = false
-	screenGui.Enabled = false
+	if screenGui then screenGui.Enabled = false end
 	setStatus("", DEFAULT_STATUS_COLOR)
 	if openMode == "repair" then
 		inventoryActionRemote:FireServer({ action = "CloseRepair" })
@@ -1582,8 +1495,6 @@ local function closeVendorUi()
 		inventoryActionRemote:FireServer({ action = "CloseVendor" })
 	end
 end
-
-closeButton.MouseButton1Click:Connect(closeVendorUi)
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then
@@ -1622,8 +1533,8 @@ vendorOpenedRemote.OnClientEvent:Connect(function(vendorName)
 	print(string.format("[WeaponVendorFlow][Client] VendorOpened received for '%s' (legacy UI stays hidden)", tostring(vendorName or "Vendor")))
 	opened = false
 	openMode = "vendor"
-	title.Text = string.format("Weapon Vendor: %s", tostring(vendorName or "Vendor"))
-	screenGui.Enabled = false
+	if title then title.Text = string.format("Weapon Vendor: %s", tostring(vendorName or "Vendor")) end
+	if screenGui then screenGui.Enabled = false end
 	local okMoney, moneySnapshot = pcall(function()
 		return getMoneySnapshotRemote:InvokeServer()
 	end)
@@ -1668,9 +1579,19 @@ weaponCasePurchasedRemote.OnClientEvent:Connect(function(payload)
 end)
 
 repairOpenedRemote.OnClientEvent:Connect(function(repairName)
+	if not findAndResolveRepairGui() then
+		return
+	end
+	if not repairGuiWired then
+		repairGuiWired = true
+		if closeButton then
+			closeButton.MouseButton1Click:Connect(closeVendorUi)
+		end
+	end
 	opened = true
 	openMode = "repair"
-	title.Text = string.format("Repair Table: %s", tostring(repairName or "Repair Table"))
+	if title then title.Text = string.format("Repair Table: %s", localPlayer.DisplayName) end
+	if secondaryTitle then secondaryTitle.Text = string.format("Repair Table: %s", localPlayer.DisplayName) end
 	screenGui.Enabled = true
 	setStatus("", DEFAULT_STATUS_COLOR)
 
