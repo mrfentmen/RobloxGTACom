@@ -54,6 +54,117 @@ print("[Cellphone] All remotes ready")
 
 local currentSnapshot = nil
 local phoneGui        = nil  -- set once PhoneGUI is found below
+local phoneRootFrame  = nil
+local phoneModelFrame = nil
+local phoneAppGrid    = nil
+
+local function setGuiObjectVisible(instance, visible)
+	if instance and instance:IsA("GuiObject") then
+		instance.Visible = visible
+	end
+end
+
+local function getActivePanelName(activeApp)
+	local app = string.lower(tostring(activeApp or "home"))
+	if app == "home" then
+		return "Home"
+	end
+	if app == "contacts" then
+		return "Contacts"
+	end
+	if app == "messenger" then
+		return "Messenger"
+	end
+	if app == "map" then
+		return "Map"
+	end
+	if app == "phone" then
+		-- This project uses Calls/Calling pages for the phone app.
+		return "Calls"
+	end
+	if app == "settings" then
+		return "Settings"
+	end
+	return "Home"
+end
+
+local function applyPhoneVisualState(snapshot)
+	if not phoneGui or typeof(snapshot) ~= "table" then
+		return
+	end
+
+	-- Snapshot updates can arrive before UI refs are initialized in the setup coroutine.
+	-- Resolve lazily here so open state always applies to the actual visible hierarchy.
+	if not phoneRootFrame then
+		local candidate = phoneGui:FindFirstChild("Frame")
+		if candidate and candidate:IsA("GuiObject") then
+			phoneRootFrame = candidate
+		end
+	end
+	if not phoneModelFrame and phoneRootFrame then
+		local candidate = phoneRootFrame:FindFirstChild("PhoneModel")
+		if candidate and candidate:IsA("GuiObject") then
+			phoneModelFrame = candidate
+		end
+	end
+	if not phoneAppGrid and phoneModelFrame then
+		local candidate = phoneModelFrame:FindFirstChild("Frame")
+		if candidate and candidate:IsA("GuiObject") then
+			phoneAppGrid = candidate
+		end
+	end
+
+	local isOpen = snapshot.isOpen == true
+	phoneGui.Enabled = isOpen
+	setGuiObjectVisible(phoneRootFrame, isOpen)
+	setGuiObjectVisible(phoneModelFrame, isOpen)
+	setGuiObjectVisible(phoneAppGrid, isOpen)
+
+	if phoneModelFrame and phoneModelFrame:IsA("GuiObject") then
+		local targetPanelName = getActivePanelName(snapshot.activeApp)
+		local foundAnyPanel = false
+
+		for _, child in ipairs(phoneModelFrame:GetChildren()) do
+			if child:IsA("GuiObject") then
+				local name = child.Name
+				if name == "Bg" or name == "Frame" then
+					child.Visible = isOpen
+				elseif name == "Home"
+					or name == "Contacts"
+					or name == "Messenger"
+					or name == "Messages"
+					or name == "Map"
+					or name == "Phone"
+					or name == "Calls"
+					or name == "Calling"
+					or name == "Settings" then
+					local shouldShow = isOpen and (
+						name == targetPanelName
+						or (targetPanelName == "Calls" and (name == "Calls" or name == "Calling" or name == "Phone"))
+						or (targetPanelName == "Messenger" and name == "Messages")
+					)
+					child.Visible = shouldShow
+					foundAnyPanel = foundAnyPanel or shouldShow
+				end
+			end
+		end
+
+		if isOpen and not foundAnyPanel then
+			local homePanel = phoneModelFrame:FindFirstChild("Home")
+			if homePanel and homePanel:IsA("GuiObject") then
+				homePanel.Visible = true
+			end
+		end
+	end
+
+	print(string.format(
+		"[Cellphone] visual state -> enabled=%s rootVisible=%s modelVisible=%s activeApp=%s",
+		tostring(phoneGui.Enabled),
+		tostring(phoneRootFrame and phoneRootFrame.Visible),
+		tostring(phoneModelFrame and phoneModelFrame.Visible),
+		tostring(snapshot.activeApp)
+	))
+end
 
 local function fireAction(action, extra)
 	local payload = extra or {}
@@ -70,7 +181,7 @@ local function applySnapshot(snapshot)
 	end
 	print(string.format("[Cellphone] applySnapshot → isOpen=%s activeApp=%s", tostring(snapshot.isOpen), tostring(snapshot.activeApp)))
 	if phoneGui then
-		phoneGui.Enabled = snapshot.isOpen == true
+		applyPhoneVisualState(snapshot)
 		print(string.format("[Cellphone] PhoneGUI.Enabled set to %s", tostring(phoneGui.Enabled)))
 	else
 		print("[Cellphone] applySnapshot — phoneGui not ready yet, will apply on GUI load")
@@ -141,6 +252,16 @@ task.spawn(function()
 	local rootFrame  = phoneGui:WaitForChild("Frame")
 	local phoneModel = rootFrame:WaitForChild("PhoneModel")
 	local appGrid    = phoneModel:WaitForChild("Frame")
+	phoneRootFrame = rootFrame
+	phoneModelFrame = phoneModel
+	phoneAppGrid = appGrid
+	if currentSnapshot then
+		applyPhoneVisualState(currentSnapshot)
+	else
+		setGuiObjectVisible(phoneRootFrame, phoneGui.Enabled)
+		setGuiObjectVisible(phoneModelFrame, phoneGui.Enabled)
+		setGuiObjectVisible(phoneAppGrid, phoneGui.Enabled)
+	end
 
 	local homeBtn = appGrid:FindFirstChild("Home")
 	if homeBtn and (homeBtn:IsA("TextButton") or homeBtn:IsA("ImageButton")) then
