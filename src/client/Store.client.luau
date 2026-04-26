@@ -331,6 +331,67 @@ local function resolveAmmoStoreGui()
 	return false
 end
 
+local function resolveHackingStoreGui()
+	for _, tagged in ipairs(CollectionService:GetTagged("HackerShopGUI")) do
+		if tagged:IsDescendantOf(playerGui) and (tagged:IsA("ScreenGui") or tagged:IsA("Frame")) then
+			screenGui = tagged
+			title = findAnyDescendantByNames(tagged, { "Title" }) or title
+			walletLabel = findAnyDescendantByNames(tagged, { "WalletLabel", "Trasnfer", "Transfer" }) or walletLabel
+			hintLabel = findAnyDescendantByNames(tagged, { "HintLabel", "Description" }) or hintLabel
+			closeButton = findAnyDescendantByNames(tagged, { "CloseButton" }) or closeButton
+			statusLabel = findAnyDescendantByNames(tagged, { "StatusLabel", "ResponseLabel" }) or statusLabel
+
+			rodsContainer = findAnyDescendantByNames(tagged, { "ItemBG", "ListContainer", "InnerBG", "LeftBG" }) or rodsContainer
+			rodsTitle = findAnyDescendantByNames(tagged, { "Hacking Gear", "RodsTitle", "Title" }) or rodsTitle
+
+			if rodsContainer then
+				rodsList = findAnyDescendantByNames(rodsContainer, { "scrollingFrame", "ScrollingFrame", "List", "ItemsList" }) or rodsList
+			end
+
+			if rodsList then
+				rodsItemTemplate = rodsList:FindFirstChild("ItemTemplate") or rodsList:FindFirstChild("Item") or rodsList:FindFirstChild("ImageLabel")
+				markTemplateRow(rodsItemTemplate)
+			end
+
+			fishContainer = nil
+			fishList = nil
+			fishItemTemplate = nil
+
+			return true
+		end
+	end
+
+	local named = playerGui:FindFirstChild("HackerStore", true)
+	if named and (named:IsA("ScreenGui") or named:IsA("Frame")) then
+		screenGui = named
+		title = findAnyDescendantByNames(named, { "Title" }) or title
+		walletLabel = findAnyDescendantByNames(named, { "WalletLabel", "Trasnfer", "Transfer" }) or walletLabel
+		hintLabel = findAnyDescendantByNames(named, { "HintLabel", "Description" }) or hintLabel
+		closeButton = findAnyDescendantByNames(named, { "CloseButton" }) or closeButton
+		statusLabel = findAnyDescendantByNames(named, { "StatusLabel", "ResponseLabel" }) or statusLabel
+
+		rodsContainer = findAnyDescendantByNames(named, { "ItemBG", "ListContainer", "InnerBG", "LeftBG" }) or rodsContainer
+		rodsTitle = findAnyDescendantByNames(named, { "Hacking Gear", "RodsTitle", "Title" }) or rodsTitle
+
+		if rodsContainer then
+			rodsList = findAnyDescendantByNames(rodsContainer, { "scrollingFrame", "ScrollingFrame", "List", "ItemsList" }) or rodsList
+		end
+
+		if rodsList then
+			rodsItemTemplate = rodsList:FindFirstChild("ItemTemplate") or rodsList:FindFirstChild("Item") or rodsList:FindFirstChild("ImageLabel")
+			markTemplateRow(rodsItemTemplate)
+		end
+
+		fishContainer = nil
+		fishList = nil
+		fishItemTemplate = nil
+
+		return true
+	end
+
+	return false
+end
+
 local opened = false
 local noticeToken = 0
 local currentStoreName = ""
@@ -419,7 +480,7 @@ local function setStoreModeUi(storeType)
 			rodsContainer.Visible = true
 		end
 		if fishContainer then
-			fishContainer.Visible = true
+			fishContainer.Visible = false
 		end
 	else
 		-- ammo: single full-width panel
@@ -876,18 +937,45 @@ local function renderHacking()
 		return
 	end
 	clearList(rodsList)
-	clearList(fishList)
+	if fishList then
+		clearList(fishList)
+	end
 
 	if rodsTitle then
 		rodsTitle.Text = "Hacking Gear"
 	end
-	if fishTitle then
-		fishTitle.Text = "Owned"
-		fishTitle.TextColor3 = Color3.fromRGB(199, 236, 245)
-	end
 
 	local rows = getHackingRows()
 	for _, row in ipairs(rows) do
+		if rodsItemTemplate and rodsItemTemplate:IsA("GuiObject") then
+			local itemRow = rodsItemTemplate:Clone()
+			itemRow:SetAttribute("IsTemplateRow", false)
+
+			local itemText = findAnyDescendantByNames(itemRow, { "Item", "ItemName", "Name", "Title" })
+			if itemText and (itemText:IsA("TextLabel") or itemText:IsA("TextButton") or itemText:IsA("TextBox")) then
+				itemText.Text = row.name
+			end
+
+			local amountText = findAnyDescendantByNames(itemRow, { "Amount", "Price", "AmountandPrice" })
+			if amountText and (amountText:IsA("TextLabel") or amountText:IsA("TextButton") or amountText:IsA("TextBox")) then
+				amountText.Text = string.format("$%d", row.price)
+			end
+
+			local buyButton = findAnyDescendantByNames(itemRow, { "Buy", "BuyButton", "ActionButton" })
+			if buyButton and buyButton:IsA("GuiButton") then
+				setButtonText(buyButton, "Buy")
+				buyButton.Active = true
+				buyButton.AutoButtonColor = true
+				buyButton.Activated:Connect(function()
+					inventoryActionRemote:FireServer({ action = "BuyStoreItem", itemId = row.itemId })
+				end)
+			end
+
+			itemRow.Visible = true
+			itemRow.Parent = rodsList
+			continue
+		end
+
 		local itemRow = Instance.new("Frame")
 		itemRow.Size = UDim2.new(1, 0, 0, 56)
 		itemRow.BackgroundColor3 = Color3.fromRGB(46, 66, 78)
@@ -932,29 +1020,6 @@ local function renderHacking()
 		end)
 	end
 
-	for _, row in ipairs(rows) do
-		local infoRow = Instance.new("Frame")
-		infoRow.Size = UDim2.new(1, 0, 0, 48)
-		infoRow.BackgroundColor3 = Color3.fromRGB(33, 53, 59)
-		infoRow.BorderSizePixel = 0
-		infoRow.Parent = fishList
-
-		local rowCorner = Instance.new("UICorner")
-		rowCorner.CornerRadius = UDim.new(0, 6)
-		rowCorner.Parent = infoRow
-
-		local label = Instance.new("TextLabel")
-		label.BackgroundTransparency = 1
-		label.Position = UDim2.fromOffset(8, 6)
-		label.Size = UDim2.new(1, -16, 1, -12)
-		label.TextXAlignment = Enum.TextXAlignment.Left
-		label.TextYAlignment = Enum.TextYAlignment.Center
-		label.Font = Enum.Font.Gotham
-		label.TextSize = 12
-		label.TextColor3 = Color3.fromRGB(215, 231, 236)
-		label.Text = string.format("%s\nOwned: x%d", row.name, row.owned)
-		label.Parent = infoRow
-	end
 end
 
 local function render()
@@ -1077,6 +1142,8 @@ storeOpenedRemote.OnClientEvent:Connect(function(payload)
 	end
 	if currentStoreType == "fishing" then
 		resolveFishingStoreGui()
+	elseif currentStoreType == "hacking" then
+		resolveHackingStoreGui()
 	elseif currentStoreType == "ammo" then
 		resolveAmmoStoreGui()
 	end
