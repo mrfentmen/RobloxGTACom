@@ -5,6 +5,7 @@ local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 
 local HackingRemotes = require(ReplicatedStorage.Shared.HackingRemotes)
+local MoneyRemotes = require(ReplicatedStorage.Shared.MoneyRemotes)
 
 local localPlayer = Players.LocalPlayer
 local playerGui = localPlayer:WaitForChild("PlayerGui")
@@ -12,6 +13,17 @@ local playerGui = localPlayer:WaitForChild("PlayerGui")
 local folder = ReplicatedStorage:WaitForChild(HackingRemotes.FolderName)
 local actionRemote = folder:WaitForChild(HackingRemotes.Action)
 local updatedRemote = folder:WaitForChild(HackingRemotes.Updated)
+
+local moneyFolder = ReplicatedStorage:WaitForChild(MoneyRemotes.FolderName)
+local atmOpenedRemote = moneyFolder:WaitForChild(MoneyRemotes.ATMOpened)
+
+-- Set to false to silence hack debug logs without deleting them
+local DEBUG_HACK = true
+local function hackLog(...)
+	if DEBUG_HACK then
+		print("[HackClient]", ...)
+	end
+end
 
 local active = false
 local phase = "idle"
@@ -24,9 +36,11 @@ local revealEndsAt = 0
 local inputEndsAt = 0
 local canDismissPromptOnClick = false
 local statusColorIdle = Color3.fromRGB(176, 192, 218)
-local statusColorOk = Color3.fromRGB(176, 242, 188)
-local statusColorFail = Color3.fromRGB(255, 171, 171)
+local statusColorOk = Color3.fromRGB(17, 255, 0)
+local statusColorFail = Color3.fromRGB(255, 0, 0)
 local numPadConnections = {}
+local claimRewardConnection = nil
+local pendingClaimAmount = 0
 local lastNumPadPressAt = 0
 local lastNumPadPressKey = ""
 local updateProgressBar
@@ -43,6 +57,45 @@ local function findTaggedGui(tagName)
 	return nil
 end
 
+local function findTaggedGuiInRoot(tagName, root)
+	if not root then
+		return nil
+	end
+	for _, instance in ipairs(CollectionService:GetTagged(tagName)) do
+		if instance:IsDescendantOf(root) then
+			return instance
+		end
+	end
+	return nil
+end
+
+local function findAtmRootGui()
+	hackLog("findAtmRootGui: searching")
+	local minigame = findTaggedGui("BankHackMiniGame")
+	if minigame then
+		local current = minigame
+		while current and current ~= playerGui do
+			if current.Name == "ATMGUI" then
+				return current
+			end
+			current = current.Parent
+		end
+	end
+
+	local prompt = findTaggedGui("HackPromptStart")
+	if prompt then
+		local current = prompt
+		while current and current ~= playerGui do
+			if current.Name == "ATMGUI" then
+				return current
+			end
+			current = current.Parent
+		end
+	end
+
+	return playerGui:FindFirstChild("ATMGUI", true)
+end
+
 local function getHackPromptStartGui()
 	local prompt = findTaggedGui("HackPromptStart")
 	if prompt and prompt:IsA("GuiObject") then
@@ -52,11 +105,47 @@ local function getHackPromptStartGui()
 end
 
 local function getHackCodeGui()
-	local codeGui = findTaggedGui("HackCode")
-	if codeGui and (codeGui:IsA("TextLabel") or codeGui:IsA("TextButton") or codeGui:IsA("TextBox")) then
+	hackLog("getHackCodeGui: resolving...")
+	local atmRoot = findAtmRootGui()
+	local codeGui = findTaggedGuiInRoot("HackCode", atmRoot)
+	if not codeGui then
+		codeGui = findTaggedGui("HackCode")
+	end
+	if not codeGui and atmRoot then
+		codeGui = atmRoot:FindFirstChild("HackCode", true)
+	end
+
+	if not codeGui then
+		return nil
+	end
+
+	if codeGui:IsA("TextLabel") or codeGui:IsA("TextButton") or codeGui:IsA("TextBox") then
 		return codeGui
 	end
+
+	if codeGui:IsA("GuiObject") then
+		local textDesc = codeGui:FindFirstChildWhichIsA("TextLabel", true)
+			or codeGui:FindFirstChildWhichIsA("TextButton", true)
+			or codeGui:FindFirstChildWhichIsA("TextBox", true)
+		if textDesc then
+			return textDesc
+		end
+	end
+
 	return nil
+end
+
+local function ensureHackCodeContainerVisible(codeGui)
+	if not codeGui then
+		return
+	end
+	local current = codeGui
+	while current and current ~= playerGui do
+		if current:IsA("GuiObject") then
+			current.Visible = true
+		end
+		current = current.Parent
+	end
 end
 
 local function getHackMinigameGui()
@@ -65,6 +154,342 @@ local function getHackMinigameGui()
 		return miniGame
 	end
 	return nil
+end
+
+local function getHackPromptPageGui()
+	local atmRoot = findAtmRootGui()
+	local taggedPage = findTaggedGuiInRoot("HackGUIPrompt", atmRoot)
+	if taggedPage and taggedPage:IsA("GuiObject") then
+		return taggedPage
+	end
+	taggedPage = findTaggedGui("HackGUIPrompt")
+	if taggedPage and taggedPage:IsA("GuiObject") then
+		return taggedPage
+	end
+	if atmRoot then
+		local page = atmRoot:FindFirstChild("BankHackPrompt", true)
+		if page and page:IsA("GuiObject") then
+			return page
+		end
+	end
+	return nil
+end
+
+local function setHackPromptPageVisible(isVisible)
+	local page = getHackPromptPageGui()
+	if page then
+		hackLog("setHackPromptPageVisible:", tostring(isVisible), "page:", page:GetFullName())
+		page.Visible = isVisible
+	else
+		hackLog("setHackPromptPageVisible: WARNING - HackGUIPrompt/BankHackPrompt not found")
+	end
+end
+
+local restoreAtmShellElements  -- forward declaration; defined after getAtmContainer
+
+local function getAtmContainer()
+	local atmRoot = findAtmRootGui()
+	if not atmRoot then
+		return nil, nil
+	end
+
+	local container = atmRoot
+	if atmRoot:IsA("ScreenGui") then
+		local frame = atmRoot:FindFirstChild("Frame")
+		if frame and frame:IsA("GuiObject") then
+			container = frame
+		end
+	end
+
+	return container, atmRoot
+end
+
+local function collectAtmPageSet(atmRoot)
+	local pageSet = {}
+	if not atmRoot then
+		return pageSet
+	end
+
+	local function addPage(instance)
+		if instance and instance:IsA("GuiObject") then
+			pageSet[instance] = true
+		end
+	end
+
+	for _, tagged in ipairs(CollectionService:GetTagged("BankHome")) do
+		if tagged:IsDescendantOf(atmRoot) then
+			addPage(tagged)
+		end
+	end
+	for _, tagged in ipairs(CollectionService:GetTagged("BankDepositGUI")) do
+		if tagged:IsDescendantOf(atmRoot) then
+			addPage(tagged)
+		end
+	end
+	for _, tagged in ipairs(CollectionService:GetTagged("BankWithdrawGUI")) do
+		if tagged:IsDescendantOf(atmRoot) then
+			addPage(tagged)
+		end
+	end
+	for _, tagged in ipairs(CollectionService:GetTagged("HackGUIPrompt")) do
+		if tagged:IsDescendantOf(atmRoot) then
+			addPage(tagged)
+		end
+	end
+	for _, tagged in ipairs(CollectionService:GetTagged("BankHackMiniGame")) do
+		if tagged:IsDescendantOf(atmRoot) then
+			addPage(tagged)
+		end
+	end
+
+	local pageNames = {
+		BankHome = true,
+		BankDepositGUI = true,
+		BankWithdrawGUI = true,
+		HackGUIPrompt = true,
+		BankHackMiniGame = true,
+	}
+	for _, desc in ipairs(atmRoot:GetDescendants()) do
+		if pageNames[desc.Name] then
+			addPage(desc)
+		end
+	end
+
+	return pageSet
+end
+
+local function hideAllAtmPagesExcept(visiblePage)
+	local _, atmRoot = getAtmContainer()
+	if not atmRoot then
+		hackLog("hideAllAtmPagesExcept: WARNING - ATM container not found")
+		return false
+	end
+
+	local pageSet = collectAtmPageSet(atmRoot)
+	local toggledPages = {}
+
+	for page, _ in pairs(pageSet) do
+		page.Visible = page == visiblePage
+		table.insert(toggledPages, page.Name .. "=" .. tostring(page.Visible))
+	end
+
+	hackLog(
+		"hideAllAtmPagesExcept: target=",
+		visiblePage and visiblePage.Name or "nil",
+		"toggled=",
+		table.concat(toggledPages, ", ")
+	)
+
+	return true
+end
+
+local function getBankHomeGui()
+	local _, atmRoot = getAtmContainer()
+	if not atmRoot then
+		return nil
+	end
+
+	local tagged = findTaggedGuiInRoot("BankHome", atmRoot)
+	if tagged and tagged:IsA("GuiObject") then
+		return tagged
+	end
+
+	local byName = atmRoot:FindFirstChild("BankHome", true)
+	if byName and byName:IsA("GuiObject") then
+		return byName
+	end
+
+	return nil
+end
+
+local function setAtmBackButtonVisible(isVisible)
+	local _, atmRoot = getAtmContainer()
+	if not atmRoot then
+		return
+	end
+
+	local backButton = findTaggedGuiInRoot("ATMBackButton", atmRoot)
+	if not backButton then
+		backButton = atmRoot:FindFirstChild("BackButton", true)
+	end
+
+	if backButton and backButton:IsA("GuiObject") then
+		backButton.Visible = isVisible
+		hackLog("setAtmBackButtonVisible:", tostring(isVisible), "button:", backButton:GetFullName())
+	end
+end
+
+local function showBankHomePage()
+	-- Restore all shell elements (BG, BGW, Title, etc.) before page-switching
+	restoreAtmShellElements()
+	local bankHome = getBankHomeGui()
+	if bankHome then
+		hideAllAtmPagesExcept(bankHome)
+		setAtmBackButtonVisible(false)
+		hackLog("showBankHomePage: visible", bankHome:GetFullName())
+		return
+	end
+	hackLog("showBankHomePage: WARNING - BankHome not found")
+end
+
+local function getClaimRewardsGui()
+	-- ClaimRewards is a standalone ScreenGui in PlayerGui, not inside ATMGUI
+	for _, tagged in ipairs(CollectionService:GetTagged("ClaimRewards")) do
+		if tagged:IsDescendantOf(playerGui) then
+			return tagged
+		end
+	end
+
+	local byName = playerGui:FindFirstChild("ClaimRewards")
+	if byName then
+		return byName
+	end
+
+	return nil
+end
+
+local function getRewardsAmountGui(claimPanel)
+	if claimPanel then
+		local tagged = findTaggedGuiInRoot("RewardsAmount", claimPanel)
+		if tagged and (tagged:IsA("TextLabel") or tagged:IsA("TextButton") or tagged:IsA("TextBox")) then
+			return tagged
+		end
+
+		local byName = claimPanel:FindFirstChild("RewardsAmount", true)
+		if byName and (byName:IsA("TextLabel") or byName:IsA("TextButton") or byName:IsA("TextBox")) then
+			return byName
+		end
+	end
+
+	local tagged = findTaggedGui("RewardsAmount")
+	if tagged and (tagged:IsA("TextLabel") or tagged:IsA("TextButton") or tagged:IsA("TextBox")) then
+		return tagged
+	end
+
+	return nil
+end
+
+local function getClaimRewardButtonGui(claimPanel)
+	if claimPanel then
+		local tagged = findTaggedGuiInRoot("ClaimRewardButton", claimPanel)
+		if tagged and tagged:IsA("GuiObject") then
+			return tagged
+		end
+
+		local byName = claimPanel:FindFirstChild("ClaimRewardButton", true)
+		if byName and byName:IsA("GuiObject") then
+			return byName
+		end
+	end
+
+	local tagged = findTaggedGui("ClaimRewardButton")
+	if tagged and tagged:IsA("GuiObject") then
+		return tagged
+	end
+
+	return nil
+end
+
+local function disconnectClaimRewardConnection()
+	if claimRewardConnection then
+		claimRewardConnection:Disconnect()
+		claimRewardConnection = nil
+	end
+end
+
+local function setClaimPanelEnabled(panel, enabled)
+	if panel:IsA("ScreenGui") then
+		panel.Enabled = enabled
+	else
+		panel.Visible = enabled
+	end
+end
+
+local function getAtmScreenGui()
+	return playerGui:FindFirstChild("ATMGUI")
+end
+
+local function showClaimRewardsGui(amount)
+	local claimPanel = getClaimRewardsGui()
+	if not claimPanel then
+		hackLog("showClaimRewardsGui: WARNING - ClaimRewards not found in PlayerGui (tag=ClaimRewards or name=ClaimRewards)")
+		showBankHomePage()
+		return false
+	end
+
+	pendingClaimAmount = math.max(0, math.floor(tonumber(amount) or 0))
+
+	local rewardsAmountGui = getRewardsAmountGui(claimPanel)
+	if rewardsAmountGui then
+		rewardsAmountGui.Text = "$" .. tostring(pendingClaimAmount)
+		rewardsAmountGui.Visible = true
+	end
+
+	-- Hide the ATM GUI and show the standalone ClaimRewards ScreenGui
+	local atmScreenGui = getAtmScreenGui()
+	if atmScreenGui then
+		atmScreenGui.Enabled = false
+	end
+	setClaimPanelEnabled(claimPanel, true)
+
+	disconnectClaimRewardConnection()
+	local claimButton = getClaimRewardButtonGui(claimPanel)
+	if claimButton then
+		local function onClaimed()
+			hackLog("claimRewardButton: clicked, firing ClaimReward to server. amount=", tostring(pendingClaimAmount))
+			actionRemote:FireServer({ action = "ClaimReward" })
+			-- Close ClaimRewards; leave ATMGUI disabled (ATMUi re-opens it fresh on next ATM interaction)
+			setClaimPanelEnabled(claimPanel, false)
+		end
+
+		if claimButton:IsA("GuiButton") then
+			claimRewardConnection = claimButton.Activated:Connect(onClaimed)
+		else
+			claimButton.Active = true
+			claimRewardConnection = claimButton.InputBegan:Connect(function(input)
+				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+					onClaimed()
+				end
+			end)
+		end
+	else
+		hackLog("showClaimRewardsGui: WARNING - ClaimRewardButton not found")
+	end
+
+	hackLog("showClaimRewardsGui: showing panel", claimPanel:GetFullName(), "amount=", tostring(pendingClaimAmount))
+	return true
+end
+
+-- Restores ALL direct GuiObject children of the ATM Frame to visible so shell
+-- elements (BG, BGW, Title, BackButton, CloseButton, etc.) are never stuck hidden.
+restoreAtmShellElements = function()
+	local container = getAtmContainer()
+	if not container then return end
+	for _, child in ipairs(container:GetChildren()) do
+		if child:IsA("GuiObject") then
+			child.Visible = true
+		end
+	end
+	hackLog("restoreAtmShellElements: all Frame children restored to visible")
+end
+
+local function hideOtherAtmPagesForHackInput()
+	local container = getAtmContainer()
+	if not container then
+		hackLog("hideOtherAtmPagesForHackInput: WARNING - ATM container not found")
+		return
+	end
+	local hackMiniGame = getHackMinigameGui()
+	local hiddenNames = {}
+	for _, child in ipairs(container:GetChildren()) do
+		if child:IsA("GuiObject") then
+			child.Visible = child == hackMiniGame
+			if child ~= hackMiniGame then
+				table.insert(hiddenNames, child.Name)
+			end
+		end
+	end
+	hackLog("hideOtherAtmPagesForHackInput: only showing", hackMiniGame and hackMiniGame.Name or "nil", "| hid:", table.concat(hiddenNames, ", "))
 end
 
 local function getHackInputGui()
@@ -113,10 +538,47 @@ end
 local function setHackCodeText(text)
 	local codeGui = getHackCodeGui()
 	if codeGui then
-		codeGui.Text = text
-		codeGui.Visible = true
+		local normalizedText = tostring(text or "")
+		local shouldReveal = normalizedText ~= ""
+		hackLog("setHackCodeText: found", codeGui:GetFullName(), "setting text to:", normalizedText, "shouldReveal=", tostring(shouldReveal))
+		if shouldReveal then
+			ensureHackCodeContainerVisible(codeGui)
+			codeGui.Visible = true
+			codeGui.TextTransparency = 0
+			codeGui.ZIndex = math.max(codeGui.ZIndex, 20)
+			codeGui.TextColor3 = Color3.fromRGB(18, 18, 18)
+			if codeGui:IsA("TextLabel") or codeGui:IsA("TextButton") then
+				codeGui.TextStrokeTransparency = 1
+			end
+		else
+			-- Clearing text must not force the Hack prompt page visible during ATM reset/open.
+			codeGui.Visible = false
+		end
+		codeGui.Text = normalizedText
+		local promptPage = getHackPromptPageGui()
+		local miniGame = getHackMinigameGui()
+		local textColor = codeGui.TextColor3
+		hackLog(
+			"setHackCodeText: visible=",
+			tostring(codeGui.Visible),
+			"textTransparency=",
+			tostring(codeGui.TextTransparency),
+			"zIndex=",
+			tostring(codeGui.ZIndex),
+			"textColor=",
+			string.format("(%d,%d,%d)", math.floor(textColor.R * 255 + 0.5), math.floor(textColor.G * 255 + 0.5), math.floor(textColor.B * 255 + 0.5)),
+			"absPos=",
+			tostring(codeGui.AbsolutePosition),
+			"absSize=",
+			tostring(codeGui.AbsoluteSize),
+			"promptVisible=",
+			tostring(promptPage and promptPage.Visible),
+			"minigameVisible=",
+			tostring(miniGame and miniGame.Visible)
+		)
 		return true
 	end
+	hackLog("setHackCodeText: WARNING - no HackCode gui found, text was:", tostring(text))
 	return false
 end
 
@@ -125,7 +587,7 @@ local function setResultTextBackground(color)
 	if codeGui and codeGui:IsA("GuiObject") then
 		if color then
 			codeGui.BackgroundColor3 = color
-			codeGui.BackgroundTransparency = 0.25
+			codeGui.BackgroundTransparency = 0
 		else
 			codeGui.BackgroundTransparency = 1
 		end
@@ -134,7 +596,7 @@ local function setResultTextBackground(color)
 	if status then
 		if color then
 			status.BackgroundColor3 = color
-			status.BackgroundTransparency = 0.25
+			status.BackgroundTransparency = 0
 		else
 			status.BackgroundTransparency = 1
 		end
@@ -144,7 +606,26 @@ end
 local function setHackMinigameVisible(isVisible)
 	local miniGame = getHackMinigameGui()
 	if miniGame then
+		hackLog("setHackMinigameVisible:", tostring(isVisible), "panel:", miniGame:GetFullName())
 		miniGame.Visible = isVisible
+	else
+		hackLog("setHackMinigameVisible: WARNING - BankHackMiniGame not found")
+	end
+	if isVisible then
+		hideOtherAtmPagesForHackInput()
+	end
+end
+
+local function setNumPadVisible(isVisible)
+	local numPad = getNumPadGui()
+	if numPad then
+		hackLog("setNumPadVisible:", tostring(isVisible), "numpad:", numPad:GetFullName())
+		numPad.Visible = isVisible
+	else
+		hackLog("setNumPadVisible: WARNING - NumPad not found (tag=NumPad)")
+	end
+	if isVisible then
+		hideOtherAtmPagesForHackInput()
 	end
 end
 
@@ -408,32 +889,48 @@ progressFill.Parent = progressBack
 Instance.new("UICorner", progressFill).CornerRadius = UDim.new(0, 6)
 
 local function show(activeState)
-	if hasTaggedHackUi() then
+	local hasTagged = hasTaggedHackUi()
+	hackLog("show: activeState=", tostring(activeState), "hasTaggedHackUi=", tostring(hasTagged))
+	if hasTagged then
 		screenGui.Enabled = false
+		hackLog("show: taggedHackUi found so screenGui forced off")
 		return
 	end
 	screenGui.Enabled = activeState
 end
 
-local function closeWithDelay(text, color)
+local function closeWithDelay(text, color, rewardAmount)
+	hackLog("closeWithDelay: result text:", tostring(text))
+	local isSuccess = color == statusColorOk
+	local resultDisplaySeconds = isSuccess and 2 or 1
 	active = false
 	phase = "idle"
 	inputSubmitted = false
 	canDismissPromptOnClick = false
+	-- Show result inside BankHackMiniGame — numpad hidden, status/code show result
 	status.Text = text
 	status.TextColor3 = color or statusColorIdle
 	setResultTextBackground(color)
-	setHackCodeText(text)
-	setHackMinigameVisible(false)
+	codeLabel.Text = text
+	setNumPadVisible(false)
 	setHackInputText("")
 	setResultVisible(color == statusColorOk, color == statusColorFail)
 	disconnectNumPadConnections()
-	task.delay(1.25, function()
+	-- Keep BankHackMiniGame as the only visible panel while result shows
+	setHackPromptPageVisible(false)
+	setHackMinigameVisible(true)
+	task.delay(resultDisplaySeconds, function()
 		if not active then
-			setHackPromptVisible(true)
+			setHackMinigameVisible(false)
 			setResultVisible(false, false)
-			canDismissPromptOnClick = true
-			show(false)
+			setResultTextBackground(nil)
+			codeLabel.Text = ""
+			canDismissPromptOnClick = false
+			if isSuccess then
+				showClaimRewardsGui(rewardAmount)
+			else
+				showBankHomePage()
+			end
 		end
 	end)
 end
@@ -448,6 +945,9 @@ updateProgressBar = function()
 end
 
 local function begin(payload)
+	hackLog("begin: MinigameStarted received. sequence length:", #(payload.sequence or {}), "revealSeconds:", tostring(payload.revealSeconds))
+	disconnectClaimRewardConnection()
+	pendingClaimAmount = 0
 	active = true
 	phase = "revealing"
 	canDismissPromptOnClick = false
@@ -463,20 +963,27 @@ local function begin(payload)
 	revealEndsAt = os.clock() + (payload.revealSeconds or 2)
 	inputEndsAt = 0
 
+	hackLog("begin: sequence to show:", table.concat(sequence, " - "))
 	codeLabel.Text = table.concat(sequence, " - ")
 	setHackPromptVisible(false)
 	setHackMinigameVisible(false)
+	setHackPromptPageVisible(true)
+	setNumPadVisible(false)
 	setResultVisible(false, false)
 	setHackInputText("")
 	setResultTextBackground(nil)
-	setHackCodeText(table.concat(sequence, " - "))
+	local writeOk = setHackCodeText(table.concat(sequence, " - "))
+	hackLog("begin: setHackCodeText returned:", tostring(writeOk))
 	status.Text = "Memorize the sequence"
 	status.TextColor3 = statusColorOk
 	show(true)
+	hackLog("begin: screenGui.Enabled=", tostring(screenGui.Enabled))
 end
 
 local function startInput(payload)
+	hackLog("startInput: InputStart received. inputWindowSeconds:", tostring(payload.inputWindowSeconds))
 	if not active then
+		hackLog("startInput: WARNING - not active, ignoring")
 		return
 	end
 	phase = "input"
@@ -486,9 +993,12 @@ local function startInput(payload)
 	inputSubmitted = false
 	updateProgressBar()
 	inputEndsAt = os.clock() + (payload.inputWindowSeconds or 8)
-	codeLabel.Text = string.rep("? ", math.max(1, sequenceLength))
-	setHackCodeText(string.rep("? ", math.max(1, sequenceLength)))
+	local maskedSequence = string.rep("? ", math.max(1, sequenceLength))
+	codeLabel.Text = maskedSequence
+	setHackPromptVisible(false)
+	setHackPromptPageVisible(false)
 	setHackMinigameVisible(true)
+	setNumPadVisible(true)
 	setResultVisible(false, false)
 	setResultTextBackground(nil)
 	renderInputBuffer()
@@ -523,7 +1033,7 @@ local function onUpdate(payload)
 	end
 
 	if action == "Resolved" then
-		closeWithDelay(string.format("Hack success: +$%d (+%d XP)", payload.money or 0, payload.xp or 0), statusColorOk)
+		closeWithDelay(string.format("Hack success: +$%d (+%d XP)", payload.money or 0, payload.xp or 0), statusColorOk, payload.money or 0)
 		return
 	end
 
@@ -535,6 +1045,37 @@ end
 
 updatedRemote.OnClientEvent:Connect(onUpdate)
 
+-- When the ATM is opened (fresh session), reset all hack UI to hidden
+atmOpenedRemote.OnClientEvent:Connect(function()
+	hackLog("atmOpened: resetting hack UI state")
+	disconnectClaimRewardConnection()
+	active = false
+	phase = "idle"
+	sequence = {}
+	sequenceLength = 0
+	inputProgress = 0
+	inputBuffer = {}
+	inputSubmitted = false
+	pendingClaimAmount = 0
+	setHackPromptVisible(false)
+	setResultVisible(false, false)
+	setHackCodeText("")
+	setHackInputText("")
+	disconnectNumPadConnections()
+	-- Ensure ClaimRewards panel is hidden
+	local claimPanel = getClaimRewardsGui()
+	if claimPanel then
+		setClaimPanelEnabled(claimPanel, false)
+	end
+	-- Ensure ATMGUI is re-enabled (in case it was disabled during claim flow)
+	local atmScreenGui = getAtmScreenGui()
+	if atmScreenGui then
+		atmScreenGui.Enabled = true
+	end
+	-- Restore shell elements and isolate BankHome as the active page
+	showBankHomePage()
+end)
+
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then
 		return
@@ -545,10 +1086,12 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		and canDismissPromptOnClick then
 		setHackPromptVisible(false)
 		setHackMinigameVisible(false)
+		setNumPadVisible(false)
 		setResultVisible(false, false)
 		setHackCodeText("")
 		setHackInputText("")
 		canDismissPromptOnClick = false
+		disconnectClaimRewardConnection()
 		return
 	end
 

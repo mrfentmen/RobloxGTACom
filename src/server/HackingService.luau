@@ -14,6 +14,7 @@ local HackingService = {}
 local atmCooldownByPart = {}
 local providerRegistered = false
 local sessionsByUserId = {}
+local pendingRewardByUserId = {}
 local remotes = {}
 
 local function now()
@@ -32,6 +33,10 @@ end
 
 local function clearSession(player)
 	sessionsByUserId[player.UserId] = nil
+end
+
+local function clearPendingReward(player)
+	pendingRewardByUserId[player.UserId] = nil
 end
 
 local function hasTagInHierarchy(instance, tagName)
@@ -240,11 +245,11 @@ local function resolveSuccess(player)
 	local reward = HackingConfig.rollReward(session.areaType, luckBonus, session.rng)
 	local payout = applyHackingPayoutBonus(player, reward.money)
 
-	if payout > 0 then
-		MoneyService.AddMoney(player, payout)
-	end
-
-	JobService.AddXp(player, "hacking", HackingConfig.XP.HackATM)
+	-- Store payout; money/XP are granted when the player clicks ClaimRewardButton
+	pendingRewardByUserId[player.UserId] = {
+		money = payout,
+		xp = HackingConfig.XP.HackATM,
+	}
 
 	clearSession(player)
 	sendUpdate(player, {
@@ -254,7 +259,6 @@ local function resolveSuccess(player)
 		luckBonus = luckBonus,
 		tierId = reward.tierId,
 	})
-	InventoryService.SendNotice(player, string.format("Hack successful: +$%d (+%d XP)", payout, HackingConfig.XP.HackATM))
 end
 
 local function startMinigame(player, atmInstance, areaType, consumedToolItemId)
@@ -266,7 +270,7 @@ local function startMinigame(player, atmInstance, areaType, consumedToolItemId)
 
 	local rng = Random.new(math.floor(now() * 1000) + player.UserId)
 	local sequence = buildSequence(areaType, rng)
-	local revealSeconds = HackingConfig.Minigame.revealSeconds
+	local revealSeconds = HackingConfig.getRevealSeconds(areaType)
 	local inputWindowSeconds = HackingConfig.getInputWindowSeconds(areaType)
 
 	sessionsByUserId[player.UserId] = {
@@ -405,6 +409,21 @@ local function handleAction(player, payload)
 		return
 	end
 
+	if action == "ClaimReward" then
+		local pending = pendingRewardByUserId[player.UserId]
+		if pending then
+			if pending.money and pending.money > 0 then
+				MoneyService.AddMoney(player, pending.money)
+			end
+			if pending.xp and pending.xp > 0 then
+				JobService.AddXp(player, "hacking", pending.xp)
+			end
+			InventoryService.SendNotice(player, string.format("Hack reward claimed: +$%d (+%d XP)", pending.money or 0, pending.xp or 0))
+			clearPendingReward(player)
+		end
+		return
+	end
+
 	if action ~= "InputStep" and action ~= "InputSequence" then
 		return
 	end
@@ -516,6 +535,7 @@ function HackingService.Init()
 
 	Players.PlayerRemoving:Connect(function(player)
 		clearSession(player)
+		clearPendingReward(player)
 	end)
 
 	if providerRegistered then

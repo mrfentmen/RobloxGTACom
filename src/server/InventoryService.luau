@@ -2119,14 +2119,17 @@ local function ensureVendorPrompt(vendorInstance)
 	if not prompt then
 		prompt = Instance.new("ProximityPrompt")
 		prompt.Name = "WeaponVendorPrompt"
-		prompt.ActionText = "Open Vendor"
-		prompt.ObjectText = "Weapon Vendor"
-		prompt.HoldDuration = 0
-		prompt.MaxActivationDistance = 10
-		prompt.RequiresLineOfSight = false
 		prompt.Parent = promptPart
 		logWeaponVendor(string.format("Created prompt for vendor '%s' on '%s'", vendorInstance:GetFullName(), promptPart:GetFullName()))
 	end
+	prompt.ActionText = "Open Vendor"
+	prompt.ObjectText = "Weapon Vendor"
+	prompt.KeyboardKeyCode = Enum.KeyCode.E
+	prompt.GamepadKeyCode = Enum.KeyCode.ButtonX
+	prompt.HoldDuration = 1
+	prompt.MaxActivationDistance = 10
+	prompt.RequiresLineOfSight = false
+	prompt.Style = Enum.ProximityPromptStyle.Default
 	vendorPromptInstances[vendorInstance] = prompt
 
 	if vendorPromptConnections[vendorInstance] then

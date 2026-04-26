@@ -32,7 +32,12 @@ HackingConfig.ToolDisplayNameByItemId = {
 HackingConfig.ATM_COOLDOWN_SECONDS = 35
 
 HackingConfig.Minigame = {
-	revealSeconds = 2.1,
+	revealSecondsByArea = {
+		low = 3.0,
+		middle = 4.0,
+		high = 5.0,
+		bank = 6.0,
+	},
 	inputWindowSecondsByArea = {
 		low = 9.0,
 		middle = 8.0,
@@ -155,6 +160,11 @@ end
 function HackingConfig.getInputWindowSeconds(areaType)
 	local normalized = HackingConfig.normalizeAreaType(areaType)
 	return HackingConfig.Minigame.inputWindowSecondsByArea[normalized] or HackingConfig.Minigame.inputWindowSecondsByArea.low
+end
+
+function HackingConfig.getRevealSeconds(areaType)
+	local normalized = HackingConfig.normalizeAreaType(areaType)
+	return HackingConfig.Minigame.revealSecondsByArea[normalized] or HackingConfig.Minigame.revealSecondsByArea.low
 end
 
 local function buildLuckShiftedWeights(tiers, luckBonus)

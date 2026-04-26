@@ -48,6 +48,14 @@ local refs = {
 	statusLabel = nil,
 }
 
+-- Set to false to silence ATM hack debug logs without deleting them
+local DEBUG_HACK = true
+local function hackLog(...)
+	if DEBUG_HACK then
+		print("[ATMHackFlow]", ...)
+	end
+end
+
 local noticeToken = 0
 local blockAccessToken = 0
 local hackIntroToken = 0
@@ -308,10 +316,12 @@ local function setStatus(text, isFailure)
 	if refs.statusLabel and refs.statusLabel:IsA("TextLabel") then
 		refs.statusLabel.Text = text
 		refs.statusLabel.TextColor3 = isFailure and Color3.fromRGB(255, 161, 161) or Color3.fromRGB(170, 222, 178)
+		refs.statusLabel.TextTransparency = 0
 	end
 
 	if refs.responseLabel and (refs.responseLabel:IsA("TextLabel") or refs.responseLabel:IsA("TextButton") or refs.responseLabel:IsA("TextBox")) then
 		refs.responseLabel.Text = text
+		refs.responseLabel.TextTransparency = 0
 	end
 
 	local shouldFlashBlockAccess = isFailure and not shouldSuppressBlockAccessFlash(text)
@@ -776,6 +786,12 @@ local function hideAllPages()
 	end
 end
 
+local function setBackButtonVisible(isVisible)
+	if refs.backButton and refs.backButton:IsA("GuiObject") then
+		refs.backButton.Visible = isVisible
+	end
+end
+
 local function showPage(page)
 	hideAllPages()
 	if page and page:IsA("GuiObject") then
@@ -790,16 +806,21 @@ local function isPointerOverHackNavigation(screenX, screenY)
 end
 
 local function beginHackMinigameFromPrompt(expectedToken)
+	hackLog("beginHackMinigameFromPrompt: expectedToken=", expectedToken, "hackIntroToken=", hackIntroToken)
 	if expectedToken ~= hackIntroToken then
+		hackLog("beginHackMinigameFromPrompt: token mismatch, aborting")
 		return
 	end
 	if not refs.hackPromptPage or not refs.hackPromptPage:IsA("GuiObject") or not refs.hackPromptPage.Visible then
+		hackLog("beginHackMinigameFromPrompt: hackPromptPage not visible or missing:", tostring(refs.hackPromptPage and refs.hackPromptPage:GetFullName()))
 		return
 	end
 	if not refs.hackPromptStart or not refs.hackPromptStart:IsA("GuiObject") or not refs.hackPromptStart.Visible then
+		hackLog("beginHackMinigameFromPrompt: hackPromptStart not visible or missing:", tostring(refs.hackPromptStart and refs.hackPromptStart:GetFullName()))
 		return
 	end
 
+	hackLog("beginHackMinigameFromPrompt: firing ATMHack to server")
 	hackIntroToken += 1
 	setHackPromptStartVisible(false)
 	setHackCodeVisible(true)
@@ -808,10 +829,14 @@ local function beginHackMinigameFromPrompt(expectedToken)
 end
 
 local function startHackPromptFlow()
+	hackLog("startHackPromptFlow: showing prompt page, hackPromptPage=", tostring(refs.hackPromptPage and refs.hackPromptPage:GetFullName()))
+	-- Once entering hack flow, hide back navigation (item already committed).
+	setBackButtonVisible(false)
 	showPage(refs.hackPromptPage)
 	resetHackPromptState()
 	local token = hackIntroToken
-	task.delay(5, function()
+	hackLog("startHackPromptFlow: scheduled beginHackMinigameFromPrompt in 1s, token=", token)
+	task.delay(1, function()
 		beginHackMinigameFromPrompt(token)
 	end)
 end
@@ -826,10 +851,17 @@ local function showHomePage()
 	refs.withdrawSliderAmount = nil
 	resetHackPromptState()
 	showPage(refs.bankHome)
+	setBackButtonVisible(false)
 end
 
 local function closeUi()
 	isAtmOpen = false
+	-- Cancel any in-flight block-gate flash so it never fires after leaving the ATM
+	blockAccessToken += 1
+	if refs.blockAccess and refs.blockAccess:IsA("GuiObject") then
+		refs.blockAccess.Visible = false
+		setBlockAccessTopLayer(false)
+	end
 	-- Reset slider state so reopening the ATM starts fresh
 	depositSliderInitialized = false
 	withdrawSliderInitialized = false
