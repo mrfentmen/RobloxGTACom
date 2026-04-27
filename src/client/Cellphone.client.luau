@@ -36,6 +36,15 @@ local APP_BUTTON_MAP = {
 	Settings  = "settings",
 }
 
+local TAG_CONTACTS_BUTTON = "ContactsButton"
+local TAG_CONTACTS_GUI = "ContactsGUI"
+local TAG_MESSENGER_BUTTON = "MessengerButton"
+local TAG_MESSENGER_GUI = "MessengerGUI"
+local TAG_SETTINGS_BUTTON = "SettingsButton"
+local TAG_SETTINGS_GUI = "SettingsGUI"
+local TAG_PHONE_BACK_BUTTON = "PhoneBackButton"
+local TAG_PHONE_HOME_BUTTON = "PhoneHomeButton"
+
 local localPlayer = Players.LocalPlayer
 local playerGui   = localPlayer:WaitForChild("PlayerGui")
 
@@ -58,10 +67,65 @@ local phoneGui        = nil  -- set once PhoneGUI is found below
 local phoneRootFrame  = nil
 local phoneModelFrame = nil
 local phoneAppGrid    = nil
+local appHistoryStack = {}
+local lastKnownActiveApp = "home"
+local taggedButtonConnections = setmetatable({}, { __mode = "k" })
 
 local function setGuiObjectVisible(instance, visible)
 	if instance and instance:IsA("GuiObject") then
 		instance.Visible = visible
+	end
+end
+
+local function setGuiVisible(instance, visible)
+	if not instance then
+		return
+	end
+	if instance:IsA("ScreenGui") then
+		instance.Enabled = visible
+	elseif instance:IsA("GuiObject") then
+		instance.Visible = visible
+	end
+end
+
+local function normalizeAppId(appId)
+	if typeof(appId) ~= "string" then
+		return "home"
+	end
+	local folded = string.lower(appId)
+	if folded == "" then
+		return "home"
+	end
+	return folded
+end
+
+local function pushHistory(appId)
+	local normalized = normalizeAppId(appId)
+	if appHistoryStack[#appHistoryStack] == normalized then
+		return
+	end
+	table.insert(appHistoryStack, normalized)
+end
+
+local function popHistoryFor(currentApp)
+	local current = normalizeAppId(currentApp)
+	while #appHistoryStack > 0 do
+		local previous = table.remove(appHistoryStack)
+		if previous ~= current then
+			return previous
+		end
+	end
+	return nil
+end
+
+local function syncHistoryFromSnapshot(snapshot)
+	if typeof(snapshot) ~= "table" then
+		return
+	end
+	local newApp = normalizeAppId(snapshot.activeApp)
+	if newApp ~= lastKnownActiveApp then
+		pushHistory(lastKnownActiveApp)
+		lastKnownActiveApp = newApp
 	end
 end
 
@@ -158,6 +222,27 @@ local function applyPhoneVisualState(snapshot)
 		end
 	end
 
+	local contactsVisible = isOpen and normalizeAppId(snapshot.activeApp) == "contacts"
+	for _, tagged in ipairs(CollectionService:GetTagged(TAG_CONTACTS_GUI)) do
+		if tagged:IsDescendantOf(playerGui) then
+			setGuiVisible(tagged, contactsVisible)
+		end
+	end
+
+	local messengerVisible = isOpen and normalizeAppId(snapshot.activeApp) == "messenger"
+	for _, tagged in ipairs(CollectionService:GetTagged(TAG_MESSENGER_GUI)) do
+		if tagged:IsDescendantOf(playerGui) then
+			setGuiVisible(tagged, messengerVisible)
+		end
+	end
+
+	local settingsVisible = isOpen and normalizeAppId(snapshot.activeApp) == "settings"
+	for _, tagged in ipairs(CollectionService:GetTagged(TAG_SETTINGS_GUI)) do
+		if tagged:IsDescendantOf(playerGui) then
+			setGuiVisible(tagged, settingsVisible)
+		end
+	end
+
 	print(string.format(
 		"[Cellphone] visual state -> enabled=%s rootVisible=%s modelVisible=%s activeApp=%s",
 		tostring(phoneGui.Enabled),
@@ -174,12 +259,104 @@ local function fireAction(action, extra)
 	actionRemote:FireServer(payload)
 end
 
+local function openApp(appId)
+	fireAction("OpenApp", { appId = normalizeAppId(appId) })
+end
+
+local function goPhoneHome()
+	fireAction("ReturnHome")
+end
+
+local function goPhoneBack()
+	local currentApp = currentSnapshot and currentSnapshot.activeApp or lastKnownActiveApp
+	local previousApp = popHistoryFor(currentApp)
+	if previousApp then
+		openApp(previousApp)
+		return
+	end
+	goPhoneHome()
+end
+
+local function connectTaggedButton(instance, callback)
+	if not instance or taggedButtonConnections[instance] then
+		return
+	end
+
+	local connection = nil
+	if instance:IsA("GuiButton") then
+		connection = instance.Activated:Connect(callback)
+	elseif instance:IsA("GuiObject") then
+		instance.Active = true
+		connection = instance.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				callback()
+			end
+		end)
+	end
+
+	if not connection then
+		return
+	end
+
+	taggedButtonConnections[instance] = connection
+	instance.Destroying:Connect(function()
+		local existing = taggedButtonConnections[instance]
+		if existing then
+			existing:Disconnect()
+			taggedButtonConnections[instance] = nil
+		end
+	end)
+end
+
+local function bindTaggedPhoneButtons()
+	for _, tagged in ipairs(CollectionService:GetTagged(TAG_CONTACTS_BUTTON)) do
+		if tagged:IsDescendantOf(playerGui) then
+			connectTaggedButton(tagged, function()
+				openApp("contacts")
+			end)
+		end
+	end
+
+	for _, tagged in ipairs(CollectionService:GetTagged(TAG_MESSENGER_BUTTON)) do
+		if tagged:IsDescendantOf(playerGui) then
+			connectTaggedButton(tagged, function()
+				openApp("messenger")
+			end)
+		end
+	end
+
+	for _, tagged in ipairs(CollectionService:GetTagged(TAG_SETTINGS_BUTTON)) do
+		if tagged:IsDescendantOf(playerGui) then
+			connectTaggedButton(tagged, function()
+				openApp("settings")
+			end)
+		end
+	end
+
+	for _, tagged in ipairs(CollectionService:GetTagged(TAG_PHONE_BACK_BUTTON)) do
+		if tagged:IsDescendantOf(playerGui) then
+			connectTaggedButton(tagged, function()
+				goPhoneBack()
+			end)
+		end
+	end
+
+	for _, tagged in ipairs(CollectionService:GetTagged(TAG_PHONE_HOME_BUTTON)) do
+		if tagged:IsDescendantOf(playerGui) then
+			connectTaggedButton(tagged, function()
+				goPhoneHome()
+			end)
+		end
+	end
+end
+
 local function applySnapshot(snapshot)
 	currentSnapshot = snapshot
 	if typeof(snapshot) ~= "table" then
 		warn("[Cellphone] applySnapshot received non-table:", typeof(snapshot))
 		return
 	end
+	syncHistoryFromSnapshot(snapshot)
 	print(string.format("[Cellphone] applySnapshot → isOpen=%s activeApp=%s", tostring(snapshot.isOpen), tostring(snapshot.activeApp)))
 	if phoneGui then
 		applyPhoneVisualState(snapshot)
@@ -229,6 +406,42 @@ task.spawn(function()
 	phoneGui = playerGui:WaitForChild("PhoneGUI") :: ScreenGui
 	print("[Cellphone] PhoneGUI found:", phoneGui:GetFullName())
 	phoneGui.ResetOnSpawn = false
+	bindTaggedPhoneButtons()
+	CollectionService:GetInstanceAddedSignal(TAG_CONTACTS_BUTTON):Connect(function(instance)
+		if instance:IsDescendantOf(playerGui) then
+			connectTaggedButton(instance, function()
+				openApp("contacts")
+			end)
+		end
+	end)
+	CollectionService:GetInstanceAddedSignal(TAG_MESSENGER_BUTTON):Connect(function(instance)
+		if instance:IsDescendantOf(playerGui) then
+			connectTaggedButton(instance, function()
+				openApp("messenger")
+			end)
+		end
+	end)
+	CollectionService:GetInstanceAddedSignal(TAG_SETTINGS_BUTTON):Connect(function(instance)
+		if instance:IsDescendantOf(playerGui) then
+			connectTaggedButton(instance, function()
+				openApp("settings")
+			end)
+		end
+	end)
+	CollectionService:GetInstanceAddedSignal(TAG_PHONE_BACK_BUTTON):Connect(function(instance)
+		if instance:IsDescendantOf(playerGui) then
+			connectTaggedButton(instance, function()
+				goPhoneBack()
+			end)
+		end
+	end)
+	CollectionService:GetInstanceAddedSignal(TAG_PHONE_HOME_BUTTON):Connect(function(instance)
+		if instance:IsDescendantOf(playerGui) then
+			connectTaggedButton(instance, function()
+				goPhoneHome()
+			end)
+		end
+	end)
 
 	-- Apply any snapshot that arrived before the GUI was ready.
 	if currentSnapshot then
@@ -347,7 +560,7 @@ task.spawn(function()
 	local homeBtn = appGrid:FindFirstChild("Home")
 	if homeBtn and (homeBtn:IsA("TextButton") or homeBtn:IsA("ImageButton")) then
 		homeBtn.MouseButton1Click:Connect(function()
-			fireAction("ReturnHome")
+			goPhoneHome()
 		end)
 	end
 
@@ -356,7 +569,7 @@ task.spawn(function()
 		if btn and (btn:IsA("TextButton") or btn:IsA("ImageButton")) then
 			local capturedId = appId
 			btn.MouseButton1Click:Connect(function()
-				fireAction("OpenApp", { appId = capturedId })
+				openApp(capturedId)
 			end)
 		else
 			warn(string.format("[Cellphone] App button '%s' not found in appGrid", buttonName))
