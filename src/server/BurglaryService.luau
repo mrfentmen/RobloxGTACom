@@ -15,10 +15,14 @@ local BurglaryService = {}
 
 local remotes = {}
 local activeSessionsByUserId = {}
+local pendingRewardByUserId = {}
 local doorPromptConnections = {}
 local npcPromptConnections = {}
 local cooldownByKey = {}
 local globalPickpocketPromptConnection = nil
+local resolveSuccess
+local runtimeCooldownIdByInstance = setmetatable({}, { __mode = "k" })
+local runtimeCooldownIdCounter = 0
 
 local function now()
 	return os.clock()
@@ -30,6 +34,14 @@ end
 
 local function clearSession(player)
 	activeSessionsByUserId[player.UserId] = nil
+end
+
+local function clearPendingReward(player)
+	pendingRewardByUserId[player.UserId] = nil
+end
+
+local function hasPendingReward(player)
+	return pendingRewardByUserId[player.UserId] ~= nil
 end
 
 local function getSession(player)
@@ -133,6 +145,108 @@ local function getRoot(player)
 	return player.Character:FindFirstChild("HumanoidRootPart")
 end
 
+local function isSyncTraceEnabled()
+	local debugConfig = BurglaryConfig.Debug
+	return typeof(debugConfig) == "table" and debugConfig.syncTrace == true
+end
+
+local function getAttrValueFromHierarchy(instance, attrNames)
+	local current = instance
+	while current do
+		for _, attrName in ipairs(attrNames) do
+			local attrValue = current:GetAttribute(attrName)
+			if typeof(attrValue) == "string" and attrValue ~= "" then
+				return tostring(attrValue), current
+			end
+			if typeof(attrValue) == "number" then
+				return tostring(attrValue), current
+			end
+		end
+
+		if current == workspace then
+			break
+		end
+		current = current.Parent
+	end
+
+	return nil, nil
+end
+
+local function getRuntimeCooldownId(instance)
+	local attrValue = instance:GetAttribute("__BurglaryRuntimeId")
+	if typeof(attrValue) == "string" and attrValue ~= "" then
+		return attrValue
+	end
+
+	local existing = runtimeCooldownIdByInstance[instance]
+	if typeof(existing) == "string" and existing ~= "" then
+		return existing
+	end
+
+	runtimeCooldownIdCounter += 1
+	local created = string.format("inst-%d", runtimeCooldownIdCounter)
+	pcall(function()
+		instance:SetAttribute("__BurglaryRuntimeId", created)
+	end)
+	runtimeCooldownIdByInstance[instance] = created
+	return created
+end
+
+local function getStablePositionKey(instance)
+	local promptPart = getPromptPart(instance)
+	if not promptPart then
+		return nil
+	end
+
+	local p = promptPart.Position
+	local function r(v)
+		return math.floor((v * 10) + 0.5) / 10
+	end
+
+	return string.format("%.1f,%.1f,%.1f", r(p.X), r(p.Y), r(p.Z))
+end
+
+local function getCooldownTargetKey(actionType, instance)
+	if not instance then
+		return string.format("%s:nil", tostring(actionType))
+	end
+
+	local attrNames = actionType == BurglaryConfig.ActionType.House
+		and { "BurglaryId", "DoorId", "DoorID", "doorId", "doorID", "UniqueId", "UniqueID", "Id" }
+		or { "BurglaryId", "NpcId", "NpcID", "npcId", "npcID", "UniqueId", "UniqueID", "Id" }
+
+	local idValue = getAttrValueFromHierarchy(instance, attrNames)
+	if idValue then
+		return string.format("%s:id:%s", tostring(actionType), idValue)
+	end
+
+	local ok, debugId = pcall(function()
+		return instance:GetDebugId(0)
+	end)
+	if ok and typeof(debugId) == "string" and debugId ~= "" then
+		return string.format("%s:ref:%s", tostring(actionType), debugId)
+	end
+
+	local positionKey = getStablePositionKey(instance)
+	if positionKey then
+		return string.format("%s:pos:%s", tostring(actionType), positionKey)
+	end
+
+	return string.format("%s:runtime:%s", tostring(actionType), getRuntimeCooldownId(instance))
+end
+
+local function getMinigameDuration(areaType)
+	local normalizedArea = BurglaryConfig.normalizeAreaType(areaType)
+	local byArea = BurglaryConfig.Minigame.durationByArea
+	if typeof(byArea) == "table" then
+		local candidate = byArea[normalizedArea] or byArea.low
+		if typeof(candidate) == "number" and candidate > 0 then
+			return candidate
+		end
+	end
+	return BurglaryConfig.Minigame.durationSeconds
+end
+
 local function isOnCooldown(key)
 	local expiresAt = cooldownByKey[key]
 	if typeof(expiresAt) ~= "number" then
@@ -141,8 +255,34 @@ local function isOnCooldown(key)
 	return now() < expiresAt
 end
 
+local function getCooldownRemainingSeconds(key)
+	local expiresAt = cooldownByKey[key]
+	if typeof(expiresAt) ~= "number" then
+		return 0
+	end
+	return math.max(0, expiresAt - now())
+end
+
 local function setCooldown(key, seconds)
 	cooldownByKey[key] = now() + seconds
+end
+
+local function isCooldownDebugEnabled()
+	local debugConfig = BurglaryConfig.Debug
+	return typeof(debugConfig) == "table" and debugConfig.cooldownRolls == true
+end
+
+local function getRandomCooldownSeconds(player, areaType)
+	local rng = Random.new(math.floor(now() * 1000) + player.UserId)
+	local normalizedArea = BurglaryConfig.normalizeAreaType(areaType)
+	local byArea = BurglaryConfig.Cooldowns.byArea or {}
+	local areaDef = byArea[normalizedArea] or byArea.low or { min = 60, max = 300 }
+	local minSeconds = tonumber(areaDef.min) or 60
+	local maxSeconds = tonumber(areaDef.max) or minSeconds
+	if maxSeconds < minSeconds then
+		maxSeconds = minSeconds
+	end
+	return rng:NextInteger(minSeconds, maxSeconds)
 end
 
 local function isLockpickAvailable(player)
@@ -166,43 +306,49 @@ local function failStart(player, reason)
 	})
 end
 
-local function buildSession(player, actionType, sourceKey, areaType, sourceRef)
+local function buildSession(player, actionType, sourceKey, areaType, sourceRef, cooldownKey)
 	local rng = Random.new(math.floor(now() * 1000) + player.UserId)
-	local zones = BurglaryConfig.buildStopZones(rng)
+	local zones = BurglaryConfig.buildStopZones(areaType, rng)
+	local startedAt = now()
+	local duration = getMinigameDuration(areaType)
+	local displayEndsAt = startedAt + duration
 
 	return {
 		actionType = actionType,
 		sourceKey = sourceKey,
+		cooldownKey = cooldownKey,
 		sourceRef = sourceRef,
 		areaType = areaType,
 		phase = "running",
 		linePosition = rng:NextNumber(),
 		direction = rng:NextNumber() < 0.5 and -1 or 1,
-		speed = BurglaryConfig.getLineSpeed(actionType),
+		speed = BurglaryConfig.getRandomLineSpeed(actionType, areaType, rng),
 		greenCenter = zones.greenCenter,
 		greenSize = zones.greenSize,
 		yellowCenter = zones.yellowCenter,
 		yellowSize = zones.yellowSize,
-		startedAt = now(),
-		endsAt = now() + BurglaryConfig.Minigame.durationSeconds,
+		startedAt = startedAt,
+		duration = duration,
+		displayEndsAt = displayEndsAt,
+		endsAt = displayEndsAt + (BurglaryConfig.Minigame.timeoutGraceSeconds or 0),
 		lastUpdateSentAt = 0,
 		rng = rng,
 	}
 end
 
-local function startMinigame(player, actionType, sourceKey, areaType, sourceRef)
+local function startMinigame(player, actionType, sourceKey, areaType, sourceRef, cooldownKey)
 	if getSession(player) then
 		failStart(player, "Finish your current burglary attempt first")
 		return
 	end
 
-	local session = buildSession(player, actionType, sourceKey, areaType, sourceRef)
+	local session = buildSession(player, actionType, sourceKey, areaType, sourceRef, cooldownKey)
 	activeSessionsByUserId[player.UserId] = session
 
 	sendUpdate(player, {
 		action = "MinigameStarted",
 		actionType = actionType,
-		duration = BurglaryConfig.Minigame.durationSeconds,
+		duration = session.duration,
 		linePosition = session.linePosition,
 		greenCenter = session.greenCenter,
 		greenSize = session.greenSize,
@@ -261,10 +407,18 @@ end
 
 local function startHouseAttempt(player, doorInstance)
 	print(string.format("[BURGLARY DEBUG] House attempt by %s on %s", player.Name, doorInstance.Name))
+	if hasPendingReward(player) then
+		local pendingReason = "Claim your previous steal first"
+		failStart(player, pendingReason)
+		InventoryService.SendNotice(player, pendingReason)
+		return
+	end
 	local sourceKey = string.format("house:%s", doorInstance:GetFullName())
-	local cooldownKey = string.format("%d:%s", player.UserId, sourceKey)
+	local cooldownKey = getCooldownTargetKey(BurglaryConfig.ActionType.House, doorInstance)
+	print(string.format("[BURGLARY DEBUG] House target resolved: name=%s key=%s source=%s", doorInstance.Name, cooldownKey, sourceKey))
 	if isOnCooldown(cooldownKey) then
-		print("[BURGLARY DEBUG] House BLOCKED: On cooldown")
+		local remaining = math.ceil(getCooldownRemainingSeconds(cooldownKey))
+		print(string.format("[BURGLARY DEBUG] House BLOCKED: On cooldown key=%s remaining=%ds", cooldownKey, remaining))
 		failStart(player, "Door is cooling down")
 		return
 	end
@@ -286,8 +440,10 @@ local function startHouseAttempt(player, doorInstance)
 	end
 
 	print("[BURGLARY DEBUG] House starting minigame...")
-	setCooldown(cooldownKey, BurglaryConfig.Cooldowns.houseSeconds)
-	startMinigame(player, BurglaryConfig.ActionType.House, sourceKey, areaType, doorInstance)
+	if isCooldownDebugEnabled() then
+		print(string.format("[BURGLARY DEBUG] House cooldown deferred until success: key=%s area=%s", cooldownKey, tostring(areaType)))
+	end
+	startMinigame(player, BurglaryConfig.ActionType.House, sourceKey, areaType, doorInstance, cooldownKey)
 end
 
 local function getModelWorldPosition(model)
@@ -342,8 +498,14 @@ end
 
 local function startPickpocketAttempt(player, npcModel)
 	print(string.format("[BURGLARY DEBUG] Pickpocket attempt by %s on %s", player.Name, npcModel.Name))
+	if hasPendingReward(player) then
+		local pendingReason = "Claim your previous steal first"
+		failStart(player, pendingReason)
+		InventoryService.SendNotice(player, pendingReason)
+		return
+	end
 	local sourceKey = string.format("pickpocket:%s", npcModel:GetFullName())
-	local cooldownKey = string.format("%d:%s", player.UserId, sourceKey)
+	local cooldownKey = getCooldownTargetKey(BurglaryConfig.ActionType.Pickpocket, npcModel)
 	if isOnCooldown(cooldownKey) then
 		print("[BURGLARY DEBUG] Pickpocket BLOCKED: On cooldown")
 		failStart(player, "Target is cooling down")
@@ -358,12 +520,22 @@ local function startPickpocketAttempt(player, npcModel)
 		return
 	end
 
-	print("[BURGLARY DEBUG] Pickpocket starting minigame...")
-	setCooldown(cooldownKey, BurglaryConfig.Cooldowns.pickpocketSeconds)
-	startMinigame(player, BurglaryConfig.ActionType.Pickpocket, sourceKey, areaType, npcModel)
+	print("[BURGLARY DEBUG] Pickpocket direct-claim reward flow...")
+	local cooldownSeconds = getRandomCooldownSeconds(player, areaType)
+	setCooldown(cooldownKey, cooldownSeconds)
+	if isCooldownDebugEnabled() then
+		print(string.format("[BURGLARY DEBUG] Cooldown set: type=pickpocket area=%s key=%s source=%s seconds=%d", tostring(areaType), cooldownKey, sourceKey, cooldownSeconds))
+	end
+
+	local rng = Random.new(math.floor(now() * 1000) + player.UserId)
+	resolveSuccess(player, {
+		actionType = BurglaryConfig.ActionType.Pickpocket,
+		areaType = areaType,
+		rng = rng,
+	}, "green")
 end
 
-local function resolveFailure(player, session, reason)
+local function resolveFailure(player, session, reason, judgeInfo)
 	if not session then
 		return
 	end
@@ -374,20 +546,38 @@ local function resolveFailure(player, session, reason)
 		action = "Failed",
 		actionType = session.actionType,
 		reason = reason,
+		judgeInfo = judgeInfo,
 	})
 end
 
-local function resolveSuccess(player, session, zone)
+resolveSuccess = function(player, session, zone, judgeInfo)
+	if session.actionType == BurglaryConfig.ActionType.House and session.cooldownKey then
+		local cooldownSeconds = getRandomCooldownSeconds(player, session.areaType)
+		setCooldown(session.cooldownKey, cooldownSeconds)
+		print(string.format("[BURGLARY DEBUG] House cooldown set: key=%s area=%s seconds=%d", session.cooldownKey, tostring(session.areaType), cooldownSeconds))
+	end
+
 	local luckBonus = zone == "yellow" and BurglaryConfig.Minigame.yellowLuckBonus or BurglaryConfig.Minigame.greenLuckBonus
 	local reward = BurglaryConfig.rollReward(session.actionType, session.areaType, luckBonus, session.rng)
 	print(string.format("[BURGLARY DEBUG] Success resolved: zone=%s, money=%d, tierId=%s, xp=25", zone, reward.money, reward.tierId))
-	if reward.money > 0 then
-		MoneyService.AddMoney(player, reward.money)
-	end
-
 	local theftJobId = getTheftJobId()
 	local xp = BurglaryConfig.XP[session.actionType] or 25
-	JobService.AddXp(player, theftJobId, xp)
+	local stealWindowSeconds = BurglaryConfig.Minigame.stealWindowSeconds or 0
+	local stealExpiresAt = nil
+	if session.actionType == BurglaryConfig.ActionType.House and stealWindowSeconds > 0 then
+		stealExpiresAt = now() + stealWindowSeconds
+	end
+
+	pendingRewardByUserId[player.UserId] = {
+		money = reward.money,
+		xp = xp,
+		tierId = reward.tierId,
+		zone = zone,
+		actionType = session.actionType,
+		theftJobId = theftJobId,
+		stealExpiresAt = stealExpiresAt,
+		stealLocked = false,
+	}
 
 	clearSession(player)
 	sendUpdate(player, {
@@ -398,30 +588,61 @@ local function resolveSuccess(player, session, zone)
 		tierId = reward.tierId,
 		money = reward.money,
 		xp = xp,
+		stealWindowSeconds = stealWindowSeconds,
+		judgeInfo = judgeInfo,
 	})
 end
 
-local function onStop(player)
+local function onStop(player, payload)
 	local session = getSession(player)
 	if not session or session.phase ~= "running" then
 		print(string.format("[BURGLARY DEBUG] Stop action: No session or wrong phase"))
 		return
 	end
 
-	local inGreen = BurglaryConfig.isInZone(session.linePosition, session.greenCenter, session.greenSize)
-	local inYellow = BurglaryConfig.isInZone(session.linePosition, session.yellowCenter, session.yellowSize)
+	-- Use client's predicted line position if provided, otherwise use server's
+	local linePos = session.linePosition
+	if payload and payload.linePosition then
+		linePos = math.clamp(payload.linePosition, 0, 1)
+	end
 
-	print(string.format("[BURGLARY DEBUG] Stop action: linePosition=%.3f, inGreen=%s, inYellow=%s", session.linePosition, tostring(inGreen), tostring(inYellow)))
+	local markerWidthNorm = 0
+	if payload and payload.markerWidthNorm then
+		markerWidthNorm = math.clamp(payload.markerWidthNorm, 0, 0.1)
+	end
+
+	local greenJudgeSize = math.clamp(session.greenSize + markerWidthNorm, 0, 1)
+	local inGreen = BurglaryConfig.isInZone(linePos, session.greenCenter, greenJudgeSize)
+	local yellowPadding = BurglaryConfig.Minigame.yellowJudgePadding or 0
+	local yellowJudgeSize = math.clamp(session.yellowSize + yellowPadding + markerWidthNorm, 0, greenJudgeSize)
+	local inYellow = BurglaryConfig.isInZone(linePos, session.yellowCenter, yellowJudgeSize)
+	local judgeInfo = {
+		submittedLinePosition = payload and payload.linePosition or nil,
+		markerWidthNorm = markerWidthNorm,
+		judgedLinePosition = linePos,
+		serverLinePosition = session.linePosition,
+		greenCenter = session.greenCenter,
+		greenSize = session.greenSize,
+		greenJudgeSize = greenJudgeSize,
+		yellowCenter = session.yellowCenter,
+		yellowSize = session.yellowSize,
+		yellowJudgeSize = yellowJudgeSize,
+		inGreen = inGreen,
+		inYellow = inYellow,
+	}
+
+	print(string.format("[BURGLARY DEBUG] Stop action: submitted=%.3f judged=%.3f server=%.3f markerWidth=%.4f inGreen=%s inYellow=%s", payload and payload.linePosition or -1, linePos, session.linePosition, markerWidthNorm, tostring(inGreen), tostring(inYellow)))
+	print(string.format("[BURGLARY DEBUG] Stop zones: greenJudge[%.3f..%.3f] greenRaw[%.3f..%.3f] yellowJudge[%.3f..%.3f] yellowRaw[%.3f..%.3f]", session.greenCenter - (greenJudgeSize * 0.5), session.greenCenter + (greenJudgeSize * 0.5), session.greenCenter - (session.greenSize * 0.5), session.greenCenter + (session.greenSize * 0.5), session.yellowCenter - (yellowJudgeSize * 0.5), session.yellowCenter + (yellowJudgeSize * 0.5), session.yellowCenter - (session.yellowSize * 0.5), session.yellowCenter + (session.yellowSize * 0.5)))
 
 	if not inGreen then
 		print("[BURGLARY DEBUG] FAILURE: Missed the timing")
-		resolveFailure(player, session, "Missed the timing")
+		resolveFailure(player, session, "Missed the timing", judgeInfo)
 		return
 	end
 
 	local zone = inYellow and "yellow" or "green"
 	print(string.format("[BURGLARY DEBUG] SUCCESS: Zone=%s", zone))
-	resolveSuccess(player, session, zone)
+	resolveSuccess(player, session, zone, judgeInfo)
 end
 
 local function handleAction(player, payload)
@@ -430,8 +651,68 @@ local function handleAction(player, payload)
 	end
 
 	local action = payload.action
+	if action == "BeginClaim" then
+		local pending = pendingRewardByUserId[player.UserId]
+		if not pending then
+			return
+		end
+
+		if pending.actionType == BurglaryConfig.ActionType.House and pending.stealLocked ~= true then
+			local expiresAt = pending.stealExpiresAt
+			if typeof(expiresAt) == "number" and now() > expiresAt then
+				clearPendingReward(player)
+				sendUpdate(player, {
+					action = "Failed",
+					actionType = BurglaryConfig.ActionType.House,
+					reason = "Too slow",
+				})
+				return
+			end
+
+			pending.stealLocked = true
+		end
+		return
+	end
+
+	if action == "ClaimReward" then
+		local pending = pendingRewardByUserId[player.UserId]
+		if not pending then
+			return
+		end
+
+		if pending.actionType == BurglaryConfig.ActionType.House and pending.stealLocked ~= true then
+			local expiresAt = pending.stealExpiresAt
+			if typeof(expiresAt) == "number" and now() > expiresAt then
+				clearPendingReward(player)
+				sendUpdate(player, {
+					action = "Failed",
+					actionType = BurglaryConfig.ActionType.House,
+					reason = "Too slow",
+				})
+				return
+			end
+		end
+
+		if pending.money and pending.money > 0 then
+			MoneyService.AddMoney(player, pending.money)
+		end
+		if pending.xp and pending.xp > 0 then
+			JobService.AddXp(player, pending.theftJobId or getTheftJobId(), pending.xp)
+		end
+
+		InventoryService.SendNotice(player, string.format("Steal reward claimed: +$%d (+%d XP)", pending.money or 0, pending.xp or 0))
+		sendUpdate(player, {
+			action = "Claimed",
+			money = pending.money or 0,
+			xp = pending.xp or 0,
+		})
+		clearPendingReward(player)
+		return
+	end
+
 	if action == "Stop" then
-		onStop(player)
+		print(string.format("[BURGLARY DEBUG] Stop received: player=%s submitted=%.3f", player.Name, payload.linePosition or -1))
+		onStop(player, payload)
 	elseif action == "Cancel" then
 		resolveFailure(player, getSession(player), "Cancelled")
 	end
@@ -459,9 +740,12 @@ local function heartbeatUpdate(dt)
 			session.direction = 1
 		end
 
-		local timeLeft = math.max(0, session.endsAt - timeNow)
+		local timeLeft = math.max(0, (session.displayEndsAt or session.endsAt) - timeNow)
 		if (timeNow - session.lastUpdateSentAt) >= BurglaryConfig.Minigame.updateRate then
 			session.lastUpdateSentAt = timeNow
+			if isSyncTraceEnabled() then
+				print(string.format("[BURGLARY DEBUG] Tick update: player=%s line=%.3f dir=%d speed=%.3f", player.Name, session.linePosition, session.direction, session.speed))
+			end
 			sendUpdate(player, {
 				action = "MinigameUpdate",
 				linePosition = session.linePosition,
@@ -638,11 +922,7 @@ end
 
 local function cleanupPlayer(player)
 	clearSession(player)
-	for key, _ in pairs(cooldownByKey) do
-		if string.sub(key, 1, #tostring(player.UserId)) == tostring(player.UserId) then
-			cooldownByKey[key] = nil
-		end
-	end
+	clearPendingReward(player)
 end
 
 function BurglaryService.Init()

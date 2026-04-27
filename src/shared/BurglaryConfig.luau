@@ -33,8 +33,17 @@ BurglaryConfig.AreaLuck = {
 }
 
 BurglaryConfig.Cooldowns = {
-	pickpocketSeconds = 24,
-	houseSeconds = 18,
+	byArea = {
+		low = { min = 30, max = 120 },
+		middle = { min = 120, max = 240 },
+		high = { min = 300, max = 600 },
+	},
+}
+
+BurglaryConfig.Debug = {
+	cooldownRolls = false,
+	syncTrace = false,
+	holdResultPanels = false,
 }
 
 BurglaryConfig.XP = {
@@ -43,15 +52,37 @@ BurglaryConfig.XP = {
 }
 
 BurglaryConfig.Minigame = {
-	durationSeconds = 3.2,
-	updateRate = 0.06,
-	greenMinSize = 0.1,
-	greenMaxSize = 0.16,
-	yellowRatio = 0.32,
-	lineSpeedByAction = {
-		pickpocket = 0.95,
-		house = 1.05,
+	-- Match fishing bite window duration for consistency.
+	durationSeconds = 5,
+	durationByArea = {
+		low = 5.0,
+		middle = 5.0,
+		high = 5.0,
 	},
+	-- Match fishing pull window: player must press Steal shortly after success.
+	stealWindowSeconds = 2,
+	timeoutGraceSeconds = 0.3,
+	updateRate = 0.06,
+	greenSizeByArea = {
+		low = { min = 0.24, max = 0.34 },
+		middle = { min = 0.17, max = 0.24 },
+		high = { min = 0.11, max = 0.16 },
+	},
+	luckRatioByArea = {
+		low = 0.46,
+		middle = 0.38,
+		high = 0.3,
+	},
+	lineSpeedByAction = {
+		pickpocket = { min = 0.85, max = 1.28 },
+		house = { min = 0.95, max = 1.45 },
+	},
+	lineSpeedMultiplierByArea = {
+		low = 0.9,
+		middle = 1,
+		high = 1.12,
+	},
+	yellowJudgePadding = 0.02,
 	yellowLuckBonus = 1.05,
 	greenLuckBonus = 0.35,
 }
@@ -135,25 +166,61 @@ end
 function BurglaryConfig.getLineSpeed(actionType)
 	local key = typeof(actionType) == "string" and string.lower(actionType) or BurglaryConfig.ActionType.Pickpocket
 	local speed = BurglaryConfig.Minigame.lineSpeedByAction[key]
-	if typeof(speed) ~= "number" then
+	if typeof(speed) == "number" then
+		return speed
+	end
+	if typeof(speed) ~= "table" then
 		return 1
 	end
-	return speed
+	local minSpeed = typeof(speed.min) == "number" and speed.min or 1
+	local maxSpeed = typeof(speed.max) == "number" and speed.max or minSpeed
+	if maxSpeed < minSpeed then
+		maxSpeed = minSpeed
+	end
+	return (minSpeed + maxSpeed) * 0.5
 end
 
-function BurglaryConfig.buildStopZones(rng)
+function BurglaryConfig.getRandomLineSpeed(actionType, areaType, rng)
+	local randomSource = typeof(rng) == "Random" and rng or Random.new()
+	local key = typeof(actionType) == "string" and string.lower(actionType) or BurglaryConfig.ActionType.Pickpocket
+	local speedDef = BurglaryConfig.Minigame.lineSpeedByAction[key]
+	local minSpeed = 1
+	local maxSpeed = 1
+
+	if typeof(speedDef) == "number" then
+		minSpeed = speedDef
+		maxSpeed = speedDef
+	elseif typeof(speedDef) == "table" then
+		minSpeed = typeof(speedDef.min) == "number" and speedDef.min or 1
+		maxSpeed = typeof(speedDef.max) == "number" and speedDef.max or minSpeed
+	end
+
+	if maxSpeed < minSpeed then
+		maxSpeed = minSpeed
+	end
+
+	local sampled = randomSource:NextNumber(minSpeed, maxSpeed)
+	local normalizedArea = BurglaryConfig.normalizeAreaType(areaType)
+	local areaMultiplier = BurglaryConfig.Minigame.lineSpeedMultiplierByArea[normalizedArea] or 1
+	return sampled * areaMultiplier
+end
+
+function BurglaryConfig.buildStopZones(areaType, rng)
 	local randomSource = typeof(rng) == "Random" and rng or Random.new()
 	local minigame = BurglaryConfig.Minigame
+	local normalizedArea = BurglaryConfig.normalizeAreaType(areaType)
+	local zoneDef = minigame.greenSizeByArea[normalizedArea] or minigame.greenSizeByArea.low
+	local greenMinSize = math.max(0.04, zoneDef and zoneDef.min or 0.14)
+	local greenMaxSize = math.max(greenMinSize, zoneDef and zoneDef.max or greenMinSize)
 
-	local greenSize = randomSource:NextNumber(minigame.greenMinSize, minigame.greenMaxSize)
+	local greenSize = randomSource:NextNumber(greenMinSize, greenMaxSize)
 	local greenHalf = greenSize * 0.5
 	local greenCenter = randomSource:NextNumber(greenHalf, 1 - greenHalf)
 
-	local yellowSize = greenSize * minigame.yellowRatio
+	local luckRatio = minigame.luckRatioByArea[normalizedArea] or minigame.luckRatioByArea.low or 0.35
+	local yellowSize = greenSize * luckRatio
 	local yellowHalf = yellowSize * 0.5
-	local offsetRange = math.max(0, greenHalf - yellowHalf)
-	local yellowCenter = greenCenter + randomSource:NextNumber(-offsetRange, offsetRange)
-	yellowCenter = math.clamp(yellowCenter, yellowHalf, 1 - yellowHalf)
+	local yellowCenter = math.clamp(greenCenter, yellowHalf, 1 - yellowHalf)
 
 	return {
 		greenCenter = greenCenter,

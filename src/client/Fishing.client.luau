@@ -89,7 +89,7 @@ local maxBound = math.min(1, safeCenter + half) + ZONE_EPSILON
 return safePosition >= minBound and safePosition <= maxBound
 end
 
-local DEBUG_FISHING_PULL = true
+local DEBUG_FISHING_PULL = false
 
 local function debugPull(...)
 if not DEBUG_FISHING_PULL then
@@ -195,7 +195,6 @@ end
 if claimButton then
 local function onClaimClicked()
 if not claimWindowOpen then
-debugPull("Claim click ignored", "claimWindowOpen=false")
 return
 end
 claimWindowOpen = false
