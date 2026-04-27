@@ -25,6 +25,7 @@ local BANDAGE_HEAL_AMOUNT = 50
 local BANDAGE_ITEM_ID = "bandage"
 local BODY_ARMOR_ITEM_ID = "bodyarmor"
 local MAX_DROP_STACK = 10
+local MAX_EQUIPPED_TOOL_SLOTS = 4
 local SAFE_TAG = "Safe"
 local SAFE_TEST_TAG = "TestSafe"
 local TEST_SAFE_OWNER_USER_ID = BurglaryConfig["TEST_SAFE_OWNER_USER_ID"] or 123456789
@@ -33,6 +34,7 @@ local SAFE_ACCESS_SECONDS = 120
 local WEAPON_VENDOR_TAG = "WeaponVendor"
 local VENDOR_ACCESS_SECONDS = 120
 local DEBUG_WEAPON_VENDOR_FLOW = true
+local WEAPON_CASE_PUSH_DELAY_SECONDS = 6.5  -- delay inventory update until after roulette + close animation
 local REPAIR_TABLE_TAG = "RepairTable"
 local REPAIR_ACCESS_SECONDS = 120
 local PAWN_SHOP_TAG = "PawnShop"
@@ -282,6 +284,79 @@ local function getToolContainers(player)
 	return containers
 end
 
+local function resolveToolImageId(tool)
+	if not tool or not tool:IsA("Tool") then
+		return ""
+	end
+
+	if typeof(tool.TextureId) == "string" and tool.TextureId ~= "" then
+		return tool.TextureId
+	end
+
+	for _, descendant in ipairs(tool:GetDescendants()) do
+		if descendant:IsA("Decal") or descendant:IsA("Texture") then
+			if typeof(descendant.Texture) == "string" and descendant.Texture ~= "" then
+				return descendant.Texture
+			end
+		elseif descendant:IsA("SpecialMesh") then
+			if typeof(descendant.TextureId) == "string" and descendant.TextureId ~= "" then
+				return descendant.TextureId
+			end
+		end
+	end
+
+	return ""
+end
+
+local findToolByItemId -- forward declaration; assigned below
+local resolveToolTemplate -- forward declaration; assigned below
+
+local function getSnapshotItemImage(player, itemId)
+	local liveTool = findToolByItemId(player, itemId)
+	local liveImage = resolveToolImageId(liveTool)
+	if liveImage ~= "" then
+		return liveImage
+	end
+
+	local template = resolveToolTemplate(itemId)
+	local templateImage = resolveToolImageId(template)
+	if templateImage ~= "" then
+		return templateImage
+	end
+
+	return ""
+end
+
+local function countEquippedInventoryTools(player)
+	local count = 0
+	for _, container in ipairs(getToolContainers(player)) do
+		for _, child in ipairs(container:GetChildren()) do
+			if child:IsA("Tool") then
+				local itemId = inferItemIdFromTool(child)
+				if itemId and InventoryConfig.isValidItem(itemId) then
+					count += 1
+				end
+			end
+		end
+	end
+	return count
+end
+
+local function getEquippedItemMap(player)
+	local equipped = {}
+	for _, container in ipairs(getToolContainers(player)) do
+		for _, child in ipairs(container:GetChildren()) do
+			if child:IsA("Tool") then
+				local itemId = inferItemIdFromTool(child)
+				if itemId and InventoryConfig.isValidItem(itemId) then
+					equipped[itemId] = true
+				end
+			end
+		end
+	end
+	return equipped
+end
+
 local function clampWeaponDurability(itemId, durability, maxDurability)
 	local maxDur = maxDurability
 	if typeof(maxDur) ~= "number" or maxDur <= 0 then
@@ -364,7 +439,7 @@ local function serializeWeaponMetaFromPlayer(player)
 	return output
 end
 
-local function findToolByItemId(player, itemId)
+findToolByItemId = function(player, itemId)
 	for _, container in ipairs(getToolContainers(player)) do
 		for _, child in ipairs(container:GetChildren()) do
 			if child:IsA("Tool") and inferItemIdFromTool(child) == itemId then
@@ -390,7 +465,7 @@ local function playerHasToolItemId(player, requiredItemId)
 	return false
 end
 
-local resolveToolTemplate -- forward declaration; assigned below
+-- resolveToolTemplate forward-declared above
 
 local function getCarriedMapFromTools(player)
 	local carried = {}
@@ -953,13 +1028,16 @@ local function cacheToolTemplate(itemId, tool)
 	runtimeToolTemplatesByItemId[itemId] = cloned
 end
 
-local function giveToolItem(player, itemId, amount, weaponMeta)
+local function giveToolItem(player, itemId, amount, weaponMeta, skipCarryCapacityCheck)
 	local backpack = player:FindFirstChildOfClass("Backpack") or player:WaitForChild("Backpack", 10)
 	if not backpack then
 		return 0
 	end
 
-	local requestAmount = math.min(clampAmountForItem(itemId, amount), availableCarryAmountForItem(player, getState(player), itemId))
+	local requestAmount = clampAmountForItem(itemId, amount)
+	if not skipCarryCapacityCheck then
+		requestAmount = math.min(requestAmount, availableCarryAmountForItem(player, getState(player), itemId))
+	end
 	if requestAmount <= 0 then
 		return 0
 	end
@@ -985,6 +1063,10 @@ local function giveToolItem(player, itemId, amount, weaponMeta)
 
 	local giveAmount = requestAmount - granted
 	if giveAmount <= 0 then
+		return granted
+	end
+
+	if countEquippedInventoryTools(player) >= MAX_EQUIPPED_TOOL_SLOTS then
 		return granted
 	end
 
@@ -1064,7 +1146,15 @@ local function addCarriedItem(player, itemId, amount)
 
 	if itemUsesToolRepresentation(itemId) then
 		local stateMeta = state.weaponMeta and state.weaponMeta[itemId] or nil
-		return giveToolItem(player, itemId, addAmount, stateMeta)
+		local granted = giveToolItem(player, itemId, addAmount, stateMeta)
+		local remaining = addAmount - granted
+		if remaining > 0 then
+			granted += addStateCarriedItems(state, itemId, remaining)
+		end
+		if granted > 0 then
+			markDirty(player)
+		end
+		return granted
 	end
 
 	local granted = addStateCarriedItems(state, itemId, addAmount)
@@ -1150,15 +1240,38 @@ local function getSnapshot(player)
 	if not state then
 		return defaultData()
 	end
+	local carried = getCombinedCarriedMap(player, state)
 	local weaponMeta = shallowCopyMap(state.weaponMeta)
 	for itemId, meta in pairs(serializeWeaponMetaFromPlayer(player)) do
 		weaponMeta[itemId] = meta
 	end
 	state.weaponMeta = weaponMeta
+	local equippedMap = getEquippedItemMap(player)
+	local equippedCount = countEquippedInventoryTools(player)
+	local itemImages = {}
+	for itemId, amount in pairs(carried) do
+		if amount > 0 then
+			local imageId = getSnapshotItemImage(player, itemId)
+			if imageId ~= "" then
+				itemImages[itemId] = imageId
+			end
+		end
+	end
+	for itemId, isEquipped in pairs(equippedMap) do
+		if isEquipped and not itemImages[itemId] then
+			local imageId = getSnapshotItemImage(player, itemId)
+			if imageId ~= "" then
+				itemImages[itemId] = imageId
+			end
+		end
+	end
 	return {
-		carried = getCombinedCarriedMap(player, state),
+		carried = carried,
 		safe = shallowCopyMap(state.safe),
 		weaponMeta = shallowCopyMap(weaponMeta),
+		equipped = equippedMap,
+		equippedCount = equippedCount,
+		itemImages = itemImages,
 	}
 end
 
@@ -1337,15 +1450,27 @@ local function getFreshWeaponMeta(itemId)
 	}
 end
 
-local function grantWeaponCaseReward(player, caseId)
+local function rollWeaponCaseRewardItem(caseId)
+	local rewardItemId = InventoryConfig.rollWeaponCaseReward(caseId, Random.new())
+	if typeof(rewardItemId) ~= "string" or not InventoryConfig.isValidItem(rewardItemId) then
+		return nil, "Weapon case reward table is invalid"
+	end
+	return rewardItemId, nil
+end
+
+local function grantWeaponCaseReward(player, caseId, fixedRewardItemId)
 	local state = getState(player)
 	if not state then
 		return false, nil, nil, "Inventory state unavailable"
 	end
 
-	local rewardItemId = InventoryConfig.rollWeaponCaseReward(caseId, Random.new())
+	local rewardItemId = fixedRewardItemId
 	if typeof(rewardItemId) ~= "string" or not InventoryConfig.isValidItem(rewardItemId) then
-		return false, nil, nil, "Weapon case reward table is invalid"
+		local rollError = nil
+		rewardItemId, rollError = rollWeaponCaseRewardItem(caseId)
+		if not rewardItemId then
+			return false, nil, nil, rollError or "Weapon case reward table is invalid"
+		end
 	end
 
 	local rewardMeta = nil
@@ -1353,24 +1478,21 @@ local function grantWeaponCaseReward(player, caseId)
 		rewardMeta = getFreshWeaponMeta(rewardItemId)
 	end
 
-	local granted = 0
+	-- Pre-store meta so addCarriedItem picks it up when falling back to state.carried
 	if rewardMeta then
-		granted = giveToolItem(player, rewardItemId, 1, rewardMeta)
-	else
-		granted = addCarriedItem(player, rewardItemId, 1)
+		state.weaponMeta[rewardItemId] = rewardMeta
 	end
 
+	-- addCarriedItem tries tool slot first; if full it stores in state.carried
+	local granted = addCarriedItem(player, rewardItemId, 1)
+
 	if granted > 0 then
-		pushUpdate(player)
+		markDirty(player)
 		return true, rewardItemId, "inventory"
 	end
 
 	state.safe[rewardItemId] = (state.safe[rewardItemId] or 0) + 1
-	if rewardMeta then
-		state.weaponMeta[rewardItemId] = rewardMeta
-	end
 	markDirty(player)
-	pushUpdate(player)
 	return true, rewardItemId, "safe"
 end
 
@@ -1418,15 +1540,33 @@ local function buyWeaponCaseWithWallet(player, caseId)
 		return
 	end
 
-	local success, rewardItemId, destination, errorMessage = grantWeaponCaseReward(player, caseId)
-	if not success then
+	local rewardItemId, rollError = rollWeaponCaseRewardItem(caseId)
+	if not rewardItemId then
 		MoneyService.AddMoney(player, spent)
-		sendNotice(player, errorMessage or "Weapon case purchase failed")
+		sendNotice(player, rollError or "Weapon case purchase failed")
 		return
 	end
 
-	sendWeaponCaseRewardNotice(player, caseId, rewardItemId, destination, string.format("opened for $%d", cost))
-	fireWeaponCasePurchased(player, caseId, rewardItemId, destination)
+	-- Fire winner immediately so the client can animate to the landed item,
+	-- then grant the actual reward after the roulette completes.
+	fireWeaponCasePurchased(player, caseId, rewardItemId, "pending")
+	task.delay(WEAPON_CASE_PUSH_DELAY_SECONDS, function()
+		if not player or not player.Parent then
+			return
+		end
+
+		local success, _, destination, errorMessage = grantWeaponCaseReward(player, caseId, rewardItemId)
+		if not success then
+			MoneyService.AddMoney(player, spent)
+			sendNotice(player, errorMessage or "Weapon case purchase failed")
+			logWeaponVendor(string.format("Delayed reward grant failed for %s case=%s item=%s error=%s", player.Name, caseId, rewardItemId, tostring(errorMessage)))
+			return
+		end
+
+		sendWeaponCaseRewardNotice(player, caseId, rewardItemId, destination, string.format("opened for $%d", cost))
+		logWeaponVendor(string.format("Delayed reward granted for %s case=%s item=%s destination=%s", player.Name, caseId, rewardItemId, destination))
+		pushUpdate(player)
+	end)
 end
 
 local function rebuildWeaponCaseProductMap()
@@ -1460,6 +1600,11 @@ local function processWeaponCaseReceipt(receiptInfo)
 
 	sendWeaponCaseRewardNotice(player, caseId, rewardItemId, destination, "opened through Robux")
 	fireWeaponCasePurchased(player, caseId, rewardItemId, destination)
+	task.delay(WEAPON_CASE_PUSH_DELAY_SECONDS, function()
+		if player and player.Parent then
+			pushUpdate(player)
+		end
+	end)
 	return Enum.ProductPurchaseDecision.PurchaseGranted
 end
 
@@ -2032,7 +2177,7 @@ local function ensureVendorPrompt(vendorInstance)
 	prompt.ObjectText = "Weapon Vendor"
 	prompt.KeyboardKeyCode = Enum.KeyCode.E
 	prompt.GamepadKeyCode = Enum.KeyCode.ButtonX
-	prompt.HoldDuration = 1
+	prompt.HoldDuration = 0
 	prompt.MaxActivationDistance = 10
 	prompt.RequiresLineOfSight = false
 	prompt.Style = Enum.ProximityPromptStyle.Default
@@ -2889,6 +3034,75 @@ local function handleAction(player, payload)
 		if removed > 0 then
 			pushUpdate(player)
 		end
+		return
+	end
+
+	if action == "EquipItem" then
+		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+			sendNotice(player, "Invalid item")
+			return
+		end
+		if not itemUsesToolRepresentation(itemId) then
+			sendNotice(player, "That item cannot be equipped")
+			return
+		end
+
+		amount = clampAmountForItem(itemId, payload.amount or 1)
+		local availableInState = clampAmountForItem(itemId, state.carried[itemId] or 0)
+		if availableInState <= 0 then
+			sendNotice(player, "Item is already equipped")
+			return
+		end
+
+		if countEquippedInventoryTools(player) >= MAX_EQUIPPED_TOOL_SLOTS then
+			sendNotice(player, string.format("Only %d items can be equipped. Unequip one first.", MAX_EQUIPPED_TOOL_SLOTS))
+			return
+		end
+
+		local equipAmount = math.min(amount, availableInState)
+		local granted = giveToolItem(player, itemId, equipAmount, state.weaponMeta and state.weaponMeta[itemId] or nil, true)
+		if granted <= 0 then
+			sendNotice(player, "Could not equip item")
+			return
+		end
+
+		local remainingState = availableInState - granted
+		if remainingState > 0 then
+			state.carried[itemId] = remainingState
+		else
+			state.carried[itemId] = nil
+		end
+		markDirty(player)
+		pushUpdate(player)
+		sendNotice(player, string.format("Equipped %s", InventoryConfig.getDisplayName(itemId)))
+		return
+	end
+
+	if action == "UnequipItem" then
+		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+			sendNotice(player, "Invalid item")
+			return
+		end
+		if not itemUsesToolRepresentation(itemId) then
+			sendNotice(player, "That item cannot be unequipped")
+			return
+		end
+
+		amount = clampAmountForItem(itemId, payload.amount or 1)
+		local removed = removeToolItems(player, itemId, amount)
+		if removed <= 0 then
+			sendNotice(player, "Item is not equipped")
+			return
+		end
+
+		local added = addStateCarriedItems(state, itemId, removed)
+		if added < removed then
+			giveToolItem(player, itemId, removed - added, state.weaponMeta and state.weaponMeta[itemId] or nil)
+		end
+
+		markDirty(player)
+		pushUpdate(player)
+		sendNotice(player, string.format("Unequipped %s", InventoryConfig.getDisplayName(itemId)))
 		return
 	end
 

@@ -15,6 +15,7 @@
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService  = game:GetService("UserInputService")
+local CollectionService = game:GetService("CollectionService")
 
 print("[Cellphone] Script started")
 
@@ -241,12 +242,92 @@ task.spawn(function()
 	-- ── PhoneTrigger (GUIHUD > Frame > PhoneTrigger) ────────────────────────
 	local guiHud       = playerGui:WaitForChild("GUIHUD")
 	local hudFrame     = guiHud:WaitForChild("Frame")
+	local startMenu    = hudFrame:FindFirstChild("StartMenu")
+	local startMenuBtn = hudFrame:FindFirstChild("StartMenuButton")
 	local phoneTrigger = hudFrame:WaitForChild("PhoneTrigger")
 	print(string.format("[Cellphone] PhoneTrigger found: %s  ClassName=%s  Visible=%s", phoneTrigger:GetFullName(), phoneTrigger.ClassName, tostring(phoneTrigger.Visible)))
 	phoneTrigger.MouseButton1Click:Connect(function()
 		print("[Cellphone] PhoneTrigger clicked!")
 		fireAction("ToggleOpen")
 	end)
+
+	if startMenu and startMenu:IsA("GuiObject") and startMenuBtn and (startMenuBtn:IsA("TextButton") or startMenuBtn:IsA("ImageButton")) then
+		startMenuBtn.MouseButton1Click:Connect(function()
+			startMenu.Visible = not startMenu.Visible
+			print(string.format("[GUIHUD] StartMenu toggled: %s", tostring(startMenu.Visible)))
+		end)
+	else
+		warn("[GUIHUD] StartMenu or StartMenuButton not found under GUIHUD.Frame")
+	end
+
+	local function resolveInventoryGui()
+		for _, tagged in ipairs(CollectionService:GetTagged("Inventory")) do
+			if tagged:IsDescendantOf(playerGui) and (tagged:IsA("ScreenGui") or tagged:IsA("Frame")) then
+				return tagged
+			end
+		end
+
+		local named = playerGui:FindFirstChild("Inventory", true)
+		if named and (named:IsA("ScreenGui") or named:IsA("Frame")) then
+			return named
+		end
+
+		return nil
+	end
+
+	local function setInventoryItemsHome(inventoryGui)
+		if not inventoryGui then
+			return
+		end
+
+		if inventoryGui:IsA("ScreenGui") then
+			inventoryGui.Enabled = true
+		elseif inventoryGui:IsA("GuiObject") then
+			inventoryGui.Visible = true
+		end
+
+		local frame = inventoryGui:FindFirstChild("Frame")
+		local roots = { inventoryGui }
+		if frame then
+			table.insert(roots, frame)
+		end
+
+		for _, root in ipairs(roots) do
+			local itemsPanel = root:FindFirstChild("Items")
+			if itemsPanel and itemsPanel:IsA("GuiObject") then
+				itemsPanel.Visible = true
+			end
+
+			local vehiclesPanel = root:FindFirstChild("Vehicles")
+			if vehiclesPanel and vehiclesPanel:IsA("GuiObject") then
+				vehiclesPanel.Visible = false
+			end
+
+			local focusPanel = root:FindFirstChild("ItemFocus")
+			if focusPanel and focusPanel:IsA("GuiObject") then
+				focusPanel.Visible = false
+			end
+		end
+	end
+
+	if startMenu and startMenu:IsA("GuiObject") then
+		local itemsButton = startMenu:FindFirstChild("Items")
+		if itemsButton and (itemsButton:IsA("TextButton") or itemsButton:IsA("ImageButton")) then
+			itemsButton.MouseButton1Click:Connect(function()
+				local inventoryGui = resolveInventoryGui()
+				if not inventoryGui then
+					warn("[GUIHUD] Inventory GUI not found (tag/name = Inventory)")
+					return
+				end
+
+				setInventoryItemsHome(inventoryGui)
+				startMenu.Visible = false
+				print("[GUIHUD] Items button opened Inventory on Items home")
+			end)
+		else
+			warn("[GUIHUD] Items button not found under StartMenu")
+		end
+	end
 
 	-- ── App icon buttons (PhoneGUI > Frame > PhoneModel > Frame) ─────────────
 	local rootFrame  = phoneGui:WaitForChild("Frame")
