@@ -28,6 +28,14 @@ if not ok_req then
 end
 print("[Cellphone] PhoneRemotes loaded, FolderName =", PhoneRemotes.FolderName)
 
+local ok_job, JobRemotes = pcall(function()
+	return require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("JobRemotes"))
+end)
+if not ok_job then
+	warn("[Cellphone] Failed to require JobRemotes:", JobRemotes)
+	return
+end
+
 local APP_BUTTON_MAP = {
 	Contacts  = "contacts",
 	Messenger = "messenger",
@@ -62,6 +70,13 @@ local updatedRemote     = remoteFolder:WaitForChild(PhoneRemotes.Updated)
 local noticeRemote      = remoteFolder:WaitForChild(PhoneRemotes.Notice)
 print("[Cellphone] All remotes ready")
 
+local jobRemoteFolder = ReplicatedStorage:WaitForChild(JobRemotes.FolderName, 10)
+if not jobRemoteFolder then
+	warn("[Cellphone] Job remote folder never appeared in ReplicatedStorage")
+	return
+end
+local jobActionRemote = jobRemoteFolder:WaitForChild(JobRemotes.Action)
+
 local currentSnapshot = nil
 local phoneGui        = nil  -- set once PhoneGUI is found below
 local phoneRootFrame  = nil
@@ -70,6 +85,7 @@ local phoneAppGrid    = nil
 local appHistoryStack = {}
 local lastKnownActiveApp = "home"
 local taggedButtonConnections = setmetatable({}, { __mode = "k" })
+local jobsGuiResetters = setmetatable({}, { __mode = "k" })
 
 local function setGuiObjectVisible(instance, visible)
 	if instance and instance:IsA("GuiObject") then
@@ -541,6 +557,365 @@ task.spawn(function()
 			warn("[GUIHUD] Items button not found under StartMenu")
 		end
 	end
+
+	local function resolveFirstTaggedGui(tagName)
+		for _, tagged in ipairs(CollectionService:GetTagged(tagName)) do
+			if tagged:IsDescendantOf(playerGui) and (tagged:IsA("ScreenGui") or tagged:IsA("GuiObject")) then
+				return tagged
+			end
+		end
+		return nil
+	end
+
+	local function openTaggedGui(tagName)
+		local targetGui = resolveFirstTaggedGui(tagName)
+		if not targetGui then
+			warn(string.format("[GUIHUD] Target GUI not found (tag = %s)", tagName))
+			return nil
+		end
+
+		if targetGui:IsA("ScreenGui") then
+			targetGui.Enabled = true
+		elseif targetGui:IsA("GuiObject") then
+			targetGui.Visible = true
+		end
+
+		return targetGui
+	end
+
+	local function bindTaggedGuiOpen(buttonTag, guiTag, onOpen)
+		local function connectIfValid(instance)
+			if not instance:IsDescendantOf(playerGui) then
+				return
+			end
+			connectTaggedButton(instance, function()
+				local openedGui = openTaggedGui(guiTag)
+				if openedGui and onOpen then
+					onOpen(openedGui)
+				end
+				if startMenu and startMenu:IsA("GuiObject") then
+					startMenu.Visible = false
+				end
+				print(string.format("[GUIHUD] Opened GUI tag '%s' via button tag '%s'", guiTag, buttonTag))
+			end)
+		end
+
+		for _, tagged in ipairs(CollectionService:GetTagged(buttonTag)) do
+			connectIfValid(tagged)
+		end
+
+		CollectionService:GetInstanceAddedSignal(buttonTag):Connect(function(instance)
+			connectIfValid(instance)
+		end)
+	end
+
+	local function findFirstDescendantByName(root, childName)
+		for _, descendant in ipairs(root:GetDescendants()) do
+			if descendant.Name == childName then
+				return descendant
+			end
+		end
+		return nil
+	end
+
+	local function setupJobsGuiFlow(jobsGui)
+		if not jobsGui then
+			return
+		end
+
+		local existingReset = jobsGuiResetters[jobsGui]
+		if existingReset then
+			existingReset()
+			return
+		end
+
+		local selectionFrame = findFirstDescendantByName(jobsGui, "Job Selection")
+		local confirmFrame = findFirstDescendantByName(jobsGui, "Confirm Job")
+		if not selectionFrame or not confirmFrame or not selectionFrame:IsA("GuiObject") or not confirmFrame:IsA("GuiObject") then
+			warn("[JobsGUI] Missing 'Job Selection' or 'Confirm Job' frame")
+			return
+		end
+
+		local confirmTitle = findFirstDescendantByName(confirmFrame, "Title")
+		if not (confirmTitle and confirmTitle:IsA("TextLabel")) then
+			confirmTitle = nil
+		end
+
+		local jobButtonNameToId = {
+			Fishing = "fishing",
+			Thief = "burglary",
+			Hacking = "hacking",
+		}
+		local jobIdToConfirmName = {
+			fishing = "Fishing",
+			burglary = "Thief",
+			hacking = "Hacking",
+		}
+		local jobIdToNpcTag = {
+			fishing = "FishingJobGiver",
+			burglary = "ThiefJobGiver",
+			hacking = "HackingJobGiver",
+		}
+		local selectedJobId = nil
+		local pendingNpcJobId = nil
+		local confirmMode = "menu"
+		local promptConnections = setmetatable({}, { __mode = "k" })
+		local guideBeam = nil
+		local guideFromAttachment = nil
+		local guideToAttachment = nil
+
+		local function findBasePartInInstance(instance)
+			if not instance then
+				return nil
+			end
+			if instance:IsA("BasePart") then
+				return instance
+			end
+			if instance:IsA("Model") then
+				if instance.PrimaryPart then
+					return instance.PrimaryPart
+				end
+				return instance:FindFirstChildWhichIsA("BasePart", true)
+			end
+			return instance:FindFirstChildWhichIsA("BasePart", true)
+		end
+
+		local function clearGuideLine()
+			if guideBeam then
+				guideBeam:Destroy()
+				guideBeam = nil
+			end
+			if guideFromAttachment then
+				guideFromAttachment:Destroy()
+				guideFromAttachment = nil
+			end
+			if guideToAttachment then
+				guideToAttachment:Destroy()
+				guideToAttachment = nil
+			end
+		end
+
+		local function resolveJobGiverPart(jobId)
+			local tagName = jobIdToNpcTag[jobId]
+			if not tagName then
+				return nil
+			end
+
+			for _, tagged in ipairs(CollectionService:GetTagged(tagName)) do
+				if tagged:IsDescendantOf(workspace) then
+					local basePart = findBasePartInInstance(tagged)
+					if basePart then
+						return basePart
+					end
+				end
+			end
+
+			return nil
+		end
+
+		local function createGuideLineToPart(targetPart)
+			clearGuideLine()
+			if not targetPart then
+				return
+			end
+
+			local character = localPlayer.Character or localPlayer.CharacterAdded:Wait()
+			local rootPart = character and character:FindFirstChild("HumanoidRootPart")
+			if not rootPart or not rootPart:IsA("BasePart") then
+				warn("[JobsGUI] Cannot create guide line: missing HumanoidRootPart")
+				return
+			end
+
+			guideFromAttachment = Instance.new("Attachment")
+			guideFromAttachment.Name = "JobGuideFromAttachment"
+			guideFromAttachment.Parent = rootPart
+
+			guideToAttachment = Instance.new("Attachment")
+			guideToAttachment.Name = "JobGuideToAttachment"
+			guideToAttachment.Parent = targetPart
+
+			guideBeam = Instance.new("Beam")
+			guideBeam.Name = "JobGuideBeam"
+			guideBeam.Attachment0 = guideFromAttachment
+			guideBeam.Attachment1 = guideToAttachment
+			guideBeam.Width0 = 0.18
+			guideBeam.Width1 = 0.18
+			guideBeam.FaceCamera = true
+			guideBeam.LightEmission = 1
+			guideBeam.Transparency = NumberSequence.new(0.1)
+			guideBeam.Color = ColorSequence.new(Color3.fromRGB(255, 214, 102))
+			guideBeam.Parent = rootPart
+		end
+
+		local confirmJobButtons = {}
+		for _, confirmName in pairs(jobIdToConfirmName) do
+			local candidate = findFirstDescendantByName(confirmFrame, confirmName)
+			if candidate and candidate:IsA("GuiObject") then
+				confirmJobButtons[confirmName] = candidate
+			end
+		end
+
+		local function showOnlySelectedInConfirm(jobId)
+			local showName = jobIdToConfirmName[jobId]
+			for confirmName, guiObject in pairs(confirmJobButtons) do
+				guiObject.Visible = (confirmName == showName)
+			end
+
+			if confirmTitle then
+				if showName then
+					confirmTitle.Text = string.format("Confirm %s Job", showName)
+				else
+					confirmTitle.Text = "Confirm Job"
+				end
+			end
+		end
+
+		local function showJobSelection()
+			selectionFrame.Visible = true
+			confirmFrame.Visible = false
+			selectedJobId = nil
+			confirmMode = "menu"
+			showOnlySelectedInConfirm(nil)
+		end
+
+		local function showConfirmFor(jobId, mode)
+			selectedJobId = jobId
+			if mode then
+				confirmMode = mode
+			end
+			selectionFrame.Visible = false
+			confirmFrame.Visible = true
+			showOnlySelectedInConfirm(jobId)
+		end
+
+		local function openNpcConfirmFor(jobId)
+			if pendingNpcJobId and pendingNpcJobId ~= jobId then
+				print(string.format("[JobsGUI] Prompt switched pending job from '%s' to '%s'", tostring(pendingNpcJobId), tostring(jobId)))
+			end
+
+			pendingNpcJobId = jobId
+			selectedJobId = jobId
+
+			setGuiVisible(jobsGui, true)
+			showConfirmFor(jobId, "npc")
+		end
+
+		local function ensureJobGiverPrompt(instance, jobId)
+			local giverPart = findBasePartInInstance(instance)
+			if not giverPart then
+				return
+			end
+
+			local prompt = giverPart:FindFirstChild("JobChangePrompt")
+			if not (prompt and prompt:IsA("ProximityPrompt")) then
+				prompt = Instance.new("ProximityPrompt")
+				prompt.Name = "JobChangePrompt"
+				prompt.HoldDuration = 0
+				prompt.MaxActivationDistance = 10
+				prompt.RequiresLineOfSight = false
+				prompt.Parent = giverPart
+			end
+
+			local displayName = jobIdToConfirmName[jobId] or jobId
+			prompt.ActionText = string.format("Confirm %s Job", displayName)
+			prompt.ObjectText = "Job Giver"
+
+			if not promptConnections[prompt] then
+				promptConnections[prompt] = prompt.Triggered:Connect(function(triggeringPlayer)
+					if triggeringPlayer and triggeringPlayer ~= localPlayer then
+						return
+					end
+					openNpcConfirmFor(jobId)
+				end)
+			end
+		end
+
+		for jobId, tagName in pairs(jobIdToNpcTag) do
+			for _, tagged in ipairs(CollectionService:GetTagged(tagName)) do
+				if tagged:IsDescendantOf(workspace) then
+					ensureJobGiverPrompt(tagged, jobId)
+				end
+			end
+
+			CollectionService:GetInstanceAddedSignal(tagName):Connect(function(instance)
+				if instance:IsDescendantOf(workspace) then
+					ensureJobGiverPrompt(instance, jobId)
+				end
+			end)
+		end
+
+		for buttonName, jobId in pairs(jobButtonNameToId) do
+			local selectButton = findFirstDescendantByName(selectionFrame, buttonName)
+			if selectButton and selectButton:IsA("GuiObject") then
+				local capturedJobId = jobId
+				connectTaggedButton(selectButton, function()
+					showConfirmFor(capturedJobId, "menu")
+				end)
+			end
+		end
+
+		local yesButton = findFirstDescendantByName(confirmFrame, "Yes")
+		if yesButton and yesButton:IsA("GuiObject") then
+			connectTaggedButton(yesButton, function()
+				if not selectedJobId then
+					warn("[JobsGUI] No job selected for confirmation")
+					return
+				end
+
+				if confirmMode == "npc" then
+					jobActionRemote:FireServer({
+						action = "PlayerSetActiveJob",
+						jobId = selectedJobId,
+					})
+					print(string.format("[JobsGUI] Final confirm complete: %s", selectedJobId))
+					pendingNpcJobId = nil
+					clearGuideLine()
+					setGuiVisible(jobsGui, false)
+					showJobSelection()
+					return
+				end
+
+				pendingNpcJobId = selectedJobId
+				local targetPart = resolveJobGiverPart(selectedJobId)
+				if targetPart then
+					createGuideLineToPart(targetPart)
+					print(string.format("[JobsGUI] Pending job '%s' - follow guide line to NPC", selectedJobId))
+				else
+					warn(string.format("[JobsGUI] No NPC found for selected job '%s'", selectedJobId))
+				end
+				setGuiVisible(jobsGui, false)
+				showJobSelection()
+			end)
+		end
+
+		local noButton = findFirstDescendantByName(confirmFrame, "No")
+		if noButton and noButton:IsA("GuiObject") then
+			connectTaggedButton(noButton, function()
+				showJobSelection()
+			end)
+		end
+
+		local selectionCloseButton = findFirstDescendantByName(selectionFrame, "CloseButton")
+		if selectionCloseButton and selectionCloseButton:IsA("GuiObject") then
+			connectTaggedButton(selectionCloseButton, function()
+				setGuiVisible(jobsGui, false)
+				showJobSelection()
+			end)
+		end
+
+		local confirmCloseButton = findFirstDescendantByName(confirmFrame, "CloseButton")
+		if confirmCloseButton and confirmCloseButton:IsA("GuiObject") then
+			connectTaggedButton(confirmCloseButton, function()
+				setGuiVisible(jobsGui, false)
+				showJobSelection()
+			end)
+		end
+
+		jobsGuiResetters[jobsGui] = showJobSelection
+		showJobSelection()
+	end
+
+	bindTaggedGuiOpen("JobsButton", "JobsGUI", setupJobsGuiFlow)
 
 	-- ── App icon buttons (PhoneGUI > Frame > PhoneModel > Frame) ─────────────
 	local rootFrame  = phoneGui:WaitForChild("Frame")

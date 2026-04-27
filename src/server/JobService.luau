@@ -145,8 +145,27 @@ end
 -- ── Action handler ───────────────────────────────────────────────────────────
 
 local function handleAction(sender, payload)
-	if not RunService:IsStudio() and not AdminConfig.isAdmin(sender.UserId) then return end
 	if typeof(payload) ~= "table" then return end
+
+	local action = payload.action
+	if action == "PlayerSetActiveJob" then
+		local data = playerData[sender]
+		if not data then
+			return
+		end
+
+		local requestedJobId = typeof(payload.jobId) == "string" and payload.jobId or data.activeJobId
+		if not JobConfig.isValidJob(requestedJobId) then
+			requestedJobId = data.activeJobId
+		end
+
+		data.activeJobId = requestedJobId
+		isDirty[sender] = true
+		fireUpdated(sender)
+		return
+	end
+
+	if not RunService:IsStudio() and not AdminConfig.isAdmin(sender.UserId) then return end
 
 	local targetName = typeof(payload.targetName) == "string" and payload.targetName or "me"
 	local target = resolveTarget(sender, targetName)
@@ -154,7 +173,6 @@ local function handleAction(sender, payload)
 	local data = playerData[target]
 	if not data then return end
 
-	local action = payload.action
 	local jobId = typeof(payload.jobId) == "string" and payload.jobId or data.activeJobId
 	if not JobConfig.isValidJob(jobId) then
 		jobId = data.activeJobId
