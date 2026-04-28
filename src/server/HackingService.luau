@@ -8,6 +8,7 @@ local JobConfig = require(ReplicatedStorage.Shared.JobConfig)
 local InventoryService = require(script.Parent.InventoryService)
 local MoneyService = require(script.Parent.MoneyService)
 local JobService = require(script.Parent.JobService)
+local QuestService = require(script.Parent.QuestService)
 
 local HackingService = {}
 
@@ -418,6 +419,7 @@ local function handleAction(player, payload)
 			if pending.xp and pending.xp > 0 then
 				JobService.AddXp(player, "hacking", pending.xp)
 			end
+			QuestService.NotifyObjectiveEvent(player, "atm_hacked")
 			InventoryService.SendNotice(player, string.format("Hack reward claimed: +$%d (+%d XP)", pending.money or 0, pending.xp or 0))
 			clearPendingReward(player)
 		end
@@ -534,6 +536,16 @@ function HackingService.Init()
 	actionRemote.OnServerEvent:Connect(handleAction)
 
 	Players.PlayerRemoving:Connect(function(player)
+		local pending = pendingRewardByUserId[player.UserId]
+		if pending then
+			QuestService.EnqueueRecoveryClaim(player, {
+				title = "Recovered Hack Reward",
+				description = string.format("Claim your unclaimed hacking reward (+$%d, +%d XP).", pending.money or 0, pending.xp or 0),
+				money = pending.money or 0,
+				xp = pending.xp or 0,
+				xpJobId = "hacking",
+			})
+		end
 		clearSession(player)
 		clearPendingReward(player)
 	end)

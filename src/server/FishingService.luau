@@ -8,6 +8,7 @@ local FishingRemotes = require(ReplicatedStorage.Shared.FishingRemotes)
 local InventoryConfig = require(ReplicatedStorage.Shared.InventoryConfig)
 local InventoryService = require(script.Parent.InventoryService)
 local JobService = require(script.Parent.JobService)
+local QuestService = require(script.Parent.QuestService)
 
 local FishingService = {}
 
@@ -457,6 +458,12 @@ local function onClaim(player)
 	end
 
 	JobService.AddXp(player, "fishing", FishingConfig.CATCH_XP)
+	local fishMeta = FishingConfig.FishByItemId[session.pendingReward.fishItemId]
+	QuestService.NotifyObjectiveEvent(player, "fish_caught", {
+		fishItemId = session.pendingReward.fishItemId,
+		sizeId = session.pendingReward.sizeId,
+		rarity = fishMeta and fishMeta.rarity or nil,
+	})
 
 	sendUpdate(player, {
 		action = "CatchResolved",
@@ -590,6 +597,17 @@ function FishingService.Init()
 	end)
 
 	Players.PlayerRemoving:Connect(function(player)
+		local session = getSession(player)
+		if session and session.phase == "await_claim" and session.pendingReward then
+			QuestService.EnqueueRecoveryClaim(player, {
+				title = "Recovered Fishing Catch",
+				description = string.format("Claim your unclaimed catch: %s (%s) +%d XP.", session.pendingReward.fishName or "Fish", session.pendingReward.sizeLabel or "Unknown", FishingConfig.CATCH_XP),
+				itemId = session.pendingReward.fishItemId,
+				itemAmount = 1,
+				xp = FishingConfig.CATCH_XP,
+				xpJobId = "fishing",
+			})
+		end
 		clearSession(player)
 	end)
 

@@ -162,6 +162,11 @@ local function handleAction(sender, payload)
 		data.activeJobId = requestedJobId
 		isDirty[sender] = true
 		fireUpdated(sender)
+		-- Notify QuestService so locked quests re-evaluate their job requirement.
+		local ok, QuestService = pcall(function() return require(script.Parent.QuestService) end)
+		if ok then
+			QuestService.NotifyJobChanged(sender)
+		end
 		return
 	end
 

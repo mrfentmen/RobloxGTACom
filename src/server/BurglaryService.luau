@@ -10,6 +10,7 @@ local JobConfig = require(ReplicatedStorage.Shared.JobConfig)
 local InventoryService = require(script.Parent.InventoryService)
 local MoneyService = require(script.Parent.MoneyService)
 local JobService = require(script.Parent.JobService)
+local QuestService = require(script.Parent.QuestService)
 
 local BurglaryService = {}
 
@@ -700,6 +701,7 @@ local function handleAction(player, payload)
 			JobService.AddXp(player, pending.theftJobId or getTheftJobId(), pending.xp)
 		end
 
+		QuestService.NotifyObjectiveEvent(player, "house_robbed")
 		InventoryService.SendNotice(player, string.format("Steal reward claimed: +$%d (+%d XP)", pending.money or 0, pending.xp or 0))
 		sendUpdate(player, {
 			action = "Claimed",
@@ -921,6 +923,16 @@ local function ensurePickpocketNpcs()
 end
 
 local function cleanupPlayer(player)
+	local pending = pendingRewardByUserId[player.UserId]
+	if pending then
+		QuestService.EnqueueRecoveryClaim(player, {
+			title = "Recovered Thief Reward",
+			description = string.format("Claim your unclaimed burglary reward (+$%d, +%d XP).", pending.money or 0, pending.xp or 0),
+			money = pending.money or 0,
+			xp = pending.xp or 0,
+			xpJobId = pending.theftJobId or getTheftJobId(),
+		})
+	end
 	clearSession(player)
 	clearPendingReward(player)
 end

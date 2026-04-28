@@ -819,6 +819,7 @@ task.spawn(function()
 			local displayName = jobIdToConfirmName[jobId] or jobId
 			prompt.ActionText = string.format("Confirm %s Job", displayName)
 			prompt.ObjectText = "Job Giver"
+			prompt.Enabled = true
 
 			if not promptConnections[prompt] then
 				promptConnections[prompt] = prompt.Triggered:Connect(function(triggeringPlayer)
@@ -916,6 +917,17 @@ task.spawn(function()
 	end
 
 	bindTaggedGuiOpen("JobsButton", "JobsGUI", setupJobsGuiFlow)
+	for _, taggedJobsGui in ipairs(CollectionService:GetTagged("JobsGUI")) do
+		if taggedJobsGui:IsDescendantOf(playerGui) then
+			setupJobsGuiFlow(taggedJobsGui)
+		end
+	end
+	CollectionService:GetInstanceAddedSignal("JobsGUI"):Connect(function(taggedJobsGui)
+		if taggedJobsGui:IsDescendantOf(playerGui) then
+			setupJobsGuiFlow(taggedJobsGui)
+		end
+	end)
+	bindTaggedGuiOpen("QuestButton", "QuestGUI")
 
 	-- ── App icon buttons (PhoneGUI > Frame > PhoneModel > Frame) ─────────────
 	local rootFrame  = phoneGui:WaitForChild("Frame")
