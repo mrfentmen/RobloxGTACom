@@ -1466,6 +1466,7 @@ task.spawn(function()
 		end
 	end)
 	bindTaggedGuiOpen("QuestButton", "QuestGUI")
+	bindTaggedGuiOpen("SettingGUIButton", "SettingsGUI")
 
 	-- ── App icon buttons (PhoneGUI > Frame > PhoneModel > Frame) ─────────────
 	local rootFrame  = phoneGui:WaitForChild("Frame")
