@@ -12,6 +12,7 @@ local PropertyOwnershipService = require(script:WaitForChild("PropertyOwnershipS
 local WeaponCaseDebugService = require(script:WaitForChild("WeaponCaseDebugService"))
 local QuestService = require(script:WaitForChild("QuestService"))
 local CodeService = require(script:WaitForChild("CodeService"))
+local CarService = require(script:WaitForChild("CarService"))
 require(script:WaitForChild("AmmoManagerInit"))
 require(script:WaitForChild("AmmoPickup"))
 
@@ -29,3 +30,4 @@ HackingService.Init()
 WeaponCaseDebugService.Init()
 QuestService.Init()
 CodeService.Init()
+CarService.Init()

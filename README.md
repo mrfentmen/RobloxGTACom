@@ -23,6 +23,8 @@ For more help, check out [the Rojo documentation](https://rojo.space/docs).
 - Fishing mechanics setup: [docs/Fishing-Mechanics-Setup.md](docs/Fishing-Mechanics-Setup.md)
 - Hacking mechanics setup: [docs/Hacking-Mechanics-Setup.md](docs/Hacking-Mechanics-Setup.md)
 - Luck system overview: [docs/Luck-System.md](docs/Luck-System.md)
+- Phone system setup (apps, tags, messaging, settings, minimap): [docs/Phone-System-Setup.md](docs/Phone-System-Setup.md)
+- Vehicle CarService setup (tag-driven cars and fallback controller): [docs/Vehicle-CarService-Setup.md](docs/Vehicle-CarService-Setup.md)
 - Map builder tag checklist: [docs/Map-Builder-Tag-Checklist.md](docs/Map-Builder-Tag-Checklist.md)
 
 ## Inventory and Safe System

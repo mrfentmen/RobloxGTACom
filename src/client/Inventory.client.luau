@@ -18,6 +18,7 @@ local refs = {
 	frame = nil,
 	itemsPage = nil,
 	vehiclesPage = nil,
+	vehiclesList = nil,
 	itemFocus = nil,
 	itemsList = nil,
 	itemTemplate = nil,
@@ -78,12 +79,14 @@ local currentSnapshot = {
 	equipped = {},
 	equippedCount = 0,
 	itemImages = {},
+	ownedVehicles = {},
 }
 
 local selectedItemId = nil
 local selectedItemAmount = 0
 local itemsBlocker = nil
 local cachedToolImagesByItemId = {}
+local renderVehicles = nil
 
 local MAX_EQUIPPED_TOOL_SLOTS = 4
 
@@ -439,6 +442,9 @@ local function setVehiclesHome()
 	setItemsHomeInteractable(false)
 	hideBackButton()
 	ensureTopButtonsVisible()
+	if renderVehicles then
+		renderVehicles()
+	end
 end
 
 local function showItemFocus()
@@ -698,6 +704,7 @@ local function applySnapshot(snapshot)
 		equipped = typeof(snapshot.equipped) == "table" and snapshot.equipped or {},
 		equippedCount = typeof(snapshot.equippedCount) == "number" and snapshot.equippedCount or 0,
 		itemImages = typeof(snapshot.itemImages) == "table" and snapshot.itemImages or {},
+		ownedVehicles = typeof(snapshot.ownedVehicles) == "table" and snapshot.ownedVehicles or {},
 	}
 
 	for itemId, imageId in pairs(currentSnapshot.itemImages) do
@@ -707,6 +714,7 @@ local function applySnapshot(snapshot)
 	end
 
 	renderItems()
+	renderVehicles()
 end
 
 local function bindInventoryGui(gui)
@@ -871,4 +879,97 @@ end)
 
 if localPlayer.Character then
 	task.defer(bootstrap)
+end
+
+local function ensureVehiclesList()
+	if refs.vehiclesList and refs.vehiclesList.Parent then
+		return refs.vehiclesList
+	end
+
+	if not refs.vehiclesPage then
+		return nil
+	end
+
+	local existingList = refs.vehiclesPage:FindFirstChildWhichIsA("ScrollingFrame")
+		or findAnyDescendantByNames(refs.vehiclesPage, { "ScrollingFrame", "VehiclesList", "List" })
+	if existingList and existingList:IsA("ScrollingFrame") then
+		refs.vehiclesList = existingList
+		return refs.vehiclesList
+	end
+
+	return nil
+end
+
+local function getVehicleItemTemplate()
+	local list = ensureVehiclesList()
+	if not list then return nil end
+	return list:FindFirstChild("Item")
+end
+
+local function clearVehiclesList()
+	local list = ensureVehiclesList()
+	if not list then return end
+	local template = getVehicleItemTemplate()
+	for _, child in ipairs(list:GetChildren()) do
+		if child ~= template and (child:IsA("Frame") or child:IsA("TextLabel")) then
+			child:Destroy()
+		end
+	end
+end
+
+renderVehicles = function()
+	local list = ensureVehiclesList()
+	if not list then return end
+
+	local template = getVehicleItemTemplate()
+	if not template then return end
+	template.Visible = false
+
+	clearVehiclesList()
+
+	local vehicles = currentSnapshot.ownedVehicles
+	if typeof(vehicles) ~= "table" then vehicles = {} end
+
+	if #vehicles == 0 then
+		local empty = Instance.new("TextLabel")
+		empty.Name = "EmptyVehiclesText"
+		empty.BackgroundTransparency = 1
+		empty.Size = UDim2.new(1, 0, 0, 36)
+		empty.TextXAlignment = Enum.TextXAlignment.Center
+		empty.Font = Enum.Font.Gotham
+		empty.TextSize = 14
+		empty.TextColor3 = Color3.fromRGB(205, 205, 205)
+		empty.Text = "No owned vehicles yet. Buy one at a dealership."
+		empty.Parent = list
+		return
+	end
+
+	for _, vehicle in ipairs(vehicles) do
+		if typeof(vehicle) == "table" then
+			local row = template:Clone()
+			row.Name = "VehicleRow_" .. tostring(vehicle.templateName or "")
+			row.Visible = true
+
+			-- Vehicle name label (ItemName if present, else any direct TextLabel)
+			local nameLabel = row:FindFirstChild("ItemName") or row:FindFirstChildWhichIsA("TextLabel")
+			if nameLabel then
+				nameLabel.Text = tostring(vehicle.displayName or vehicle.templateName or "Vehicle")
+			end
+
+			-- Spawn button
+			local spawnBtn = row:FindFirstChild("SpawnVehicle")
+			if spawnBtn then
+				local btnLabel = spawnBtn:FindFirstChildWhichIsA("TextLabel")
+				if btnLabel then btnLabel.Text = "Spawn" end
+				spawnBtn.Activated:Connect(function()
+					actionRemote:FireServer({
+						action = "CallVehicle",
+						templateName = vehicle.templateName,
+					})
+				end)
+			end
+
+			row.Parent = list
+		end
+	end
 end

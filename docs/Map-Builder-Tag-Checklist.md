@@ -120,6 +120,27 @@ Recommended:
 Runtime behavior:
 - Server tags valid parts as FishingArea and applies level gating from fishing config.
 
+## Vehicle (CarService)
+
+Purpose:
+- Registers a drivable vehicle handled by server CarService.
+
+Tag:
+- car
+
+Required model children:
+- Configurations
+- Chassis (BasePart)
+- DriveSeat (VehicleSeat or Seat)
+
+Optional children:
+- Thruster parts (for suspension/wheel visual behavior)
+- LocalCarScript (legacy client vehicle controller)
+
+Runtime behavior:
+- Tagged car models are auto-registered at runtime.
+- If LocalCarScript is missing, fallback server drive is used.
+
 ## Quick Placement Checklist
 
 1. Add the correct CollectionService tag to each interaction object.

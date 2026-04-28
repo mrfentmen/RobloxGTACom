@@ -15,6 +15,7 @@ local DownedService = require(script.Parent.DownedService)
 local MoneyService = require(script.Parent.MoneyService)
 local JobService = require(script.Parent.JobService)
 local ShieldService = require(script.Parent.ShieldService)
+local CarService = require(script.Parent.CarService)
 
 local InventoryService = {}
 
@@ -1272,6 +1273,7 @@ local function getSnapshot(player)
 		equipped = equippedMap,
 		equippedCount = equippedCount,
 		itemImages = itemImages,
+		ownedVehicles = CarService.GetOwnedVehiclesSnapshot(player),
 	}
 end
 
@@ -3208,6 +3210,19 @@ local function handleAction(player, payload)
 		return
 	end
 
+	if action == "CallVehicle" then
+		local vehicleKey = payload.vehicleId
+		if typeof(vehicleKey) ~= "string" or vehicleKey == "" then
+			vehicleKey = payload.templateName
+		end
+		local ok, message = CarService.CallOwnedVehicle(player, vehicleKey)
+		if not ok and typeof(message) == "string" then
+			sendNotice(player, message)
+		end
+		pushUpdate(player)
+		return
+	end
+
 	if action == "DebugGrant" and (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) then
 		local targetPlayer = resolveTargetPlayer(player, payload)
 		if not getState(targetPlayer) then
@@ -3816,6 +3831,12 @@ function InventoryService.Init()
 	rebuildWeaponCaseProductMap()
 	MarketplaceService.ProcessReceipt = processWeaponCaseReceipt
 	createRemotes()
+	CarService.SetInventoryChangedCallback(function(player)
+		pushUpdate(player)
+	end)
+	CarService.SetNoticeCallback(function(player, message)
+		sendNotice(player, message)
+	end)
 	ensureSafes()
 	ensureWeaponVendors()
 	ensureRepairTables()

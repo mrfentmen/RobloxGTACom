@@ -4,4 +4,5 @@ return {
 	Action = "PhoneAction",
 	Updated = "PhoneUpdated",
 	Notice = "PhoneNotice",
+	Diagnostics = "PhoneDiagnostics",
 }
