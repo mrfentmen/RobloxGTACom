@@ -36,6 +36,14 @@ if not ok_job then
 	return
 end
 
+local ok_job_config, JobConfig = pcall(function()
+	return require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("JobConfig"))
+end)
+if not ok_job_config then
+	warn("[Cellphone] Failed to require JobConfig:", JobConfig)
+	return
+end
+
 local APP_BUTTON_MAP = {
 	Contacts  = "contacts",
 	Messenger = "messenger",
@@ -75,7 +83,9 @@ if not jobRemoteFolder then
 	warn("[Cellphone] Job remote folder never appeared in ReplicatedStorage")
 	return
 end
+local getJobSnapshotRemote = jobRemoteFolder:WaitForChild(JobRemotes.GetSnapshot)
 local jobActionRemote = jobRemoteFolder:WaitForChild(JobRemotes.Action)
+local jobUpdatedRemote = jobRemoteFolder:WaitForChild(JobRemotes.Updated)
 
 local currentSnapshot = nil
 local phoneGui        = nil  -- set once PhoneGUI is found below
@@ -86,6 +96,9 @@ local appHistoryStack = {}
 local lastKnownActiveApp = "home"
 local taggedButtonConnections = setmetatable({}, { __mode = "k" })
 local jobsGuiResetters = setmetatable({}, { __mode = "k" })
+local levelsGuiResetters = setmetatable({}, { __mode = "k" })
+local levelsGuiRefreshers = setmetatable({}, { __mode = "k" })
+local currentJobSnapshot = nil
 
 local function setGuiObjectVisible(instance, visible)
 	if instance and instance:IsA("GuiObject") then
@@ -382,9 +395,34 @@ local function applySnapshot(snapshot)
 	end
 end
 
+local function applyJobSnapshot(snapshot)
+	if typeof(snapshot) ~= "table" then
+		return
+	end
+	currentJobSnapshot = snapshot
+	for _, refresh in pairs(levelsGuiRefreshers) do
+		if typeof(refresh) == "function" then
+			refresh(snapshot)
+		end
+	end
+end
+
+local okInitialJobs, initialJobSnapshot = pcall(function()
+	return getJobSnapshotRemote:InvokeServer()
+end)
+if okInitialJobs and typeof(initialJobSnapshot) == "table" then
+	applyJobSnapshot(initialJobSnapshot)
+else
+	warn("[Cellphone] Failed to fetch initial job snapshot")
+end
+
 -- ── Remote listeners (registered immediately so no updates are missed) ────────
 updatedRemote.OnClientEvent:Connect(function(snapshot)
 	applySnapshot(snapshot)
+end)
+
+jobUpdatedRemote.OnClientEvent:Connect(function(snapshot)
+	applyJobSnapshot(snapshot)
 end)
 
 noticeRemote.OnClientEvent:Connect(function(message)
@@ -583,6 +621,22 @@ task.spawn(function()
 		return targetGui
 	end
 
+	local function closeTaggedGui(tagName)
+		local targetGui = resolveFirstTaggedGui(tagName)
+		if not targetGui then
+			warn(string.format("[GUIHUD] Target GUI not found for close (tag = %s)", tagName))
+			return nil
+		end
+
+		if targetGui:IsA("ScreenGui") then
+			targetGui.Enabled = false
+		elseif targetGui:IsA("GuiObject") then
+			targetGui.Visible = false
+		end
+
+		return targetGui
+	end
+
 	local function bindTaggedGuiOpen(buttonTag, guiTag, onOpen)
 		local function connectIfValid(instance)
 			if not instance:IsDescendantOf(playerGui) then
@@ -597,6 +651,26 @@ task.spawn(function()
 					startMenu.Visible = false
 				end
 				print(string.format("[GUIHUD] Opened GUI tag '%s' via button tag '%s'", guiTag, buttonTag))
+			end)
+		end
+
+		for _, tagged in ipairs(CollectionService:GetTagged(buttonTag)) do
+			connectIfValid(tagged)
+		end
+
+		CollectionService:GetInstanceAddedSignal(buttonTag):Connect(function(instance)
+			connectIfValid(instance)
+		end)
+	end
+
+	local function bindTaggedGuiClose(buttonTag, guiTag)
+		local function connectIfValid(instance)
+			if not instance:IsDescendantOf(playerGui) then
+				return
+			end
+			connectTaggedButton(instance, function()
+				closeTaggedGui(guiTag)
+				print(string.format("[GUIHUD] Closed GUI tag '%s' via button tag '%s'", guiTag, buttonTag))
 			end)
 		end
 
@@ -916,6 +990,457 @@ task.spawn(function()
 		showJobSelection()
 	end
 
+	local function setupLevelsGuiFlow(levelsGui)
+		if not levelsGui then
+			return
+		end
+
+		local existingReset = levelsGuiResetters[levelsGui]
+		if existingReset then
+			existingReset()
+			return
+		end
+
+		local levelsFrame = findFirstDescendantByName(levelsGui, "Levels")
+		local skillProgressionFrame = findFirstDescendantByName(levelsGui, "SkillProgression")
+		if not levelsFrame or not skillProgressionFrame then
+			warn("[LevelsGUI] Missing 'Levels' or 'SkillProgression' frame")
+			return
+		end
+
+		local selectedJobId = nil
+
+		local function setPage(showProgression)
+			if levelsFrame:IsA("GuiObject") then
+				levelsFrame.Visible = not showProgression
+			end
+			if skillProgressionFrame:IsA("GuiObject") then
+				skillProgressionFrame.Visible = showProgression
+			end
+		end
+
+		local progressionBg = findFirstDescendantByName(skillProgressionFrame, "ProgressionBG")
+		local progressionFill = progressionBg and findFirstDescendantByName(progressionBg, "ProgressionFill")
+		local currentProgressionBg = findFirstDescendantByName(skillProgressionFrame, "CurrentProgressionBG")
+		local currentJobIconRoot = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "Job")
+		local currentLevelText = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "TextLabel")
+		local gain1Label = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "Gain1")
+		local gain2Label = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "Gain2")
+		local gain3Label = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "Gain3")
+
+		local rowNameToJobId = {
+			Fishing = "fishing",
+			Thief = "burglary",
+			Hacking = "hacking",
+			Stamina = "stamina",
+			Unemployed = "unemployed",
+		}
+
+		local jobIdToIconNames = {
+			fishing = { "Fishing" },
+			burglary = { "Thief" },
+			hacking = { "Hacking", "Hacker" },
+			stamina = { "Stamina" },
+			unemployed = { "Unemployed" },
+		}
+
+		local allIconNames = {}
+		for _, iconList in pairs(jobIdToIconNames) do
+			for _, iconName in ipairs(iconList) do
+				allIconNames[iconName] = true
+			end
+		end
+
+		local tierCopyByJob = {
+			fishing = {
+				["0-4"] = {
+					"- Sewer access + Basic Rod",
+					"- Starter fishing payouts",
+					"- Build XP toward Lake unlock",
+				},
+				["5-9"] = {
+					"- Better consistency on catches",
+					"- Higher average fish value",
+					"- Nearing Lake access at 10",
+				},
+				["10-14"] = {
+					"- Lake access unlocked",
+					"- Rod II unlocked",
+					"- Better mid-tier fish economy",
+				},
+				["15-19"] = {
+					"- Faster climb to beach tier",
+					"- Stronger catches in Lake zone",
+					"- Preparing for Rod III",
+				},
+				["20-24"] = {
+					"- Beach access unlocked",
+					"- Rod III unlocked",
+					"- High-value fish routes open",
+				},
+				["25-29"] = {
+					"- Improved high-tier reliability",
+					"- Better returns per run",
+					"- Closing in on Rod IV",
+				},
+				["30-34"] = {
+					"- Rod IV unlocked",
+					"- Strong late-game fishing loop",
+					"- Push toward Ultimate Rod",
+				},
+				["35-39"] = {
+					"- Peak route optimization",
+					"- Maximum fish value consistency",
+					"- Final tier unlock at 40",
+				},
+				["40"] = {
+					"- Ultimate Rod unlocked",
+					"- Full fishing progression complete",
+					"- Best long-run fishing profits",
+				},
+			},
+			burglary = {
+				["0-4"] = {
+					"- Low-class burglary unlocked",
+					"- Lockpick usage enabled",
+					"- +0% payout bonus baseline",
+				},
+				["5-9"] = {
+					"- +10% payout bonus",
+					"- More profit per successful run",
+					"- Nearing middle-class access",
+				},
+				["10-14"] = {
+					"- Middle-class burglary unlocked",
+					"- +20% payout bonus",
+					"- Better route earning potential",
+				},
+				["15-19"] = {
+					"- +30% payout bonus",
+					"- Stronger house-run payouts",
+					"- Set up for high-class tier",
+				},
+				["20-24"] = {
+					"- High-class burglary unlocked",
+					"- +40% payout bonus",
+					"- High-end burglary path online",
+				},
+				["25-29"] = {
+					"- +50% payout bonus",
+					"- Big jump in robbery profits",
+					"- Dominant middle/high loops",
+				},
+				["30-34"] = {
+					"- +60% payout bonus",
+					"- Elite burglary revenue scaling",
+					"- Consistent late-game value",
+				},
+				["35-39"] = {
+					"- +70% payout bonus",
+					"- Near-cap earning multiplier",
+					"- Final cap at 40",
+				},
+				["40"] = {
+					"- +80% payout bonus cap",
+					"- Full burglary progression complete",
+					"- Maximum burglary profit output",
+				},
+			},
+			hacking = {
+				["0-4"] = {
+					"- Low-class ATM hacking unlocked",
+					"- Hack Chip usage enabled",
+					"- +0% payout bonus baseline",
+				},
+				["5-9"] = {
+					"- +10% payout bonus",
+					"- Better returns per hack",
+					"- Nearing mid-tier unlocks",
+				},
+				["10-14"] = {
+					"- Middle-class ATMs unlocked",
+					"- Signal Booster unlocked",
+					"- +20% payout bonus",
+				},
+				["15-19"] = {
+					"- +30% payout bonus",
+					"- Strong mid-game hacking gains",
+					"- Close to high-class tier",
+				},
+				["20-24"] = {
+					"- High-class ATMs unlocked",
+					"- Decryptor unlocked",
+					"- +40% payout bonus",
+				},
+				["25-29"] = {
+					"- +50% payout bonus",
+					"- High-end ATM cycle improves",
+					"- Preparing Quantum tier",
+				},
+				["30-34"] = {
+					"- Quantum Spike unlocked",
+					"- +60% payout bonus",
+					"- Major late-game hack boost",
+				},
+				["35-39"] = {
+					"- +70% payout bonus",
+					"- Near-max hack economy",
+					"- Bank/Ultimate unlock at 40",
+				},
+				["40"] = {
+					"- Bank District ATMs unlocked",
+					"- Ultimate Deck unlocked",
+					"- +80% payout bonus cap",
+				},
+			},
+		}
+
+		local function extractGoalRange(goalName)
+			if typeof(goalName) ~= "string" then
+				return nil, nil
+			end
+			local token = string.match(goalName, "^ProgressionGoal(.+)$")
+			if not token then
+				return nil, nil
+			end
+			local startRange, endRange = string.match(token, "^(%d+)%-(%d+)$")
+			if startRange and endRange then
+				return tonumber(startRange), tonumber(endRange)
+			end
+			local single = tonumber(token)
+			if single then
+				return single, single
+			end
+			return nil, nil
+		end
+
+		local function getCurrentLevel(snapshot, jobId)
+			if not jobId then
+				return 0
+			end
+			local jobs = snapshot and snapshot.jobs
+			local state = jobs and jobs[jobId]
+			if not state then
+				return 0
+			end
+			return math.max(0, math.floor(state.level or 0))
+		end
+
+		local function updateGoalVisuals(snapshot)
+			if not progressionBg then
+				return
+			end
+			local level = getCurrentLevel(snapshot, selectedJobId)
+			for _, child in ipairs(progressionBg:GetChildren()) do
+				if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
+					local startRange, endRange = extractGoalRange(child.Name)
+					if startRange then
+						local met = level >= endRange
+						local unmetIcon = child:FindFirstChild("ProgressionGoalUnmet")
+						local metIcon = child:FindFirstChild("ProgressionGoalmet")
+						if unmetIcon and unmetIcon:IsA("GuiObject") then
+							unmetIcon.Visible = not met
+						end
+						if metIcon and metIcon:IsA("GuiObject") then
+							metIcon.Visible = met
+						end
+					end
+				end
+			end
+		end
+
+		local function updateProgressFill(snapshot)
+			if not (progressionFill and progressionFill:IsA("GuiObject")) then
+				return
+			end
+			progressionFill.AnchorPoint = Vector2.new(0, 0.5)
+			progressionFill.Position = UDim2.new(0, 0, 0.5, 0)
+			if not selectedJobId then
+				progressionFill.Size = UDim2.new(0, 0, progressionFill.Size.Y.Scale, progressionFill.Size.Y.Offset)
+				return
+			end
+			local level = getCurrentLevel(snapshot, selectedJobId)
+			local maxLevel = math.max(1, JobConfig.MAX_LEVEL or 40)
+			local ratio = math.clamp(level / maxLevel, 0, 1)
+			progressionFill.Size = UDim2.new(ratio, 0, progressionFill.Size.Y.Scale, progressionFill.Size.Y.Offset)
+		end
+
+		local function setCurrentJobIcon(jobId)
+			if not currentProgressionBg then
+				return
+			end
+			local allowedNames = {}
+			for _, iconName in ipairs(jobId and jobIdToIconNames[jobId] or {}) do
+				allowedNames[iconName] = true
+			end
+
+			local function applyIconVisibility(iconParent)
+				if not iconParent then
+					return
+				end
+				for _, child in ipairs(iconParent:GetChildren()) do
+					if child:IsA("GuiObject") and allIconNames[child.Name] then
+						child.Visible = (jobId ~= nil and allowedNames[child.Name] == true)
+					end
+				end
+			end
+
+			applyIconVisibility(currentProgressionBg)
+			applyIconVisibility(currentJobIconRoot)
+		end
+
+		local function setGainText(label, text)
+			if label and label:IsA("TextLabel") then
+				label.Text = text
+			end
+		end
+
+		local function updateGoalDetails(snapshot, startRange, endRange)
+			if currentProgressionBg and currentProgressionBg:IsA("GuiObject") then
+				currentProgressionBg.Visible = true
+			end
+
+			setCurrentJobIcon(selectedJobId)
+
+			if not selectedJobId then
+				setGainText(currentLevelText, "--")
+				setGainText(gain1Label, "- Placeholder")
+				setGainText(gain2Label, "- Placeholder")
+				setGainText(gain3Label, "- Placeholder")
+				return
+			end
+
+			if not JobConfig.isValidJob(selectedJobId) then
+				setGainText(currentLevelText, "--")
+				setGainText(gain1Label, "- Progress data coming soon")
+				setGainText(gain2Label, "- Rewards not configured yet")
+				setGainText(gain3Label, "- Check back after unlock setup")
+				return
+			end
+
+			local level = getCurrentLevel(snapshot, selectedJobId)
+			local tierReached = level >= endRange
+			setGainText(currentLevelText, string.format("%02d", level))
+
+			local tierKey = (startRange == endRange) and tostring(endRange) or string.format("%d-%d", startRange, endRange)
+			local copySet = tierCopyByJob[selectedJobId]
+			local tierCopy = copySet and copySet[tierKey] or nil
+
+			if tierCopy then
+				setGainText(gain1Label, tierCopy[1] or "- Reward pending")
+				setGainText(gain2Label, tierCopy[2] or "- Reward pending")
+				setGainText(gain3Label, tierCopy[3] or "- Reward pending")
+			else
+				local areaText = JobConfig.getCurrentArea(selectedJobId, math.max(1, startRange))
+				local bonusText = JobConfig.getPayoutBonusPercent(selectedJobId, endRange)
+				setGainText(gain1Label, string.format("- %s area", areaText))
+				if bonusText > 0 then
+					setGainText(gain2Label, string.format("- +%d%% earning", bonusText))
+				else
+					setGainText(gain2Label, "- No payout bonus")
+				end
+				setGainText(gain3Label, "- Progress to unlock more perks")
+			end
+
+			if tierReached then
+				setGainText(gain1Label, "Reached " .. (gain1Label and gain1Label.Text or ""))
+				setGainText(gain2Label, "Reached " .. (gain2Label and gain2Label.Text or ""))
+				setGainText(gain3Label, "Reached " .. (gain3Label and gain3Label.Text or ""))
+			end
+		end
+
+		local function applyLevels(snapshot)
+			for panelName, jobId in pairs(rowNameToJobId) do
+				local panel = findFirstDescendantByName(levelsFrame, panelName)
+				local levelLabel = panel and findFirstDescendantByName(panel, "SkillLevel")
+				if levelLabel and levelLabel:IsA("TextLabel") then
+					if JobConfig.isValidJob(jobId) then
+						local level = getCurrentLevel(snapshot, jobId)
+						levelLabel.Text = tostring(level)
+					else
+						levelLabel.Text = "--"
+					end
+				end
+			end
+
+			updateProgressFill(snapshot)
+			updateGoalVisuals(snapshot)
+		end
+
+		levelsGuiRefreshers[levelsGui] = applyLevels
+		applyLevels(currentJobSnapshot)
+
+		local function bindRowToProgression(rowName)
+			local row = findFirstDescendantByName(levelsFrame, rowName)
+			if row and row:IsA("GuiObject") then
+				connectTaggedButton(row, function()
+					selectedJobId = rowNameToJobId[rowName]
+					if currentProgressionBg and currentProgressionBg:IsA("GuiObject") then
+						currentProgressionBg.Visible = false
+					end
+					updateProgressFill(currentJobSnapshot)
+					updateGoalVisuals(currentJobSnapshot)
+					setPage(true)
+				end)
+			end
+		end
+
+		bindRowToProgression("Fishing")
+		bindRowToProgression("Hacking")
+		bindRowToProgression("Thief")
+		bindRowToProgression("Stamina")
+		bindRowToProgression("Unemployed")
+
+		if progressionBg then
+			for _, child in ipairs(progressionBg:GetChildren()) do
+				if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
+					local startRange, endRange = extractGoalRange(child.Name)
+					if startRange then
+						connectTaggedButton(child, function()
+							if not selectedJobId then
+								return
+							end
+							updateGoalDetails(currentJobSnapshot, startRange, endRange)
+						end)
+					end
+				end
+			end
+		end
+
+		local closeMain = levelsFrame:FindFirstChild("CloseButton")
+		if closeMain and closeMain:IsA("GuiObject") then
+			connectTaggedButton(closeMain, function()
+				setGuiVisible(levelsGui, false)
+				setPage(false)
+			end)
+		end
+
+		local backButton = findFirstDescendantByName(skillProgressionFrame, "BackButton")
+		if backButton and backButton:IsA("GuiObject") then
+			connectTaggedButton(backButton, function()
+				setPage(false)
+			end)
+		end
+
+		local closeProgress = findFirstDescendantByName(skillProgressionFrame, "CloseButton")
+		if closeProgress and closeProgress:IsA("GuiObject") then
+			connectTaggedButton(closeProgress, function()
+				setGuiVisible(levelsGui, false)
+				setPage(false)
+			end)
+		end
+
+		levelsGuiResetters[levelsGui] = function()
+			selectedJobId = nil
+			setPage(false)
+			if currentProgressionBg and currentProgressionBg:IsA("GuiObject") then
+				currentProgressionBg.Visible = false
+			end
+			applyLevels(currentJobSnapshot)
+		end
+		levelsGuiResetters[levelsGui]()
+	end
+
 	bindTaggedGuiOpen("JobsButton", "JobsGUI", setupJobsGuiFlow)
 	for _, taggedJobsGui in ipairs(CollectionService:GetTagged("JobsGUI")) do
 		if taggedJobsGui:IsDescendantOf(playerGui) then
@@ -925,6 +1450,19 @@ task.spawn(function()
 	CollectionService:GetInstanceAddedSignal("JobsGUI"):Connect(function(taggedJobsGui)
 		if taggedJobsGui:IsDescendantOf(playerGui) then
 			setupJobsGuiFlow(taggedJobsGui)
+		end
+	end)
+	bindTaggedGuiOpen("EmotesButton", "EmotesGUI")
+	bindTaggedGuiClose("CloseEmotes", "EmotesGUI")
+	bindTaggedGuiOpen("LevelsButton", "LevelsGUI", setupLevelsGuiFlow)
+	for _, taggedLevelsGui in ipairs(CollectionService:GetTagged("LevelsGUI")) do
+		if taggedLevelsGui:IsDescendantOf(playerGui) then
+			setupLevelsGuiFlow(taggedLevelsGui)
+		end
+	end
+	CollectionService:GetInstanceAddedSignal("LevelsGUI"):Connect(function(taggedLevelsGui)
+		if taggedLevelsGui:IsDescendantOf(playerGui) then
+			setupLevelsGuiFlow(taggedLevelsGui)
 		end
 	end)
 	bindTaggedGuiOpen("QuestButton", "QuestGUI")

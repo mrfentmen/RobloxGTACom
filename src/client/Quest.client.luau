@@ -270,6 +270,8 @@ local function renderQuestItems(questFrame, questViewFrame, navFrames, snapshot)
 				fill.Visible = not questState.locked and not complete
 				if not questState.locked then
 					local displayRatio = complete and 1 or ratio
+					fill.AnchorPoint = Vector2.new(0, 0.5)
+					fill.Position = UDim2.new(0, 0, 0.5, 0)
 					fill.Size = UDim2.new(displayRatio, 0, 1, 0)
 				end
 			end
