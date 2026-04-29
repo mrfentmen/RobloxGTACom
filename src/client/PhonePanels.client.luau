@@ -908,6 +908,14 @@ applyPhoneCommunicationState = function(snapshot)
 		if tagged:IsDescendantOf(playerGui) then setGuiVisible(tagged, realtyVisible) end
 	end
 
+	-- Close buttons (visible when phone is open)
+	for _, tagged in ipairs(CollectionService:GetTagged(TAG_CLOSE_PHONE_BUTTON)) do
+		if tagged:IsDescendantOf(playerGui) then setGuiVisible(tagged, showPhoneModel) end
+	end
+	for _, tagged in ipairs(CollectionService:GetTagged(TAG_CLOSE_PHONE_GUI)) do
+		if tagged:IsDescendantOf(playerGui) then setGuiVisible(tagged, showPhoneModel) end
+	end
+
 	-- Settings panel
 	local settingsPanel = phoneModelFrame:FindFirstChild("Settings")
 	if settingsPanel and settingsPanel:IsA("GuiObject") then
