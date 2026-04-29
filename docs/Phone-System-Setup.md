@@ -1,23 +1,20 @@
 # Phone System Setup
 
-This guide documents the current phone stack (server + client) and the UI tags required for all features added in recent updates.
+This guide documents the current phone stack (server + client) and the UI tags required for all features.
 
 ## Runtime Architecture
 
-Server:
-- Script: src/server/PhoneService.luau
-- Responsibilities:
-- Owns call state, messaging, block rules, and settings state.
-- Persists conversations, blocked users, and settings in DataStore (PhoneData_v1).
-- Exposes snapshots through PhoneRemotes.
+### Server
+- **src/server/PhoneService.luau** — owns call state, messaging, block rules, and settings. Persists conversations, blocked users, and settings in DataStore (PhoneData_v1). Exposes snapshots via PhoneRemotes.
 
-Client:
-- Script: src/client/Cellphone.client.luau
-- Responsibilities:
-- Renders app panels and tagged GUIs.
-- Handles tag-based button routing.
-- Handles map minimap viewport setup and live arrow heading updates.
-- Binds settings toggles and message/call actions to server remotes.
+### Client scripts
+| Script | Responsibility |
+|---|---|
+| **Cellphone.client.luau** | Thin controller: phone open/close state, panel visibility, navigation history |
+| **PhonePanels.client.luau** | All phone panel content: contacts list, messages, call history, messenger thread, call UI, settings toggles, on-screen keyboard, all phone button wiring |
+| **PhoneHud.client.luau** | HUD-level wiring: PhoneTrigger button, StartMenu toggle, EmotesGUI, QuestGUI, SettingsGUI, keyboard shortcuts (P / Escape) |
+| **PhoneMap.client.luau** | Map minimap: ViewportFrame + WorldModel clone, PlayerArrow heading updates, MapEnsureInit BindableFunction |
+| **JobPanel.client.luau** | JobsGUI and LevelsGUI display |
 
 ## Core Features
 

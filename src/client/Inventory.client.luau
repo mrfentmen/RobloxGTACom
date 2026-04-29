@@ -881,6 +881,49 @@ if localPlayer.Character then
 	task.defer(bootstrap)
 end
 
+-- ── StartMenu "Items" button wiring ──────────────────────────────────────────
+-- Opens the Inventory GUI directly to the Items home tab when the player
+-- clicks the "Items" button inside GUIHUD > Frame > StartMenu.
+task.spawn(function()
+	if not localPlayer.Character then
+		localPlayer.CharacterAdded:Wait()
+	end
+	task.wait()
+
+	local guiHud    = playerGui:WaitForChild("GUIHUD")
+	local hudFrame  = guiHud:WaitForChild("Frame")
+	local startMenu = hudFrame:FindFirstChild("StartMenu")
+
+	if not (startMenu and startMenu:IsA("GuiObject")) then
+		warn("[InventoryUI] StartMenu not found under GUIHUD.Frame — Items button not wired")
+		return
+	end
+
+	local itemsButton = startMenu:FindFirstChild("Items")
+	if not (itemsButton and (itemsButton:IsA("TextButton") or itemsButton:IsA("ImageButton"))) then
+		warn("[InventoryUI] Items button not found under StartMenu")
+		return
+	end
+
+	itemsButton.MouseButton1Click:Connect(function()
+		local gui = findInventoryGui()
+		if not gui then
+			warn("[InventoryUI] Inventory GUI not found (tag/name = Inventory)")
+			return
+		end
+		-- Show the GUI
+		if gui:IsA("ScreenGui") then
+			gui.Enabled = true
+		elseif gui:IsA("GuiObject") then
+			gui.Visible = true
+		end
+		-- Navigate to Items home tab
+		setItemsHome()
+		startMenu.Visible = false
+		print("[InventoryUI] Items button opened Inventory on Items home")
+	end)
+end)
+
 local function ensureVehiclesList()
 	if refs.vehiclesList and refs.vehiclesList.Parent then
 		return refs.vehiclesList
