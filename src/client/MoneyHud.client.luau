@@ -6,6 +6,8 @@ local MoneyRemotes = require(ReplicatedStorage.Shared.MoneyRemotes)
 
 local localPlayer = Players.LocalPlayer
 local playerGui = localPlayer:WaitForChild("PlayerGui")
+local MONEY_TARGET_TAGS = { "MoneyAmount", "CashAmount", "CashValue" }
+local MONEY_TARGET_NAMES = { "MoneyAmount", "CashAmount", "CashValue", "CashValueAmount" }
 
 local remoteFolder = ReplicatedStorage:WaitForChild(MoneyRemotes.FolderName)
 local getSnapshotRemote = remoteFolder:WaitForChild(MoneyRemotes.GetSnapshot)
@@ -39,16 +41,32 @@ local function collectTargets()
 	local targets = {}
 	local seen = {}
 
-	for _, instance in ipairs(CollectionService:GetTagged("MoneyAmount")) do
-		if instance:IsDescendantOf(playerGui) and isMoneyTextTarget(instance) and not seen[instance] then
-			seen[instance] = true
-			table.insert(targets, instance)
+	for _, tagName in ipairs(MONEY_TARGET_TAGS) do
+		for _, instance in ipairs(CollectionService:GetTagged(tagName)) do
+			if instance:IsDescendantOf(playerGui) and isMoneyTextTarget(instance) and not seen[instance] then
+				seen[instance] = true
+				table.insert(targets, instance)
+			end
 		end
 	end
 
-	local fallback = playerGui:FindFirstChild("MoneyAmount", true)
-	if fallback and isMoneyTextTarget(fallback) and not seen[fallback] then
-		table.insert(targets, fallback)
+	for _, name in ipairs(MONEY_TARGET_NAMES) do
+		local fallback = playerGui:FindFirstChild(name, true)
+		if fallback and isMoneyTextTarget(fallback) and not seen[fallback] then
+			seen[fallback] = true
+			table.insert(targets, fallback)
+		end
+	end
+
+	for _, descendant in ipairs(playerGui:GetDescendants()) do
+		if isMoneyTextTarget(descendant) and not seen[descendant] then
+			if descendant:GetAttribute("MoneyAmount") ~= nil
+				or descendant:GetAttribute("CashAmount") ~= nil
+				or descendant:GetAttribute("CashValue") ~= nil then
+				seen[descendant] = true
+				table.insert(targets, descendant)
+			end
+		end
 	end
 
 	return targets
@@ -58,7 +76,7 @@ local function updateMoneyDisplays()
 	local targets = collectTargets()
 	if #targets == 0 then
 		if not warnedMissingTarget then
-			warn("[MoneyHud] No PlayerGui text instance tagged or named 'MoneyAmount' was found")
+			warn("[MoneyHud] No PlayerGui money text target was found (checked MoneyAmount/CashAmount/CashValue tags, names, and attributes)")
 			warnedMissingTarget = true
 		end
 		return
@@ -84,14 +102,22 @@ updatedRemote.OnClientEvent:Connect(function(snapshot)
 	applySnapshot(snapshot)
 end)
 
-CollectionService:GetInstanceAddedSignal("MoneyAmount"):Connect(function(instance)
-	if instance:IsDescendantOf(playerGui) then
-		task.defer(updateMoneyDisplays)
-	end
-end)
+for _, tagName in ipairs(MONEY_TARGET_TAGS) do
+	CollectionService:GetInstanceAddedSignal(tagName):Connect(function(instance)
+		if instance:IsDescendantOf(playerGui) then
+			task.defer(updateMoneyDisplays)
+		end
+	end)
+end
 
 playerGui.DescendantAdded:Connect(function(instance)
-	if instance.Name == "MoneyAmount" then
+	for _, name in ipairs(MONEY_TARGET_NAMES) do
+		if instance.Name == name then
+			task.defer(updateMoneyDisplays)
+			return
+		end
+	end
+	if instance:GetAttribute("MoneyAmount") ~= nil or instance:GetAttribute("CashAmount") ~= nil or instance:GetAttribute("CashValue") ~= nil then
 		task.defer(updateMoneyDisplays)
 	end
 end)

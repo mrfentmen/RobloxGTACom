@@ -42,7 +42,8 @@ BurglaryConfig.Cooldowns = {
 
 BurglaryConfig.Debug = {
 	cooldownRolls = false,
-	syncTrace = false,
+	syncTrace = true,
+	continuousTrack = true,
 	holdResultPanels = false,
 	judgeVerbose = true,
 }
@@ -70,9 +71,9 @@ BurglaryConfig.Minigame = {
 		high = { min = 0.11, max = 0.16 },
 	},
 	luckRatioByArea = {
-		low = 0.46,
-		middle = 0.38,
-		high = 0.3,
+		low = 0.138,
+		middle = 0.114,
+		high = 0.09,
 	},
 	lineSpeedByAction = {
 		pickpocket = { min = 0.85, max = 1.28 },
@@ -83,6 +84,12 @@ BurglaryConfig.Minigame = {
 		middle = 1,
 		high = 1.12,
 	},
+	-- Visual-only smoothing. Does not affect server stop judging.
+	visualSmoothingEnabled = false,
+	visualSmoothingRate = 14,
+	visualSmoothingSnapThreshold = 0.12,
+	yellowMinFractionOfGreen = 0.1,
+	yellowMaxFractionOfGreen = 1,
 	greenJudgePadding = 0.03,
 	yellowJudgePadding = 0.02,
 	yellowLuckBonus = 1.05,
@@ -220,9 +227,14 @@ function BurglaryConfig.buildStopZones(areaType, rng)
 	local greenCenter = randomSource:NextNumber(greenHalf, 1 - greenHalf)
 
 	local luckRatio = minigame.luckRatioByArea[normalizedArea] or minigame.luckRatioByArea.low or 0.35
-	local yellowSize = greenSize * luckRatio
+	local yellowMinFraction = math.clamp(minigame.yellowMinFractionOfGreen or 0.1, 0, 1)
+	local yellowMaxFraction = math.clamp(minigame.yellowMaxFractionOfGreen or 1, yellowMinFraction, 1)
+	local requestedYellowFraction = math.clamp(luckRatio, yellowMinFraction, yellowMaxFraction)
+	local yellowSize = math.clamp(greenSize * requestedYellowFraction, greenSize * yellowMinFraction, greenSize * yellowMaxFraction)
 	local yellowHalf = yellowSize * 0.5
 	local yellowCenter = math.clamp(greenCenter, yellowHalf, 1 - yellowHalf)
+	greenCenter = math.clamp(greenCenter, greenHalf, 1 - greenHalf)
+	yellowCenter = greenCenter
 
 	return {
 		greenCenter = greenCenter,
