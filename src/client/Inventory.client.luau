@@ -954,7 +954,7 @@ local function clearVehiclesList()
 	if not list then return end
 	local template = getVehicleItemTemplate()
 	for _, child in ipairs(list:GetChildren()) do
-		if child ~= template and (child:IsA("Frame") or child:IsA("TextLabel")) then
+		if child ~= template and child:IsA("GuiObject") then
 			child:Destroy()
 		end
 	end
@@ -1007,6 +1007,7 @@ renderVehicles = function()
 				spawnBtn.Activated:Connect(function()
 					actionRemote:FireServer({
 						action = "CallVehicle",
+						vehicleId = vehicle.vehicleId,
 						templateName = vehicle.templateName,
 					})
 				end)
