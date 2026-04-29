@@ -21,6 +21,7 @@ local MarketplaceService = game:GetService("MarketplaceService")
 local ReplicatedStorage  = game:GetService("ReplicatedStorage")
 local CollectionService  = game:GetService("CollectionService")
 local GuiService         = game:GetService("GuiService")
+local RunService         = game:GetService("RunService")
 
 local PhoneRemotes = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("PhoneRemotes"))
 
@@ -41,6 +42,7 @@ local updatedRemote     = remoteFolder:WaitForChild(PhoneRemotes.Updated)
 local TAG_CONTACTS_BUTTON       = "ContactsButton"
 local TAG_CONTACTS_GUI          = "ContactsGUI"
 local TAG_MESSENGER_BUTTON      = "MessengerButton"
+local TAG_MESSAGES_GUI          = "MessagesGUI"
 local TAG_MESSENGER_GUI         = "MessengerGUI"
 local TAG_SETTINGS_BUTTON       = "SettingsButton"
 local TAG_SETTINGS_GUI          = "SettingsGUI"
@@ -83,6 +85,7 @@ local lastUnreadTotal                 = 0
 local messageNotificationToken        = 0
 local isConsole                       = GuiService:IsTenFootInterface()
 local taggedButtonConnections         = setmetatable({}, { __mode = "k" })
+local taggedButtonCallbacks           = setmetatable({}, { __mode = "k" })
 local textBoxSendConns                = setmetatable({}, { __mode = "k" })
 local textBoxFocusConns               = setmetatable({}, { __mode = "k" })
 local contactsScrollFrame             = nil
@@ -91,6 +94,10 @@ local messagesScrollFrame             = nil
 local messagesTemplate                = nil
 local inOutCallsScrollFrame           = nil
 local inOutCallsTemplate              = nil
+local PHONEPANELS_VERBOSE_LOGS        = false
+local clockLabelCache                 = {}
+local lastClockText                   = nil
+local lastMessagesSnapshotKey         = nil
 
 -- forward declarations
 local buildContactsList
@@ -150,18 +157,103 @@ local function setTaggedGuiVisible(tagName, visible)
 	end
 end
 
-local function connectButton(instance, callback)
-	if not instance or taggedButtonConnections[instance] then return end
+local function rebuildClockLabelCache()
+	clockLabelCache = {}
+	if not phoneModelFrame then return end
+	for _, desc in ipairs(phoneModelFrame:GetDescendants()) do
+		if desc.Name == "Time" and desc:IsA("TextLabel") then
+			table.insert(clockLabelCache, desc)
+		end
+	end
+end
+
+local function applyClockText(clockText)
+	if clockText == lastClockText then return end
+	lastClockText = clockText
+	if #clockLabelCache == 0 then
+		rebuildClockLabelCache()
+	end
+	for i = #clockLabelCache, 1, -1 do
+		local label = clockLabelCache[i]
+		if label and label.Parent then
+			label.Text = clockText
+		else
+			table.remove(clockLabelCache, i)
+		end
+	end
+end
+
+local function computeMessagesSnapshotKey(snapshot)
+	if typeof(snapshot) ~= "table" then return "" end
+	local conversations = snapshot.conversations or {}
+	local unreadTotal = 0
+	local newestStamp = 0
+	for _, convo in ipairs(conversations) do
+		if typeof(convo) == "table" then
+			unreadTotal += math.max(0, tonumber(convo.unread) or 0)
+			local convoStamp = tonumber(convo.lastSentAt) or tonumber(convo.sentAt) or tonumber(convo.updatedAt) or 0
+			if convoStamp > newestStamp then
+				newestStamp = convoStamp
+			end
+			local messages = convo.messages
+			if typeof(messages) == "table" and #messages > 0 then
+				local lastMessage = messages[#messages]
+				if typeof(lastMessage) == "table" then
+					local messageStamp = tonumber(lastMessage.sentAt) or tonumber(lastMessage.createdAt) or 0
+					if messageStamp > newestStamp then
+						newestStamp = messageStamp
+					end
+				end
+			end
+		end
+	end
+	return table.concat({
+		tostring(snapshot.activeConversationUserId),
+		tostring(#conversations),
+		tostring(unreadTotal),
+		tostring(newestStamp),
+	}, "|")
+end
+
+local function isValidUserId(value)
+	return typeof(value) == "number" and value > 0 and value == math.floor(value)
+end
+
+local function connectButton(instance, callback, callbackId)
+	if not instance or typeof(callback) ~= "function" then return end
+	if callbackId == nil then
+		local source = debug.info(2, "s")
+		local line = debug.info(2, "l")
+		callbackId = string.format("%s:%s", tostring(source), tostring(line))
+	end
+	local callbacks = taggedButtonCallbacks[instance]
+	if callbacks then
+		callbacks[callbackId] = callback
+		return
+	end
+	callbacks = {}
+	callbacks[callbackId] = callback
+	taggedButtonCallbacks[instance] = callbacks
 	local connection
 	if instance:IsA("GuiButton") then
-		connection = instance.Activated:Connect(callback)
+		connection = instance.Activated:Connect(function()
+			local liveCallbacks = taggedButtonCallbacks[instance]
+			if not liveCallbacks then return end
+			for _, fn in pairs(liveCallbacks) do
+				fn()
+			end
+		end)
 	elseif instance:IsA("GuiObject") then
 		instance.Active = true
 		connection = instance.InputBegan:Connect(function(input)
 			if input.UserInputType == Enum.UserInputType.MouseButton1
 				or input.UserInputType == Enum.UserInputType.Touch
 			then
-				callback()
+				local liveCallbacks = taggedButtonCallbacks[instance]
+				if not liveCallbacks then return end
+				for _, fn in pairs(liveCallbacks) do
+					fn()
+				end
 			end
 		end)
 	end
@@ -170,6 +262,7 @@ local function connectButton(instance, callback)
 	instance.Destroying:Connect(function()
 		local c = taggedButtonConnections[instance]
 		if c then c:Disconnect(); taggedButtonConnections[instance] = nil end
+		taggedButtonCallbacks[instance] = nil
 	end)
 end
 
@@ -194,19 +287,56 @@ local function applyToggleVisual(toggleButton, enabled, locked)
 	local offColor = Color3.fromRGB(132, 140, 156)
 	local lockTint = locked and 0.25 or 0
 	if toggleButton:IsA("GuiButton") then toggleButton.AutoButtonColor = false end
-	toggleButton.BackgroundColor3    = enabled and onColor or offColor
-	toggleButton.BackgroundTransparency = lockTint
-	local stroke = toggleButton:FindFirstChildOfClass("UIStroke")
+	local function findTogglePart(candidates)
+		for _, name in ipairs(candidates) do
+			local found = toggleButton:FindFirstChild(name, true)
+			if found and found:IsA("GuiObject") then
+				return found
+			end
+		end
+		return nil
+	end
+	local function applyTrackVisual(track: Instance?)
+		if not (track and track:IsA("GuiObject")) then return end
+		track.BackgroundColor3 = enabled and onColor or offColor
+		track.BackgroundTransparency = lockTint
+		local trackStroke = track:FindFirstChildOfClass("UIStroke")
+		if trackStroke then
+			trackStroke.Color = enabled and Color3.fromRGB(40, 140, 62) or Color3.fromRGB(86, 91, 102)
+			trackStroke.Transparency = lockTint
+		end
+	end
+
+	local nestedTrack = findTogglePart({ "BG", "Background", "Track", "ToggleTrack", "Bar", "Rail" })
+	local track = nestedTrack or toggleButton
+	applyTrackVisual(track)
+	if nestedTrack and nestedTrack ~= toggleButton then
+		applyTrackVisual(nestedTrack)
+	end
+
+	local stroke = track:FindFirstChildOfClass("UIStroke") or toggleButton:FindFirstChildOfClass("UIStroke")
 	if stroke then
 		stroke.Color        = enabled and Color3.fromRGB(40, 140, 62) or Color3.fromRGB(86, 91, 102)
 		stroke.Transparency = lockTint
 	end
-	local handle = toggleButton:FindFirstChild("ToggleHandle")
+	local handle = findTogglePart({ "ToggleHandle", "Handle", "Knob", "Thumb", "Circle", "Dot", "Indicator" })
 	if handle and handle:IsA("GuiObject") then
+		local handleHalfWidth = math.max(0, handle.AbsoluteSize.X * 0.5)
+		local trackWidth = math.max(track.AbsoluteSize.X, handle.AbsoluteSize.X)
+		local insetPx = math.max(2, math.floor((track.AbsoluteSize.Y - handle.AbsoluteSize.Y) * 0.5))
+		local leftOffset = math.max(handleHalfWidth + insetPx, 0)
+		local rightOffset = math.max(trackWidth - handleHalfWidth - insetPx, leftOffset)
 		handle.AnchorPoint           = Vector2.new(0.5, 0.5)
-		handle.Position              = enabled and UDim2.new(0.77, 0, 0.5, 0) or UDim2.new(0.23, 0, 0.5, 0)
+		handle.Position              = enabled
+			and UDim2.new(0, rightOffset, 0.5, 0)
+			or UDim2.new(0, leftOffset, 0.5, 0)
 		handle.BackgroundColor3      = Color3.fromRGB(242, 244, 248)
 		handle.BackgroundTransparency = lockTint
+		local handleStroke = handle:FindFirstChildOfClass("UIStroke")
+		if handleStroke then
+			handleStroke.Color = enabled and Color3.fromRGB(225, 255, 231) or Color3.fromRGB(214, 220, 229)
+			handleStroke.Transparency = lockTint
+		end
 	end
 end
 
@@ -245,14 +375,80 @@ local function getContactDisplayName(userId)
 	return "User " .. tostring(userId)
 end
 
+local function attachUserIdToGoToMessengerButtons(root, userId)
+	if not root or not isValidUserId(userId) then return end
+	if CollectionService:HasTag(root, TAG_GOTO_MESSENGER_BUTTON) or root.Name == TAG_GOTO_MESSENGER_BUTTON then
+		root:SetAttribute("UserId", userId)
+	end
+	for _, desc in ipairs(root:GetDescendants()) do
+		if CollectionService:HasTag(desc, TAG_GOTO_MESSENGER_BUTTON) or desc.Name == TAG_GOTO_MESSENGER_BUTTON then
+			desc:SetAttribute("UserId", userId)
+		end
+	end
+end
+
+local function resolveGoToMessengerTarget(instance)
+	local uid = instance and instance:GetAttribute("UserId") or nil
+	if not isValidUserId(uid) then
+		local cursor = instance and instance.Parent or nil
+		while cursor do
+			local parentUid = cursor:GetAttribute("UserId")
+			if isValidUserId(parentUid) then
+				uid = parentUid
+				break
+			end
+			cursor = cursor.Parent
+		end
+	end
+	if isValidUserId(uid) then return uid end
+
+	if isValidUserId(selectedContactUserId) then
+		return selectedContactUserId
+	end
+
+	local snap = currentSnapshot
+	if typeof(snap) == "table" then
+		if isValidUserId(snap.activeConversationUserId) then
+			return snap.activeConversationUserId
+		end
+		for _, convo in ipairs(snap.conversations or {}) do
+			if typeof(convo) == "table"
+				and (tonumber(convo.unread) or 0) > 0
+				and isValidUserId(convo.otherUserId)
+			then
+				return convo.otherUserId
+			end
+		end
+		local first = snap.conversations and snap.conversations[1] or nil
+		if typeof(first) == "table" and isValidUserId(first.otherUserId) then
+			return first.otherUserId
+		end
+	end
+
+	return nil
+end
+
+local function hideMessengerTemplates(messengerPanel)
+	local scrolling = messengerPanel and messengerPanel:FindFirstChild("ScrollingFrame")
+	if not (scrolling and scrolling:IsA("ScrollingFrame")) then return end
+	for _, child in ipairs(scrolling:GetChildren()) do
+		if child:IsA("GuiObject") then
+			local n = child.Name
+			if n == "RecipientBG" or n == "RecipitentBG" or n == "SenderBG" then
+				child.Visible = false
+			end
+		end
+	end
+end
+
 local function getCurrentCallTargetUserId()
 	local snap = currentSnapshot
-	if typeof(selectedContactUserId) == "number" then return selectedContactUserId end
+	if isValidUserId(selectedContactUserId) then return selectedContactUserId end
 	if typeof(snap) == "table" then
-		if typeof(snap.call) == "table" and typeof(snap.call.withUserId) == "number" then
+		if typeof(snap.call) == "table" and isValidUserId(snap.call.withUserId) then
 			return snap.call.withUserId
 		end
-		if typeof(snap.activeConversationUserId) == "number" then
+		if isValidUserId(snap.activeConversationUserId) then
 			return snap.activeConversationUserId
 		end
 	end
@@ -354,6 +550,7 @@ buildContactsList = function()
 		local entry = contactsTemplate:Clone()
 		entry.Name    = "Contact_" .. player.Name
 		entry.Visible = true
+		attachUserIdToGoToMessengerButtons(entry, player.UserId)
 
 		if entry:IsA("TextButton") or entry:IsA("TextLabel") then
 			entry.Text = player.DisplayName
@@ -409,6 +606,7 @@ buildMessagesList = function()
 		local entry = messagesTemplate:Clone()
 		entry.Name    = "Convo_" .. tostring(summary.otherUserId)
 		entry.Visible = true
+		attachUserIdToGoToMessengerButtons(entry, summary.otherUserId)
 
 		local pfpImage = entry:FindFirstChild("ImageLabel")
 		if pfpImage and (pfpImage:IsA("ImageLabel") or pfpImage:IsA("ImageButton")) and typeof(summary.otherUserId) == "number" then
@@ -439,9 +637,12 @@ buildMessagesList = function()
 			local targetUserId  = summary.otherUserId
 			local displayName   = summary.otherDisplayName or summary.otherName or ("User " .. tostring(summary.otherUserId))
 			connectButton(entry, function()
+				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[MessengerDiag] Messages list row clicked -> targetUserId=%s displayName=%s", tostring(targetUserId), tostring(displayName))) end
 				selectedContactUserId      = targetUserId
 				selectedContactDisplayName = displayName
+				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[MessengerDiag] Firing OpenConversation from Messages list -> targetUserId=%s", tostring(targetUserId))) end
 				fireAction("OpenConversation", { targetUserId = targetUserId })
+				if PHONEPANELS_VERBOSE_LOGS then print("[MessengerDiag] Opening app 'messenger' from Messages list row") end
 				openApp("messenger")
 			end)
 		end
@@ -479,6 +680,7 @@ buildInOutCallsList = function(snapshot)
 		row.Name    = "CallRow_" .. tostring(targetUserId) .. "_" .. tostring(entryData.order or entryData.sentAt or os.clock())
 		row.Visible = true
 		row:SetAttribute("UserId", targetUserId)
+		attachUserIdToGoToMessengerButtons(row, targetUserId)
 
 		if row:IsA("TextButton") or row:IsA("TextLabel") then row.Text = displayName end
 		local nameLabel = findFirstDescendantByName(row, "Username")
@@ -506,14 +708,49 @@ end
 -- ── Messenger thread ──────────────────────────────────────────────────────────
 local function renderMessengerThread(messengerPanel, snapshot, targetUserId)
 	local scrolling = messengerPanel and messengerPanel:FindFirstChild("ScrollingFrame")
-	if not (scrolling and scrolling:IsA("ScrollingFrame")) then return end
+	if not (scrolling and scrolling:IsA("ScrollingFrame")) then
+		if PHONEPANELS_VERBOSE_LOGS then print("[MessengerDiag] renderMessengerThread: no ScrollingFrame found under Messenger panel") end
+		return
+	end
+	scrolling.AutomaticCanvasSize = Enum.AutomaticSize.Y
 
+	local function refreshMessengerCanvasSize()
+		local contentHeight = 0
+		for _, child in ipairs(scrolling:GetChildren()) do
+			if child:IsA("UIListLayout") then
+				contentHeight = math.max(contentHeight, child.AbsoluteContentSize.Y)
+			end
+		end
+		local paddingY = 0
+		for _, child in ipairs(scrolling:GetChildren()) do
+			if child:IsA("UIPadding") then
+				paddingY += child.PaddingTop.Offset + child.PaddingBottom.Offset
+			end
+		end
+		local targetHeight = math.max(scrolling.AbsoluteWindowSize.Y, contentHeight + paddingY + 8)
+		scrolling.CanvasSize = UDim2.new(0, 0, 0, targetHeight)
+	end
+
+	hideMessengerTemplates(messengerPanel)
+
+	-- GUI asset has a typo: "RecipitentBG" — fall back to both spellings
 	local recipientTemplate = scrolling:FindFirstChild("RecipientBG")
+		or scrolling:FindFirstChild("RecipitentBG")
 	local senderTemplate    = scrolling:FindFirstChild("SenderBG")
-	if not recipientTemplate or not senderTemplate then return end
+	if not recipientTemplate or not senderTemplate then
+		if PHONEPANELS_VERBOSE_LOGS then
+			print(string.format("[MessengerDiag] templates missing — RecipientBG=%s SenderBG=%s",
+				tostring(recipientTemplate ~= nil), tostring(senderTemplate ~= nil)))
+		end
+		local childNames = {}
+		for _, c in ipairs(scrolling:GetChildren()) do table.insert(childNames, c.Name) end
+		if PHONEPANELS_VERBOSE_LOGS then print("[MessengerDiag] ScrollingFrame children: " .. table.concat(childNames, ", ")) end
+		return
+	end
 
 	recipientTemplate.Visible = false
 	senderTemplate.Visible    = false
+	if PHONEPANELS_VERBOSE_LOGS then print(string.format("[MessengerDiag] renderMessengerThread called — targetUserId=%s templates hidden", tostring(targetUserId))) end
 
 	for _, child in ipairs(scrolling:GetChildren()) do
 		if child ~= recipientTemplate and child ~= senderTemplate
@@ -522,8 +759,11 @@ local function renderMessengerThread(messengerPanel, snapshot, targetUserId)
 			child:Destroy()
 		end
 	end
+	refreshMessengerCanvasSize()
 
-	if typeof(targetUserId) ~= "number" then return end
+	if typeof(targetUserId) ~= "number" then
+		return
+	end
 
 	local selectedSummary = nil
 	for _, summary in ipairs(snapshot.conversations or {}) do
@@ -538,9 +778,18 @@ local function renderMessengerThread(messengerPanel, snapshot, targetUserId)
 		bubble.Visible = true
 		bubble.Name    = (isMine and "Sender_" or "Recipient_") .. tostring(message.sentAt or os.clock())
 		local textLabel = bubble:FindFirstChildWhichIsA("TextLabel", true)
-		if textLabel then textLabel.Text = tostring(message.text or "") end
+		if textLabel then
+			textLabel.Text = tostring(message.text or "")
+			textLabel.TextColor3 = Color3.fromRGB(30, 30, 30)
+		end
 		bubble.Parent = scrolling
 	end
+
+	-- Force-hide templates AFTER parenting all clones so UIListLayout reflow
+	-- cannot make them reappear.
+	recipientTemplate.Visible = false
+	senderTemplate.Visible    = false
+	refreshMessengerCanvasSize()
 end
 
 -- ── Notifications ─────────────────────────────────────────────────────────────
@@ -569,6 +818,7 @@ local function updatePhoneNotifications(snapshot)
 	local phoneRootFrame = phoneGui and phoneGui:FindFirstChild("Frame")
 	local notificationsRoot = phoneRootFrame and phoneRootFrame:FindFirstChild("Notifications")
 	if not (notificationsRoot and notificationsRoot:IsA("GuiObject")) then return end
+	notificationsRoot.Visible = true
 
 	local callInfo        = typeof(snapshot) == "table" and typeof(snapshot.call) == "table" and snapshot.call or nil
 	local callStatus      = callInfo and callInfo.status or "idle"
@@ -614,8 +864,11 @@ local function updatePhoneNotifications(snapshot)
 			for _, convo in ipairs((snapshot and snapshot.conversations) or {}) do
 				if (tonumber(convo.unread) or 0) > 0 then
 					senderName = convo.otherDisplayName or convo.otherName or senderName
+					if isValidUserId(convo.otherUserId) then
+						attachUserIdToGoToMessengerButtons(messageFrame, convo.otherUserId)
+					end
 					local pfp = messageFrame:FindFirstChild("PFP")
-					if pfp and (pfp:IsA("ImageLabel") or pfp:IsA("ImageButton")) and typeof(convo.otherUserId) == "number" then
+					if pfp and (pfp:IsA("ImageLabel") or pfp:IsA("ImageButton")) and isValidUserId(convo.otherUserId) then
 						local captured = pfp
 						local otherUserId = convo.otherUserId
 						task.spawn(function()
@@ -873,17 +1126,17 @@ end
 -- ── openMessengerForTarget ────────────────────────────────────────────────────
 openMessengerForTarget = function(targetUserId)
 	if typeof(targetUserId) ~= "number" then targetUserId = getCurrentCallTargetUserId() end
-	if typeof(targetUserId) ~= "number" then
+	if not isValidUserId(targetUserId) then
 		warn("[PhonePanels] No target user available for GoToMessenger")
 		return
 	end
+	if PHONEPANELS_VERBOSE_LOGS then print(string.format("[MessengerDiag] openMessengerForTarget called -> targetUserId=%s", tostring(targetUserId))) end
 	selectedContactUserId      = targetUserId
 	selectedContactDisplayName = getContactDisplayName(targetUserId)
+	if PHONEPANELS_VERBOSE_LOGS then print(string.format("[MessengerDiag] Firing OpenConversation from GoToMessenger -> targetUserId=%s", tostring(targetUserId))) end
 	fireAction("OpenConversation", { targetUserId = targetUserId })
+	if PHONEPANELS_VERBOSE_LOGS then print("[MessengerDiag] Opening app 'messenger' from GoToMessenger") end
 	openApp("messenger")
-	setTaggedGuiVisible(TAG_CONTACTS_GUI,  false)
-	setTaggedGuiVisible(TAG_SETTINGS_GUI,  false)
-	setTaggedGuiVisible(TAG_MESSENGER_GUI, true)
 end
 
 -- ── Communication state (call UI, settings, messenger) ───────────────────────
@@ -893,16 +1146,16 @@ applyPhoneCommunicationState = function(snapshot)
 	reconcilePendingSettings(snapshot)
 	updatePhoneNotifications(snapshot)
 	updateMessageCountBadge(snapshot)
+	local showPhoneModel = typeof(snapshot) == "table" and snapshot.isOpen == true
 
 	-- Clock text across all phone panels
 	local clockText = typeof(snapshot) == "table" and typeof(snapshot.clockText) == "string"
 		and snapshot.clockText or ""
-	for _, desc in ipairs(phoneModelFrame:GetDescendants()) do
-		if desc.Name == "Time" and desc:IsA("TextLabel") then desc.Text = clockText end
+	if showPhoneModel then
+		applyClockText(clockText)
 	end
 
 	-- Realty GUI (shown on home screen when market button was used)
-	local showPhoneModel = typeof(snapshot) == "table" and snapshot.isOpen == true
 	local realtyVisible = showPhoneModel and normalizeApp(snapshot.activeApp) == "home" and marketRealtyOpen
 	for _, tagged in ipairs(CollectionService:GetTagged(TAG_REALTY_GUI)) do
 		if tagged:IsDescendantOf(playerGui) then setGuiVisible(tagged, realtyVisible) end
@@ -925,10 +1178,10 @@ applyPhoneCommunicationState = function(snapshot)
 		local verified             = settingsData.isVerified == true
 		local verificationPassId   = tonumber(settingsData.verificationGamePassId) or 0
 
-		local toggleBlockCalls    = settingsPanel:FindFirstChild("ToggleButtonBlockCalls")
-		local toggleBlockMessages = settingsPanel:FindFirstChild("ToggleButtonBlockMessages")
-		local toggleVerification  = settingsPanel:FindFirstChild("ToggleButtonVerification")
-		local verificationBadge   = settingsPanel:FindFirstChild("VerificationBadge")
+		local toggleBlockCalls    = settingsPanel:FindFirstChild("ToggleButtonBlockCalls", true)
+		local toggleBlockMessages = settingsPanel:FindFirstChild("ToggleButtonBlockMessages", true)
+		local toggleVerification  = settingsPanel:FindFirstChild("ToggleButtonVerification", true)
+		local verificationBadge   = settingsPanel:FindFirstChild("VerificationBadge", true)
 
 		applyToggleVisual(toggleBlockCalls,    blockCallsEnabled,    false)
 		applyToggleVisual(toggleBlockMessages, blockMessagesEnabled, false)
@@ -993,6 +1246,17 @@ applyPhoneCommunicationState = function(snapshot)
 
 	local callInfo          = typeof(snapshot) == "table" and typeof(snapshot.call) == "table" and snapshot.call or nil
 	local callStatus        = callInfo and callInfo.status or "idle"
+
+	-- [CALL-DIAG] Log call state on every snapshot
+	if PHONEPANELS_VERBOSE_LOGS then
+		print(string.format("[CallDiag] status=%s startedAt=%s elapsedSeconds=%s startCallPanel=%s connectedCallFrame=%s",
+			tostring(callStatus),
+			tostring(callInfo and callInfo.startedAt),
+			tostring(callInfo and callInfo.elapsedSeconds),
+			tostring(startCallPanel ~= nil),
+			tostring(connectedCallFrame ~= nil)
+		))
+	end
 	local activeCallUserId  = callInfo and callInfo.withUserId or nil
 	local activeTargetUserId = activeCallUserId or selectedContactUserId
 	local activeContact     = getContactFromSnapshot(snapshot, activeTargetUserId)
@@ -1131,17 +1395,35 @@ applyPhoneCommunicationState = function(snapshot)
 		local connectedLabel  = connectedCallFrame:FindFirstChild("Connected")
 		local callingYouLabel = connectedCallFrame:FindFirstChild("Usersiscallingyou")
 		local timeOnCall      = connectedCallFrame:FindFirstChild("TimeOnCall")
+		-- [CALL-DIAG] Log what children were found
+		if PHONEPANELS_VERBOSE_LOGS then
+			print(string.format("[CallDiag] connectedCallFrame children — Connected=%s Usersiscallingyou=%s TimeOnCall=%s",
+				tostring(connectedLabel ~= nil),
+				tostring(callingYouLabel ~= nil),
+				tostring(timeOnCall ~= nil)
+			))
+		end
 		if connectedLabel  and connectedLabel:IsA("TextLabel")  then connectedLabel.Text = "Connected" end
 		if callingYouLabel and callingYouLabel:IsA("TextLabel") then callingYouLabel.Text = displayName end
 		if timeOnCall      and timeOnCall:IsA("TextLabel")      then timeOnCall.Text = formatElapsed(callInfo and callInfo.elapsedSeconds or 0) end
+		if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CallDiag] connectedCallFrame.Visible=%s (callStatus=%s)", tostring(callStatus == "connected"), tostring(callStatus))) end
 		connectedCallFrame.Visible = callStatus == "connected"
+	else
+		if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CallDiag] connectedCallFrame NOT FOUND — startCallPanel=%s", tostring(startCallPanel ~= nil))) end
+		if startCallPanel then
+			local childNames = {}
+			for _, c in ipairs(startCallPanel:GetChildren()) do table.insert(childNames, c.Name) end
+			if PHONEPANELS_VERBOSE_LOGS then print("[CallDiag] startCallPanel children: " .. table.concat(childNames, ", ")) end
+		end
 	end
 
 	for _, startButton in ipairs(CollectionService:GetTagged("StartCallButton")) do
 		if startButton:IsDescendantOf(playerGui) then
 			connectButton(startButton, function()
-				if not selectedContactUserId then warn("[PhonePanels] Select a contact first"); return end
+				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CallDiag] StartCallButton clicked — selectedContactUserId=%s", tostring(selectedContactUserId))) end
+				if not isValidUserId(selectedContactUserId) then warn("[PhonePanels] Select a valid contact first"); return end
 				openApp("phone")
+				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CallDiag] Firing StartCall action for userId=%s", tostring(selectedContactUserId))) end
 				fireAction("StartCall", { targetUserId = selectedContactUserId })
 			end)
 		end
@@ -1154,17 +1436,26 @@ applyPhoneCommunicationState = function(snapshot)
 			if btn and (btn:IsA("GuiButton") or btn:IsA("GuiObject")) then connectButton(btn, action) end
 		end
 	end
-	bindByNames(callingFrame,       { "Answer", "Accept", "Pickup", "PickUp" }, function() fireAction("AcceptCall") end)
+	bindByNames(callingFrame,       { "Answer", "Accept", "Pickup", "PickUp" }, function()
+		if PHONEPANELS_VERBOSE_LOGS then print("[CallDiag] AcceptCall button clicked — firing AcceptCall action") end
+		fireAction("AcceptCall")
+	end)
 	bindByNames(callingFrame,       { "Decline", "Hangup", "EndCall", "Cancel" }, function() fireAction("EndCall") end)
 	bindByNames(connectedCallFrame, { "Decline", "Hangup", "EndCall", "Cancel" }, function() fireAction("EndCall") end)
 
 	-- Messenger panel
 	local messengerPanel = phoneModelFrame:FindFirstChild("Messenger")
 	if messengerPanel then
-		local activeConversationUserId = selectedContactUserId or snapshot.activeConversationUserId
-		if not activeConversationUserId then
-			local firstSummary = snapshot.conversations and snapshot.conversations[1] or nil
-			activeConversationUserId = firstSummary and firstSummary.otherUserId or nil
+		hideMessengerTemplates(messengerPanel)
+		local activeConversationUserId = selectedContactUserId
+		if not isValidUserId(activeConversationUserId) then
+			activeConversationUserId = snapshot.activeConversationUserId
+		end
+		if not isValidUserId(activeConversationUserId) then
+			if activeConversationUserId ~= nil then
+				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[MessengerDiag] Ignoring invalid activeConversationUserId=%s", tostring(activeConversationUserId))) end
+			end
+			activeConversationUserId = nil
 		end
 
 		if snapshot.activeConversationUserId == activeConversationUserId then
@@ -1181,9 +1472,7 @@ applyPhoneCommunicationState = function(snapshot)
 			setIdentityOnFrame(messengerPanel, activeConversationUserId, contact and contact.displayName or "Conversation")
 		end
 
-		if messengerPanel.Visible then
-			renderMessengerThread(messengerPanel, snapshot, activeConversationUserId)
-		end
+		renderMessengerThread(messengerPanel, snapshot, activeConversationUserId)
 
 		local inputBox = findFirstDescendantByName(messengerPanel, "InputText")
 			or findFirstDescendantByName(messengerPanel, "MessageInput")
@@ -1264,13 +1553,79 @@ local function onSnapshot(snapshot)
 	if snapshot.isOpen == true then
 		local app = string.lower(tostring(snapshot.activeApp or ""))
 		if app == "contacts" and contactsDirty then buildContactsList() end
-		if app == "messenger" then messagesDirty = true; buildMessagesList() end
+		if app == "messenger" then
+			local messagesKey = computeMessagesSnapshotKey(snapshot)
+			if messagesDirty or messagesKey ~= lastMessagesSnapshotKey then
+				lastMessagesSnapshotKey = messagesKey
+				buildMessagesList()
+			end
+		end
 	end
 
 	applyPhoneCommunicationState(snapshot)
 end
 
 updatedRemote.OnClientEvent:Connect(onSnapshot)
+
+-- ── Live call timer ───────────────────────────────────────────────────────────
+do
+	local lastTickSecond = -1
+	local timerLoggedNoFrame = false
+	RunService.Heartbeat:Connect(function()
+		local snap = currentSnapshot
+		if not snap then return end
+		local call = snap.call
+		if type(call) ~= "table" or call.status ~= "connected" then
+			if lastTickSecond ~= -1 then
+				print("[CallTimer] Call no longer connected, stopping ticker")
+			end
+			lastTickSecond = -1
+			timerLoggedNoFrame = false
+			return
+		end
+		local startedAt = tonumber(call.startedAt) or 0
+		if startedAt <= 0 then
+			if lastTickSecond == -1 then print("[CallTimer] Connected but startedAt=0, cannot tick") end
+			return
+		end
+		local elapsed = math.max(0, os.time() - startedAt)
+		local thisSec = elapsed
+		if thisSec == lastTickSecond then return end
+		lastTickSecond = thisSec
+		-- Update the TimeOnCall label in ConnectedCall frame
+		if phoneModelFrame then
+			local startCallPanel = phoneModelFrame:FindFirstChild("StartCall")
+			local connectedFrame = startCallPanel and startCallPanel:FindFirstChild("ConnectedCall")
+			local lbl = connectedFrame and connectedFrame:FindFirstChild("TimeOnCall")
+			if lbl and lbl:IsA("TextLabel") then
+				timerLoggedNoFrame = false
+				lbl.Text = formatElapsed(elapsed)
+				if elapsed <= 2 then
+					print(string.format("[CallTimer] Ticking — elapsed=%ds label found, text set to '%s'", elapsed, lbl.Text))
+				end
+			else
+				if not timerLoggedNoFrame then
+					timerLoggedNoFrame = true
+					print(string.format("[CallTimer] WARN: Cannot update timer — startCallPanel=%s connectedFrame=%s TimeOnCall=%s",
+						tostring(startCallPanel ~= nil),
+						tostring(connectedFrame ~= nil),
+						tostring(lbl ~= nil)
+					))
+					if connectedFrame then
+						local names = {}
+						for _, c in ipairs(connectedFrame:GetChildren()) do table.insert(names, c.Name .. "(" .. c.ClassName .. ")") end
+						print("[CallTimer] ConnectedCall children: " .. table.concat(names, ", "))
+					end
+				end
+			end
+		else
+			if not timerLoggedNoFrame then
+				timerLoggedNoFrame = true
+				print("[CallTimer] WARN: phoneModelFrame is nil — Bootstrap not finished yet?")
+			end
+		end
+	end)
+end
 
 MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player, gamePassId, wasPurchased)
 	if player ~= localPlayer or not wasPurchased then return end
@@ -1293,13 +1648,22 @@ task.spawn(function()
 	local rootFrame = phoneGui:WaitForChild("Frame")
 	local model     = rootFrame:WaitForChild("PhoneModel")
 	phoneModelFrame = model
+	rebuildClockLabelCache()
+	model.DescendantAdded:Connect(function(desc)
+		if desc.Name == "Time" and desc:IsA("TextLabel") then
+			table.insert(clockLabelCache, desc)
+			if lastClockText ~= nil then
+				desc.Text = lastClockText
+			end
+		end
+	end)
 
 	initContactsPanel(model)
 	initMessagesPanel(model)
 	initInOutCallsPanel(model)
 
 	-- ── Wire Home/Back/Close buttons inside all phone panels ──────────────────
-	local PANEL_NAMES = { "Home","Contacts","Messages","Messenger","Settings","Map","Calls","StartCall","Phone","Calling" }
+	local PANEL_NAMES = { "Home","Contacts","Messages","Messenger","Settings","Map","Calls","StartCall","Phone","Calling","BlockUser" }
 	for _, panelName in ipairs(PANEL_NAMES) do
 		local panel = model:FindFirstChild(panelName)
 		if not panel then continue end
@@ -1341,9 +1705,36 @@ task.spawn(function()
 		end)
 	end
 
+	local function wireAnyTaggedGuiButton(tag, callback)
+		local count = 0
+		for _, instance in ipairs(CollectionService:GetTagged(tag)) do
+			if instance:IsA("GuiObject") then
+				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CustomUIButton] Wiring existing button tag=%s instance=%s", tag, instance:GetFullName())) end
+				connectButton(instance, callback)
+				count += 1
+			end
+		end
+		if count == 0 then
+			if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CustomUIButton] WARNING: no existing buttons found for tag=%s", tag)) end
+		end
+		CollectionService:GetInstanceAddedSignal(tag):Connect(function(instance)
+			if instance:IsA("GuiObject") then
+				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CustomUIButton] Wiring new button tag=%s instance=%s", tag, instance:GetFullName())) end
+				connectButton(instance, callback)
+			end
+		end)
+	end
+
 	wire(TAG_CONTACTS_BUTTON, function() openApp("contacts") end)
 	wire(TAG_MESSENGER_BUTTON, function()
-		setTaggedGuiVisible(TAG_MESSENGER_GUI, true)
+		if PHONEPANELS_VERBOSE_LOGS then print("[MessengerDiag] MessengerButton clicked -> clearing active conversation and opening MessagesGUI list") end
+		selectedContactUserId = nil
+		selectedContactDisplayName = nil
+		if PHONEPANELS_VERBOSE_LOGS then print("[MessengerDiag] Firing ClearConversation from MessengerButton") end
+		fireAction("ClearConversation")
+		setTaggedGuiVisible(TAG_MESSAGES_GUI, true)
+		setTaggedGuiVisible(TAG_MESSENGER_GUI, false)
+		if PHONEPANELS_VERBOSE_LOGS then print("[MessengerDiag] Opening app 'messenger' from MessengerButton") end
 		openApp("messenger")
 	end)
 	wire(TAG_SETTINGS_BUTTON, function() openApp("settings") end)
@@ -1357,13 +1748,13 @@ task.spawn(function()
 		callsSubviewMode = "inout"
 		openApp("phone")
 	end)
-	wire(TAG_GOTO_MESSENGER_BUTTON, function() openMessengerForTarget(nil) end)
 	-- GoToMessenger needs UserId attribute per-instance; handled via GetInstanceAddedSignal below
 	for _, instance in ipairs(CollectionService:GetTagged(TAG_GOTO_MESSENGER_BUTTON)) do
 		if instance:IsDescendantOf(playerGui) then
 			local capturedInst = instance
 			connectButton(instance, function()
-				local uid = capturedInst:GetAttribute("UserId")
+				local uid = resolveGoToMessengerTarget(capturedInst)
+				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[MessengerDiag] GoToMessenger clicked (existing tag instance) -> resolved UserId=%s", tostring(uid))) end
 				openMessengerForTarget(typeof(uid) == "number" and uid or nil)
 			end)
 		end
@@ -1371,7 +1762,8 @@ task.spawn(function()
 	CollectionService:GetInstanceAddedSignal(TAG_GOTO_MESSENGER_BUTTON):Connect(function(instance)
 		if not instance:IsDescendantOf(playerGui) then return end
 		connectButton(instance, function()
-			local uid = instance:GetAttribute("UserId")
+			local uid = resolveGoToMessengerTarget(instance)
+			if PHONEPANELS_VERBOSE_LOGS then print(string.format("[MessengerDiag] GoToMessenger clicked (new tag instance) -> resolved UserId=%s", tostring(uid))) end
 			openMessengerForTarget(typeof(uid) == "number" and uid or nil)
 		end)
 	end)
@@ -1380,6 +1772,134 @@ task.spawn(function()
 	wire(TAG_PHONE_HOME_BUTTON,  goPhoneHome)
 	wire(TAG_CLOSE_PHONE_BUTTON, function() fireAction("ClosePhone") end)
 	wire(TAG_CLOSE_PHONE_GUI,    function() fireAction("ClosePhone") end)
+
+	-- ── RealtyMarket button → show/hide tagged Realty GUI ────────────────────
+	local function setAnyTaggedUiVisible(tag: string, visible: boolean)
+		local count = 0
+		for _, inst in ipairs(CollectionService:GetTagged(tag)) do
+			if inst:IsA("ScreenGui") then
+				print(string.format("[CustomUIButton] Setting ScreenGui tag=%s instance=%s visible=%s", tag, inst:GetFullName(), tostring(visible)))
+				inst.Enabled = visible
+				count += 1
+			elseif inst:IsA("LayerCollector") then
+				print(string.format("[CustomUIButton] Setting LayerCollector tag=%s instance=%s visible=%s", tag, inst:GetFullName(), tostring(visible)))
+				inst.Enabled = visible
+				count += 1
+			elseif inst:IsA("GuiObject") then
+				print(string.format("[CustomUIButton] Setting GuiObject tag=%s instance=%s visible=%s", tag, inst:GetFullName(), tostring(visible)))
+				inst.Visible = visible
+				count += 1
+			end
+		end
+		if count == 0 then
+			print(string.format("[CustomUIButton] WARNING: no instances found with tag=%s", tag))
+		end
+	end
+
+	local function anyTaggedUiVisible(tag: string): boolean
+		local foundInstances = {}
+		for _, inst in ipairs(CollectionService:GetTagged(tag)) do
+			if inst:IsA("ScreenGui") or inst:IsA("LayerCollector") then
+				if inst.Enabled then
+					print(string.format("[CustomUIButton] Found visible instance tag=%s name=%s (Enabled=true)", tag, inst:GetFullName()))
+					return true
+				end
+			elseif inst:IsA("GuiObject") then
+				if inst.Visible then
+					print(string.format("[CustomUIButton] Found visible instance tag=%s name=%s (Visible=true)", tag, inst:GetFullName()))
+					return true
+				end
+			end
+			table.insert(foundInstances, { name = inst:GetFullName(), class = inst.ClassName })
+		end
+		print(string.format("[CustomUIButton] No visible instances for tag=%s (found %d total)", tag, #foundInstances))
+		for _, info in ipairs(foundInstances) do
+			print(string.format("  -> %s (%s)", info.name, info.class))
+		end
+		return false
+	end
+
+	wireAnyTaggedGuiButton("RealtyMarket", function()
+		print("[CustomUIButton] RealtyMarket button CLICKED")
+		local anyVisible = anyTaggedUiVisible("RealtyGUI")
+		print(string.format("[CustomUIButton] RealtyMarket toggle: anyVisible=%s -> setting to %s", tostring(anyVisible), tostring(not anyVisible)))
+		setAnyTaggedUiVisible("RealtyGUI", not anyVisible)
+	end)
+
+	-- ── SettingsGUIButton → show/hide tagged FolderSettingsGUI ───────────────
+	wireAnyTaggedGuiButton("SettingsGUIButton", function()
+		print("[CustomUIButton] SettingsGUIButton CLICKED")
+		local anyVisible = anyTaggedUiVisible("FolderSettingsGUI")
+		print(string.format("[CustomUIButton] SettingsGUI toggle: anyVisible=%s -> setting to %s", tostring(anyVisible), tostring(not anyVisible)))
+		setAnyTaggedUiVisible("FolderSettingsGUI", not anyVisible)
+	end)
+
+	-- Ensure any Gui named "BackButton" under PhoneGUI is wired to goPhoneBack
+	if phoneGui and phoneGui:IsA("ScreenGui") then
+		for _, desc in ipairs(phoneGui:GetDescendants()) do
+			if desc.Name == "BackButton" and (desc:IsA("GuiButton") or desc:IsA("GuiObject")) then
+				connectButton(desc, goPhoneBack)
+			end
+		end
+		phoneGui.DescendantAdded:Connect(function(desc)
+			if desc.Name == "BackButton" and (desc:IsA("GuiButton") or desc:IsA("GuiObject")) then
+				connectButton(desc, goPhoneBack)
+			end
+		end)
+
+		-- Also wire Home/GoHome buttons under PhoneGUI
+		for _, desc in ipairs(phoneGui:GetDescendants()) do
+			if (desc.Name == "HomeButton" or desc.Name == "GoHome") and (desc:IsA("GuiButton") or desc:IsA("GuiObject")) then
+				connectButton(desc, goPhoneHome)
+			end
+		end
+		phoneGui.DescendantAdded:Connect(function(desc)
+			if (desc.Name == "HomeButton" or desc.Name == "GoHome") and (desc:IsA("GuiButton") or desc:IsA("GuiObject")) then
+				connectButton(desc, goPhoneHome)
+			end
+		end)
+	end
+
+	-- Generic fallback: close buttons on non-phone UI trees should hide their nearest UI root.
+	local CLOSE_BUTTON_NAMES = { Close=true, CloseButton=true, Exit=true, X=true }
+	local function isPhoneTaggedCloseButton(inst: Instance): boolean
+		return CollectionService:HasTag(inst, TAG_CLOSE_PHONE_BUTTON)
+			or CollectionService:HasTag(inst, TAG_CLOSE_PHONE_GUI)
+	end
+	local function closeNearestNonPhoneUi(buttonInst: Instance)
+		if phoneGui and buttonInst:IsDescendantOf(phoneGui) then return end
+		local uiObject = buttonInst:FindFirstAncestorWhichIsA("GuiObject")
+		while uiObject and uiObject.Parent do
+			local parent = uiObject.Parent
+			if parent:IsA("ScreenGui") or parent:IsA("BillboardGui") or parent:IsA("SurfaceGui") then
+				if parent:IsA("ScreenGui") then
+					parent.Enabled = false
+				else
+					parent.Enabled = false
+				end
+				return
+			end
+			uiObject = parent:IsA("GuiObject") and parent or nil
+		end
+		local fallback = buttonInst:FindFirstAncestorWhichIsA("GuiObject")
+		if fallback then fallback.Visible = false end
+	end
+	for _, desc in ipairs(playerGui:GetDescendants()) do
+		if (desc:IsA("GuiButton") or desc:IsA("GuiObject"))
+			and CLOSE_BUTTON_NAMES[desc.Name]
+			and not isPhoneTaggedCloseButton(desc)
+		then
+			connectButton(desc, function() closeNearestNonPhoneUi(desc) end)
+		end
+	end
+	playerGui.DescendantAdded:Connect(function(desc)
+		if (desc:IsA("GuiButton") or desc:IsA("GuiObject"))
+			and CLOSE_BUTTON_NAMES[desc.Name]
+			and not isPhoneTaggedCloseButton(desc)
+		then
+			connectButton(desc, function() closeNearestNonPhoneUi(desc) end)
+		end
+	end)
 
 	-- ── Initial snapshot ──────────────────────────────────────────────────────
 	local ok, snapshot = pcall(function() return getSnapshotRemote:InvokeServer() end)

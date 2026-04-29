@@ -63,10 +63,18 @@ local fadeOverlayFrame = nil
 local lastSubmittedStopPosition = nil
 local lastSyncTraceLogAt = 0
 local syncTraceEnabled = (typeof(BurglaryConfig.Debug) == "table" and BurglaryConfig.Debug.syncTrace == true)
+local judgeVerboseEnabled = RunService:IsStudio()
+	and typeof(BurglaryConfig.Debug) == "table"
+	and BurglaryConfig.Debug.judgeVerbose ~= false
 local awaitingStopResult = false
 local stealWindowSeconds = 0
 local stealWindowEndsAt = 0
 local stealWindowActive = false
+local stopInputUnlockAt = 0
+local currentGreenCenter = 0.5
+local currentGreenSize = 0.2
+local currentYellowCenter = 0.5
+local currentYellowSize = 0.08
 
 local setMainVisible
 local setStealButtonEnabled
@@ -104,6 +112,20 @@ local function syncTraceLog(message)
 	if syncTraceEnabled then
 		print(string.format("[BURGLARY TRACE] %s", message))
 	end
+end
+
+local function judgeLog(message)
+	if judgeVerboseEnabled then
+		print(string.format("[BURGLARY JUDGE][Client] %s", tostring(message)))
+	end
+end
+
+local function isInZone(position, center, size)
+	if typeof(position) ~= "number" then
+		return false
+	end
+	local half = (size or 0) * 0.5
+	return math.abs(position - (center or 0.5)) <= half
 end
 
 local function isTextGuiObject(gui)
@@ -504,6 +526,10 @@ local function beginMinigame(payload)
 
 	applyZoneVisual(refs.greenZone, payload.greenCenter or 0.5, payload.greenSize or 0.2)
 	applyZoneVisual(refs.luckZone, payload.yellowCenter or payload.greenCenter or 0.5, payload.yellowSize or 0.08)
+	currentGreenCenter = payload.greenCenter or 0.5
+	currentGreenSize = payload.greenSize or 0.2
+	currentYellowCenter = payload.yellowCenter or payload.greenCenter or 0.5
+	currentYellowSize = payload.yellowSize or 0.08
 	updateWinFillVisual(displayLinePosition)
 	showOnlyResult(nil)
 	setClaimWindowVisible(false)
@@ -513,11 +539,26 @@ local function beginMinigame(payload)
 	setProximityPromptsEnabled(false)
 	lastSubmittedStopPosition = nil
 	awaitingStopResult = false
+	-- Prevent proximity prompt key bleed-through from instantly submitting Stop.
+	stopInputUnlockAt = os.clock() + 0.35
 
 	local marker = refs.meterBg and refs.meterBg:FindFirstChild("LandingMarker")
 	if marker and marker:IsA("GuiObject") then
 		marker.Visible = false
 	end
+
+	judgeLog(string.format(
+		"start line=%.3f green=[%.3f..%.3f] (center=%.3f size=%.3f) yellow=[%.3f..%.3f] (center=%.3f size=%.3f)",
+		targetLinePosition,
+		currentGreenCenter - (currentGreenSize * 0.5),
+		currentGreenCenter + (currentGreenSize * 0.5),
+		currentGreenCenter,
+		currentGreenSize,
+		currentYellowCenter - (currentYellowSize * 0.5),
+		currentYellowCenter + (currentYellowSize * 0.5),
+		currentYellowCenter,
+		currentYellowSize
+	))
 
 	syncTraceLog(string.format("MinigameStarted: line=%.3f greenCenter=%.3f greenSize=%.3f yellowCenter=%.3f yellowSize=%.3f", targetLinePosition, payload.greenCenter or 0.5, payload.greenSize or 0.2, payload.yellowCenter or payload.greenCenter or 0.5, payload.yellowSize or 0.08))
 end
@@ -537,6 +578,7 @@ local function failMinigame(reason, payload)
 	end
 	if payload and payload.judgeInfo then
 		local j = payload.judgeInfo
+		judgeLog(string.format("failed submitted=%.3f judged=%.3f server=%.3f inGreen=%s inYellow=%s", j.submittedLinePosition or -1, j.judgedLinePosition or -1, j.serverLinePosition or -1, tostring(j.inGreen), tostring(j.inYellow)))
 		syncTraceLog(string.format("Failed: submitted=%.3f judged=%.3f server=%.3f inGreen=%s inYellow=%s", j.submittedLinePosition or -1, j.judgedLinePosition or -1, j.serverLinePosition or -1, tostring(j.inGreen), tostring(j.inYellow)))
 	end
 
@@ -578,6 +620,7 @@ local function resolveMinigame(payload)
 	end
 	if payload and payload.judgeInfo then
 		local j = payload.judgeInfo
+		judgeLog(string.format("resolved zone=%s submitted=%.3f judged=%.3f server=%.3f inGreen=%s inYellow=%s", tostring(payload.zone), j.submittedLinePosition or -1, j.judgedLinePosition or -1, j.serverLinePosition or -1, tostring(j.inGreen), tostring(j.inYellow)))
 		syncTraceLog(string.format("Resolved zone=%s submitted=%.3f judged=%.3f server=%.3f inGreen=%s inYellow=%s", tostring(payload.zone), j.submittedLinePosition or -1, j.judgedLinePosition or -1, j.serverLinePosition or -1, tostring(j.inGreen), tostring(j.inYellow)))
 	end
 end
@@ -695,6 +738,9 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if awaitingStopResult then
 		return
 	end
+	if os.clock() < stopInputUnlockAt then
+		return
+	end
 	local isMouseStop = input.UserInputType == Enum.UserInputType.MouseButton1
 	local isKeyStop = input.UserInputType == Enum.UserInputType.Keyboard
 		and (input.KeyCode == Enum.KeyCode.E or input.KeyCode == Enum.KeyCode.Space or input.KeyCode == Enum.KeyCode.Return)
@@ -716,6 +762,8 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	local rendered = getRenderedLinePosition()
 	local markerWidthNorm = getMarkerWidthNormalized()
 	local submitted = math.clamp(rendered or displayLinePosition or predicted, 0, 1)
+	local localInGreen = isInZone(submitted, currentGreenCenter, currentGreenSize)
+	local localInYellow = isInZone(submitted, currentYellowCenter, currentYellowSize)
 	lastSubmittedStopPosition = submitted
 	awaitingStopResult = true
 	displayLinePosition = submitted
@@ -724,6 +772,7 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	updateWinFillVisual(submitted)
 	setStatus("Checking...")
 	print(string.format("[BURGLARY DEBUG] Stop sent: submitted=%.3f rendered=%.3f display=%.3f", submitted, rendered or -1, displayLinePosition))
+	judgeLog(string.format("stop sent gameProcessed=%s submitted=%.3f rendered=%.3f predicted=%.3f display=%.3f markerWidth=%.4f localInGreen=%s localInYellow=%s green=[%.3f..%.3f] yellow=[%.3f..%.3f]", tostring(gameProcessed), submitted, rendered or -1, predicted, displayLinePosition, markerWidthNorm or -1, tostring(localInGreen), tostring(localInYellow), currentGreenCenter - (currentGreenSize * 0.5), currentGreenCenter + (currentGreenSize * 0.5), currentYellowCenter - (currentYellowSize * 0.5), currentYellowCenter + (currentYellowSize * 0.5)))
 	syncTraceLog(string.format("Stop submit: submitted=%.3f rendered=%.3f display=%.3f predicted=%.3f target=%.3f markerWidth=%.4f", submitted, rendered or -1, displayLinePosition, predicted, targetLinePosition, markerWidthNorm or -1))
 	burglaryActionRemote:FireServer({ action = "Stop", linePosition = submitted, markerWidthNorm = markerWidthNorm })
 end)

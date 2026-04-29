@@ -11,13 +11,17 @@ local remotesFolder = ReplicatedStorage:WaitForChild(CarRemotes.FolderName)
 local openedRemote = remotesFolder:WaitForChild(CarRemotes.DealershipOpened)
 local actionRemote = remotesFolder:WaitForChild(CarRemotes.DealershipAction)
 
--- Wait for the GUI tagged "DealershipGUI" (built in Studio, cloned into PlayerGui)
+-- Wait for the GUI tagged "DealershipGUI" that actually lives under PlayerGui.
 local screenGui
 repeat
 	local tagged = CollectionService:GetTagged("DealershipGUI")
-	if #tagged > 0 then
-		screenGui = tagged[1]
-	else
+	for _, inst in ipairs(tagged) do
+		if inst:IsDescendantOf(playerGui) then
+			screenGui = inst
+			break
+		end
+	end
+	if not screenGui then
 		task.wait(0.1)
 	end
 until screenGui
@@ -27,7 +31,15 @@ local frame = screenGui:WaitForChild("Frame")
 local listContainer = frame:WaitForChild("ListContainer")
 local list = listContainer:WaitForChild("List")
 local itemTemplate = list:WaitForChild("CarItemTemplate")
-local closeButton = listContainer:WaitForChild("CloseButton")
+local closeButton = listContainer:FindFirstChild("CloseButton")
+	or frame:FindFirstChild("CloseButton", true)
+if not closeButton then
+	closeButton = listContainer:WaitForChild("CloseButton", 5)
+		or frame:FindFirstChild("CloseButton", true)
+	if not closeButton then
+		warn("[Dealership] CloseButton missing under Frame.ListContainer; UI can still open but must be closed by server/state.")
+	end
+end
 
 local titleLabel    = frame:FindFirstChild("Title")
 local walletLabel   = frame:FindFirstChild("WalletLabel")
@@ -46,7 +58,7 @@ end
 
 local function clearRows()
 	for _, child in ipairs(list:GetChildren()) do
-		if child:IsA("Frame") and child ~= itemTemplate then
+		if child ~= itemTemplate and child:IsA("GuiObject") then
 			child:Destroy()
 		end
 	end
@@ -122,7 +134,9 @@ local function render(payload)
 	end
 end
 
-closeButton.Activated:Connect(closeUi)
+if closeButton and closeButton:IsA("GuiButton") then
+	closeButton.Activated:Connect(closeUi)
+end
 
 openedRemote.OnClientEvent:Connect(function(payload)
 	if typeof(payload) ~= "table" then

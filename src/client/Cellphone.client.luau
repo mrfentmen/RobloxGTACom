@@ -17,6 +17,9 @@
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CollectionService = game:GetService("CollectionService")
+local RunService        = game:GetService("RunService")
+
+local ENABLE_PHONE_DIAGNOSTICS = RunService:IsStudio()
 
 print("[Cellphone] Initializing...")
 
@@ -31,6 +34,7 @@ print("[Cellphone] PhoneRemotes loaded")
 
 -- GUI tags used for panel visibility toggling
 local TAG_CONTACTS_GUI = "ContactsGUI"
+local TAG_MESSAGES_GUI = "MessagesGUI"
 local TAG_MESSENGER_GUI = "MessengerGUI"
 local TAG_SETTINGS_GUI = "SettingsGUI"
 local TAG_MAP_GUI = "MapGUI"
@@ -62,6 +66,7 @@ local appHistoryStack = {}
 local lastKnownActiveApp = "home"
 local lastDiagnosticsHeartbeatAt = 0
 local lastDiagnosticsSnapshotAt = 0
+local lastMessengerFrameLogKey = ""
 
 -- ============================================================================
 -- Helpers
@@ -192,11 +197,13 @@ local function applyPhoneVisualState(snapshot)
 
 	local isOpen = snapshot.isOpen == true
 	local callInfo = typeof(snapshot.call) == "table" and snapshot.call or nil
+	local hasActiveConversation = typeof(snapshot.activeConversationUserId) == "number"
 	local isIncomingRinging = callInfo
 		and callInfo.status == "ringing"
 		and callInfo.direction == "incoming"
 	local uiEnabled      = isOpen or isIncomingRinging == true
 	local showPhoneModel = isOpen
+	local targetPanelName = getActivePanelName(snapshot.activeApp)
 
 	phoneGui.Enabled = uiEnabled
 	setGuiObjectVisible(phoneRootFrame,  uiEnabled)
@@ -207,7 +214,6 @@ local function applyPhoneVisualState(snapshot)
 
 	-- Panel switching
 	if phoneModelFrame then
-		local targetPanelName = getActivePanelName(snapshot.activeApp)
 		local foundAnyPanel   = false
 		for _, child in ipairs(phoneModelFrame:GetChildren()) do
 			if child:IsA("GuiObject") then
@@ -217,11 +223,15 @@ local function applyPhoneVisualState(snapshot)
 				elseif name == "Home" or name == "Contacts" or name == "Messenger"
 					or name == "Messages" or name == "Map" or name == "Phone"
 					or name == "Calls" or name == "Calling" or name == "Settings"
+					or name == "BlockUser" or name == "StartCall"
 				then
+					local isMessengerList = targetPanelName == "Messenger" and not hasActiveConversation and name == "Messages"
+					local isMessengerThread = targetPanelName == "Messenger" and hasActiveConversation and name == "Messenger"
 					local shouldShow = showPhoneModel and (
-						name == targetPanelName
-						or (targetPanelName == "Calls" and (name == "Calls" or name == "Calling" or name == "Phone"))
-						or (targetPanelName == "Messenger" and name == "Messages")
+						(targetPanelName ~= "Messenger" and name == targetPanelName)
+						or isMessengerList
+						or isMessengerThread
+						or (targetPanelName == "Calls" and (name == "Calls" or name == "Calling" or name == "Phone" or name == "StartCall"))
 					)
 					child.Visible  = shouldShow
 					foundAnyPanel  = foundAnyPanel or shouldShow
@@ -242,9 +252,50 @@ local function applyPhoneVisualState(snapshot)
 		if tagged:IsDescendantOf(playerGui) then setGuiVisible(tagged, contactsVisible) end
 	end
 
-	local messengerVisible = showPhoneModel and app == "messenger"
+	local messagesVisible = showPhoneModel and app == "messenger" and not hasActiveConversation
+	for _, tagged in ipairs(CollectionService:GetTagged(TAG_MESSAGES_GUI)) do
+		if tagged:IsDescendantOf(playerGui) then setGuiVisible(tagged, messagesVisible) end
+	end
+
+	local messengerVisible = showPhoneModel and app == "messenger" and hasActiveConversation
 	for _, tagged in ipairs(CollectionService:GetTagged(TAG_MESSENGER_GUI)) do
 		if tagged:IsDescendantOf(playerGui) then setGuiVisible(tagged, messengerVisible) end
+	end
+
+	-- Messaging frame route diagnostics (deduplicated to avoid log spam)
+	do
+		local modelMessagesVisible = false
+		local modelMessengerVisible = false
+		if phoneModelFrame then
+			local modelMessages = phoneModelFrame:FindFirstChild("Messages")
+			local modelMessenger = phoneModelFrame:FindFirstChild("Messenger")
+			modelMessagesVisible = modelMessages and modelMessages:IsA("GuiObject") and modelMessages.Visible or false
+			modelMessengerVisible = modelMessenger and modelMessenger:IsA("GuiObject") and modelMessenger.Visible or false
+		end
+		local logKey = table.concat({
+			tostring(snapshot.activeApp),
+			tostring(snapshot.activeConversationUserId),
+			tostring(targetPanelName),
+			tostring(messagesVisible),
+			tostring(messengerVisible),
+			tostring(modelMessagesVisible),
+			tostring(modelMessengerVisible),
+		}, "|")
+		if logKey ~= lastMessengerFrameLogKey then
+			lastMessengerFrameLogKey = logKey
+			if ENABLE_PHONE_DIAGNOSTICS then
+				print(string.format(
+					"[MessengerFrameDiag] activeApp=%s activeConversationUserId=%s targetPanel=%s tagged(MessagesGUI)=%s tagged(MessengerGUI)=%s model(Messages)=%s model(Messenger)=%s",
+					tostring(snapshot.activeApp),
+					tostring(snapshot.activeConversationUserId),
+					tostring(targetPanelName),
+					tostring(messagesVisible),
+					tostring(messengerVisible),
+					tostring(modelMessagesVisible),
+					tostring(modelMessengerVisible)
+				))
+			end
+		end
 	end
 
 	local settingsVisible = showPhoneModel and app == "settings"
@@ -271,6 +322,9 @@ end
 -- ============================================================================
 
 local function sendDiagnostics(kind, summary)
+	if not ENABLE_PHONE_DIAGNOSTICS then
+		return
+	end
 	if not diagnosticsRemote then
 		return
 	end
@@ -287,7 +341,9 @@ local function fireAction(action, extra)
 	local payload = extra or {}
 	payload.action = action
 	sendDiagnostics("action", action)
-	print(string.format("[Cellphone] fireAction → %s", action))
+	if ENABLE_PHONE_DIAGNOSTICS then
+		print(string.format("[Cellphone] fireAction → %s", action))
+	end
 	actionRemote:FireServer(payload)
 end
 
@@ -335,6 +391,9 @@ local function applySnapshot(snapshot)
 end
 
 task.spawn(function()
+	if not ENABLE_PHONE_DIAGNOSTICS then
+		return
+	end
 	while true do
 		task.wait(1)
 		if diagnosticsRemote then

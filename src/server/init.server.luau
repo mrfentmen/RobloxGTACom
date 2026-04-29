@@ -1,3 +1,5 @@
+local MapOptimizer = require(script:WaitForChild("MapOptimizer"))
+local SoundSanitizer = require(script:WaitForChild("SoundSanitizer"))
 local InventoryService = require(script:WaitForChild("InventoryService"))
 local MoneyService = require(script:WaitForChild("MoneyService"))
 local DownedService = require(script:WaitForChild("DownedService"))
@@ -16,6 +18,8 @@ local CarService = require(script:WaitForChild("CarService"))
 require(script:WaitForChild("AmmoManagerInit"))
 require(script:WaitForChild("AmmoPickup"))
 
+task.spawn(MapOptimizer.Init)    -- background: must not delay PhoneService or other Init calls
+task.spawn(SoundSanitizer.Init)  -- background: clears invalid SoundIds once at startup
 InventoryService.Init()
 MoneyService.Init()
 DownedService.Init()

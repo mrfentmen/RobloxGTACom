@@ -44,6 +44,7 @@ BurglaryConfig.Debug = {
 	cooldownRolls = false,
 	syncTrace = false,
 	holdResultPanels = false,
+	judgeVerbose = true,
 }
 
 BurglaryConfig.XP = {
@@ -82,6 +83,7 @@ BurglaryConfig.Minigame = {
 		middle = 1,
 		high = 1.12,
 	},
+	greenJudgePadding = 0.03,
 	yellowJudgePadding = 0.02,
 	yellowLuckBonus = 1.05,
 	greenLuckBonus = 0.35,

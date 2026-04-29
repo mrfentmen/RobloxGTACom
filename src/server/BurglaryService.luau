@@ -14,6 +14,24 @@ local QuestService = require(script.Parent.QuestService)
 
 local BurglaryService = {}
 
+local BURGLARY_DEBUG_LOGS = RunService:IsStudio()
+	and typeof(BurglaryConfig.Debug) == "table"
+	and BurglaryConfig.Debug.verbose == true
+local _print = print
+local function print(...)
+	if BURGLARY_DEBUG_LOGS then
+		_print(...)
+	end
+end
+local BURGLARY_JUDGE_LOGS = RunService:IsStudio()
+	and typeof(BurglaryConfig.Debug) == "table"
+	and BurglaryConfig.Debug.judgeVerbose ~= false
+local function judgePrint(...)
+	if BURGLARY_JUDGE_LOGS then
+		_print(...)
+	end
+end
+
 local remotes = {}
 local activeSessionsByUserId = {}
 local pendingRewardByUserId = {}
@@ -24,6 +42,7 @@ local globalPickpocketPromptConnection = nil
 local resolveSuccess
 local runtimeCooldownIdByInstance = setmetatable({}, { __mode = "k" })
 local runtimeCooldownIdCounter = 0
+local sessionDebugIdCounter = 0
 
 local function now()
 	return os.clock()
@@ -313,8 +332,10 @@ local function buildSession(player, actionType, sourceKey, areaType, sourceRef, 
 	local startedAt = now()
 	local duration = getMinigameDuration(areaType)
 	local displayEndsAt = startedAt + duration
+	sessionDebugIdCounter += 1
 
 	return {
+		debugId = sessionDebugIdCounter,
 		actionType = actionType,
 		sourceKey = sourceKey,
 		cooldownKey = cooldownKey,
@@ -345,6 +366,22 @@ local function startMinigame(player, actionType, sourceKey, areaType, sourceRef,
 
 	local session = buildSession(player, actionType, sourceKey, areaType, sourceRef, cooldownKey)
 	activeSessionsByUserId[player.UserId] = session
+	judgePrint(string.format(
+		"[BURGLARY JUDGE][ServerStart] user=%s session=%s action=%s area=%s startLine=%.3f greenCenter=%.3f greenSize=%.3f greenRange=[%.3f..%.3f] yellowCenter=%.3f yellowSize=%.3f yellowRange=[%.3f..%.3f]",
+		tostring(player.UserId),
+		tostring(session.debugId),
+		tostring(actionType),
+		tostring(areaType),
+		session.linePosition,
+		session.greenCenter,
+		session.greenSize,
+		session.greenCenter - (session.greenSize * 0.5),
+		session.greenCenter + (session.greenSize * 0.5),
+		session.yellowCenter,
+		session.yellowSize,
+		session.yellowCenter - (session.yellowSize * 0.5),
+		session.yellowCenter + (session.yellowSize * 0.5)
+	))
 
 	sendUpdate(player, {
 		action = "MinigameStarted",
@@ -597,7 +634,7 @@ end
 local function onStop(player, payload)
 	local session = getSession(player)
 	if not session or session.phase ~= "running" then
-		print(string.format("[BURGLARY DEBUG] Stop action: No session or wrong phase"))
+		judgePrint(string.format("[BURGLARY JUDGE][ServerStop] user=%s no active running session", tostring(player.UserId)))
 		return
 	end
 
@@ -612,7 +649,8 @@ local function onStop(player, payload)
 		markerWidthNorm = math.clamp(payload.markerWidthNorm, 0, 0.1)
 	end
 
-	local greenJudgeSize = math.clamp(session.greenSize + markerWidthNorm, 0, 1)
+	local greenPadding = BurglaryConfig.Minigame.greenJudgePadding or 0
+	local greenJudgeSize = math.clamp(session.greenSize + greenPadding + markerWidthNorm, 0, 1)
 	local inGreen = BurglaryConfig.isInZone(linePos, session.greenCenter, greenJudgeSize)
 	local yellowPadding = BurglaryConfig.Minigame.yellowJudgePadding or 0
 	local yellowJudgeSize = math.clamp(session.yellowSize + yellowPadding + markerWidthNorm, 0, greenJudgeSize)
@@ -632,17 +670,17 @@ local function onStop(player, payload)
 		inYellow = inYellow,
 	}
 
-	print(string.format("[BURGLARY DEBUG] Stop action: submitted=%.3f judged=%.3f server=%.3f markerWidth=%.4f inGreen=%s inYellow=%s", payload and payload.linePosition or -1, linePos, session.linePosition, markerWidthNorm, tostring(inGreen), tostring(inYellow)))
-	print(string.format("[BURGLARY DEBUG] Stop zones: greenJudge[%.3f..%.3f] greenRaw[%.3f..%.3f] yellowJudge[%.3f..%.3f] yellowRaw[%.3f..%.3f]", session.greenCenter - (greenJudgeSize * 0.5), session.greenCenter + (greenJudgeSize * 0.5), session.greenCenter - (session.greenSize * 0.5), session.greenCenter + (session.greenSize * 0.5), session.yellowCenter - (yellowJudgeSize * 0.5), session.yellowCenter + (yellowJudgeSize * 0.5), session.yellowCenter - (session.yellowSize * 0.5), session.yellowCenter + (session.yellowSize * 0.5)))
+	judgePrint(string.format("[BURGLARY JUDGE][ServerStop] user=%s session=%s submitted=%.3f judged=%.3f serverLine=%.3f markerWidth=%.4f inGreen=%s inYellow=%s", tostring(player.UserId), tostring(session.debugId), payload and payload.linePosition or -1, linePos, session.linePosition, markerWidthNorm, tostring(inGreen), tostring(inYellow)))
+	judgePrint(string.format("[BURGLARY JUDGE][ServerZones] user=%s session=%s greenJudge=[%.3f..%.3f] greenRaw=[%.3f..%.3f] yellowJudge=[%.3f..%.3f] yellowRaw=[%.3f..%.3f]", tostring(player.UserId), tostring(session.debugId), session.greenCenter - (greenJudgeSize * 0.5), session.greenCenter + (greenJudgeSize * 0.5), session.greenCenter - (session.greenSize * 0.5), session.greenCenter + (session.greenSize * 0.5), session.yellowCenter - (yellowJudgeSize * 0.5), session.yellowCenter + (yellowJudgeSize * 0.5), session.yellowCenter - (session.yellowSize * 0.5), session.yellowCenter + (session.yellowSize * 0.5)))
 
 	if not inGreen then
-		print("[BURGLARY DEBUG] FAILURE: Missed the timing")
+		judgePrint(string.format("[BURGLARY JUDGE][ServerResult] user=%s session=%s result=fail reason=Missed the timing", tostring(player.UserId), tostring(session.debugId)))
 		resolveFailure(player, session, "Missed the timing", judgeInfo)
 		return
 	end
 
 	local zone = inYellow and "yellow" or "green"
-	print(string.format("[BURGLARY DEBUG] SUCCESS: Zone=%s", zone))
+	judgePrint(string.format("[BURGLARY JUDGE][ServerResult] user=%s session=%s result=success zone=%s", tostring(player.UserId), tostring(session.debugId), tostring(zone)))
 	resolveSuccess(player, session, zone, judgeInfo)
 end
 
@@ -713,7 +751,7 @@ local function handleAction(player, payload)
 	end
 
 	if action == "Stop" then
-		print(string.format("[BURGLARY DEBUG] Stop received: player=%s submitted=%.3f", player.Name, payload.linePosition or -1))
+		judgePrint(string.format("[BURGLARY JUDGE][ServerRecv] user=%s name=%s submitted=%.3f", tostring(player.UserId), player.Name, payload.linePosition or -1))
 		onStop(player, payload)
 	elseif action == "Cancel" then
 		resolveFailure(player, getSession(player), "Cancelled")

@@ -28,6 +28,7 @@ local jobUpdatedRemote   = jobRemoteFolder:WaitForChild(JobRemotes.Updated)
 -- ── State ─────────────────────────────────────────────────────────────────────
 local currentJobSnapshot    = nil
 local jobsGuiResetters      = setmetatable({}, { __mode = "k" })
+local jobsGuiSnapshotHandlers = setmetatable({}, { __mode = "k" })
 local levelsGuiResetters    = setmetatable({}, { __mode = "k" })
 local levelsGuiRefreshers   = setmetatable({}, { __mode = "k" })
 local taggedButtonConnections = setmetatable({}, { __mode = "k" })
@@ -130,6 +131,11 @@ end
 local function applyJobSnapshot(snapshot)
 	if typeof(snapshot) ~= "table" then return end
 	currentJobSnapshot = snapshot
+	for _, onSnapshot in pairs(jobsGuiSnapshotHandlers) do
+		if typeof(onSnapshot) == "function" then
+			onSnapshot(snapshot)
+		end
+	end
 	for _, refresh in pairs(levelsGuiRefreshers) do
 		if typeof(refresh) == "function" then
 			refresh(snapshot)
@@ -277,11 +283,34 @@ local function setupJobsGuiFlow(jobsGui)
 		showOnlySelectedInConfirm(jobId)
 	end
 
+	local function playerAlreadyOwnsJob(jobId)
+		if typeof(jobId) ~= "string" then return false end
+		local snapshot = currentJobSnapshot
+		if typeof(snapshot) ~= "table" then return false end
+		if snapshot.activeJobId == jobId then
+			return true
+		end
+		local jobs = snapshot.jobs
+		local jobState = typeof(jobs) == "table" and jobs[jobId] or nil
+		if typeof(jobState) ~= "table" then
+			return false
+		end
+		local totalXp = tonumber(jobState.totalXp) or 0
+		return totalXp > 0
+	end
+
 	local function openNpcConfirmFor(jobId)
 		pendingNpcJobId = jobId
 		selectedJobId   = jobId
 		setGuiVisible(jobsGui, true)
 		showConfirmFor(jobId, "npc")
+	end
+
+	jobsGuiSnapshotHandlers[jobsGui] = function(snapshot)
+		if pendingNpcJobId and typeof(snapshot) == "table" and snapshot.activeJobId == pendingNpcJobId then
+			pendingNpcJobId = nil
+			clearGuideLine()
+		end
 	end
 
 	local function ensureJobGiverPrompt(instance, jobId)
@@ -340,6 +369,14 @@ local function setupJobsGuiFlow(jobsGui)
 				return
 			end
 			if confirmMode == "npc" then
+				jobActionRemote:FireServer({ action = "PlayerSetActiveJob", jobId = selectedJobId })
+				pendingNpcJobId = nil
+				clearGuideLine()
+				setGuiVisible(jobsGui, false)
+				showJobSelection()
+				return
+			end
+			if playerAlreadyOwnsJob(selectedJobId) then
 				jobActionRemote:FireServer({ action = "PlayerSetActiveJob", jobId = selectedJobId })
 				pendingNpcJobId = nil
 				clearGuideLine()

@@ -34,7 +34,7 @@ local TEST_SAFE_OWNER_NAME = BurglaryConfig["TEST_SAFE_OWNER_NAME"] or "testsafe
 local SAFE_ACCESS_SECONDS = 120
 local WEAPON_VENDOR_TAG = "WeaponVendor"
 local VENDOR_ACCESS_SECONDS = 120
-local DEBUG_WEAPON_VENDOR_FLOW = true
+local DEBUG_WEAPON_VENDOR_FLOW = false
 local WEAPON_CASE_PUSH_DELAY_SECONDS = 6.5  -- delay inventory update until after roulette + close animation
 local REPAIR_TABLE_TAG = "RepairTable"
 local REPAIR_ACCESS_SECONDS = 120
@@ -404,6 +404,63 @@ local function applyWeaponStatsToTool(tool, itemId, durability, maxDurability)
 		tool:SetAttribute("BaseValue", InventoryConfig.getWeaponBaseValue(itemId))
 		tool:SetAttribute("CurrentValue", currentValue)
 	end
+end
+
+local function getDurableItemMaxDurability(itemId)
+	if InventoryConfig.isWeaponItem(itemId) then
+		return InventoryConfig.getWeaponMaxDurability(itemId)
+	end
+	if FishingConfig.isRodItemId(itemId) then
+		return FishingConfig.getRodMaxDurability(itemId)
+	end
+	return nil
+end
+
+local function forceUnequipTool(player, tool)
+	if not player then
+		return
+	end
+	local character = player.Character
+	if character then
+		local humanoid = character:FindFirstChildOfClass("Humanoid")
+		if humanoid then
+			humanoid:UnequipTools()
+		end
+	end
+
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	if tool and backpack and tool.Parent == character then
+		tool.Parent = backpack
+	end
+end
+
+local function bindDurabilityEquipGuard(player, tool, itemId)
+	if not tool or not tool:IsA("Tool") then
+		return
+	end
+	local maxDurabilityDefault = getDurableItemMaxDurability(itemId)
+	if not maxDurabilityDefault then
+		return
+	end
+	if tool:GetAttribute("DurabilityEquipGuardBound") == true then
+		return
+	end
+	tool:SetAttribute("DurabilityEquipGuardBound", true)
+
+	tool.Equipped:Connect(function()
+		if not player or not player.Parent then
+			return
+		end
+		local maxDurability = clampWeaponDurability(itemId, tool:GetAttribute("MaxDurability"), maxDurabilityDefault)
+		local durability = clampWeaponDurability(itemId, tool:GetAttribute("Durability"), maxDurability)
+		if durability <= 0 then
+			applyWeaponStatsToTool(tool, itemId, durability, maxDurability)
+			task.defer(function()
+				forceUnequipTool(player, tool)
+			end)
+			sendNotice(player, string.format("%s is broken. Repair it before equipping.", InventoryConfig.getDisplayName(itemId)))
+		end
+	end)
 end
 
 local function getWeaponMetaFromTool(tool, itemId)
@@ -1087,6 +1144,7 @@ local function giveToolItem(player, itemId, amount, weaponMeta, skipCarryCapacit
 		end
 		local durability = weaponMeta and weaponMeta.durability or maxDurability
 		applyWeaponStatsToTool(tool, itemId, durability, maxDurability)
+		bindDurabilityEquipGuard(player, tool, itemId)
 		-- All guns always start with 0 ammo; player must reload first
 		if InventoryConfig.isWeaponItem(itemId) then
 			tool:SetAttribute("AmmoInMag", 0)
@@ -3056,6 +3114,17 @@ local function handleAction(player, payload)
 			return
 		end
 
+		if InventoryConfig.isWeaponItem(itemId) or FishingConfig.isRodItemId(itemId) then
+			local defaultMaxDurability = getDurableItemMaxDurability(itemId)
+			local weaponMeta = state.weaponMeta and state.weaponMeta[itemId] or nil
+			local maxDurability = clampWeaponDurability(itemId, weaponMeta and weaponMeta.maxDurability or defaultMaxDurability, defaultMaxDurability)
+			local durability = clampWeaponDurability(itemId, weaponMeta and weaponMeta.durability or maxDurability, maxDurability)
+			if durability <= 0 then
+				sendNotice(player, string.format("%s is broken. Repair it before equipping.", InventoryConfig.getDisplayName(itemId)))
+				return
+			end
+		end
+
 		if countEquippedInventoryTools(player) >= MAX_EQUIPPED_TOOL_SLOTS then
 			sendNotice(player, string.format("Only %d items can be equipped. Unequip one first.", MAX_EQUIPPED_TOOL_SLOTS))
 			return
@@ -3637,6 +3706,7 @@ function InventoryService.ConsumeEquippedWeaponDurability(player, itemId, amount
 	pushUpdate(player)
 
 	if nextDurability <= 0 then
+		forceUnequipTool(player, tool)
 		sendNotice(player, string.format("%s broke. Repair it before using.", InventoryConfig.getDisplayName(itemId)))
 		return false, nextDurability, maxDurability, true
 	end

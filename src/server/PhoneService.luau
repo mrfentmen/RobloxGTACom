@@ -125,6 +125,7 @@ local function newState()
 	return {
 		isOpen = false,
 		activeApp = "home",
+		appHistory = {}, -- stack of previous app ids for GoBack
 		blockIncomingCalls = false,
 		blockIncomingMessages = false,
 		isVerified = false,
@@ -585,6 +586,14 @@ local function setActiveApp(player, appId)
 		sendNotice(player, "That app is not available yet")
 		return false
 	end
+	-- Push current app onto history stack before switching
+	if state.activeApp ~= appId then
+		state.appHistory = state.appHistory or {}
+		table.insert(state.appHistory, state.activeApp)
+		if #state.appHistory > 20 then
+			table.remove(state.appHistory, 1)
+		end
+	end
 	state.activeApp = appId
 	state.isOpen = true
 	fireUpdated(player)
@@ -646,16 +655,20 @@ local function pushBoth(playerA, playerB)
 end
 
 local function handleStartCall(player, targetUserId)
+	print(string.format("[CallSrv] StartCall from %s targetUserId=%s", player.Name, tostring(targetUserId)))
 	if typeof(targetUserId) ~= "number" then
+		print("[CallSrv] StartCall rejected: targetUserId not a number")
 		sendNotice(player, "Invalid call target")
 		return
 	end
 	local target = getPlayerByUserId(targetUserId)
 	if not target then
+		print("[CallSrv] StartCall rejected: target offline")
 		sendNotice(player, "Player is offline")
 		return
 	end
 	if target == player then
+		print("[CallSrv] StartCall rejected: calling self")
 		sendNotice(player, "You cannot call yourself")
 		return
 	end
@@ -663,19 +676,23 @@ local function handleStartCall(player, targetUserId)
 	local callerState = getState(player)
 	local calleeState = getState(target)
 	if callerState.call.status ~= "idle" then
+		print(string.format("[CallSrv] StartCall rejected: caller %s already in call (%s)", player.Name, callerState.call.status))
 		sendNotice(player, "You are already in a call")
 		return
 	end
 	if calleeState.call.status ~= "idle" then
+		print(string.format("[CallSrv] StartCall rejected: callee %s already in call (%s)", target.Name, calleeState.call.status))
 		sendNotice(player, "That player is busy")
 		return
 	end
 
 	local allowed, reason = canStartCallBetween(player, target)
 	if not allowed then
+		print(string.format("[CallSrv] StartCall blocked by canStartCallBetween: %s", tostring(reason)))
 		sendNotice(player, reason or "Call unavailable")
 		return
 	end
+	print(string.format("[CallSrv] StartCall proceeding: %s -> %s", player.Name, target.Name))
 
 	local now = os.time()
 	callerState.call.status = "dialing"
@@ -699,16 +716,23 @@ end
 
 local function handleAcceptCall(player)
 	local state = getState(player)
+	print(string.format("[CallSrv] AcceptCall from %s — call.status=%s withUserId=%s",
+		player.Name, tostring(state.call.status), tostring(state.call.withUserId)))
 	if state.call.status ~= "ringing" or not state.call.withUserId then
+		print(string.format("[CallSrv] AcceptCall rejected: status='%s' withUserId=%s",
+			tostring(state.call.status), tostring(state.call.withUserId)))
 		return
 	end
 	local other = getPlayerByUserId(state.call.withUserId)
 	if not other then
+		print("[CallSrv] AcceptCall rejected: caller went offline")
 		endCallPair(player, nil, "Caller went offline", nil)
 		return
 	end
 	local otherState = getState(other)
 	if otherState.call.withUserId ~= player.UserId then
+		print(string.format("[CallSrv] AcceptCall rejected: caller's withUserId=%s doesn't match accepter=%s",
+			tostring(otherState.call.withUserId), tostring(player.UserId)))
 		endCallPair(player, other, "Call ended", "Call ended")
 		return
 	end
@@ -716,8 +740,13 @@ local function handleAcceptCall(player)
 	local now = os.time()
 	state.call.status = "connected"
 	state.call.startedAt = now
+	state.activeApp = "phone"
+	state.isOpen = true
 	otherState.call.status = "connected"
 	otherState.call.startedAt = now
+	otherState.activeApp = "phone"
+	otherState.isOpen = true
+	print(string.format("[CallSrv] Call CONNECTED between %s and %s at t=%d", player.Name, other.Name, now))
 
 	sendNotice(player, "Call connected")
 	sendNotice(other, "Call connected")
@@ -827,13 +856,15 @@ local function handleSendMessage(player, targetUserId, text)
 	local okSenderText, senderFiltered = pcall(function()
 		return filterResult:GetChatForUserAsync(player.UserId)
 	end)
-	if okSenderText and typeof(senderFiltered) == "string" then
+	-- Only accept filtered result if it's a non-empty string; an empty result
+	-- (common in Studio local-test mode) would silently store a blank message.
+	if okSenderText and typeof(senderFiltered) == "string" and senderFiltered ~= "" then
 		senderText = senderFiltered
 	end
 	local okReceiverText, receiverFiltered = pcall(function()
 		return filterResult:GetChatForUserAsync(target.UserId)
 	end)
-	if okReceiverText and typeof(receiverFiltered) == "string" then
+	if okReceiverText and typeof(receiverFiltered) == "string" and receiverFiltered ~= "" then
 		receiverText = receiverFiltered
 	end
 
@@ -887,6 +918,23 @@ local function handleAction(player, payload)
 	if action == "ReturnHome" then
 		state.isOpen = true
 		state.activeApp = "home"
+		state.appHistory = {}
+		fireUpdated(player)
+		return
+	end
+
+	if action == "GoBack" then
+		state.appHistory = state.appHistory or {}
+		local previous = nil
+		while #state.appHistory > 0 do
+			local candidate = table.remove(state.appHistory)
+			if candidate ~= state.activeApp then
+				previous = candidate
+				break
+			end
+		end
+		state.activeApp = previous or "home"
+		state.isOpen = true
 		fireUpdated(player)
 		return
 	end
@@ -905,6 +953,7 @@ local function handleAction(player, payload)
 	end
 
 	if action == "AcceptCall" then
+		print(string.format("[CallSrv] Action AcceptCall received from %s", player.Name))
 		handleAcceptCall(player)
 		return
 	end
@@ -952,10 +1001,22 @@ local function handleAction(player, payload)
 
 	if action == "OpenConversation" then
 		if typeof(payload.targetUserId) == "number" then
-			state.activeConversationUserId = payload.targetUserId
-			state.unreadByUserId[payload.targetUserId] = 0
-			fireUpdated(player)
+			local targetUserId = payload.targetUserId
+			local targetPlayer = targetUserId ~= 0 and getPlayerByUserId(targetUserId) or nil
+			if targetPlayer then
+				state.activeConversationUserId = targetUserId
+				state.unreadByUserId[targetUserId] = 0
+				fireUpdated(player)
+			else
+				print(string.format("[CallSrv] Ignored OpenConversation from %s due to invalid targetUserId=%s", player.Name, tostring(targetUserId)))
+			end
 		end
+		return
+	end
+
+	if action == "ClearConversation" then
+		state.activeConversationUserId = nil
+		fireUpdated(player)
 		return
 	end
 
