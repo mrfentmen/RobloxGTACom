@@ -124,6 +124,24 @@ local function normalizeAppId(appId)
 	return folded
 end
 
+local function normalizeUserId(value)
+	local n = tonumber(value)
+	if not n then
+		return nil
+	end
+	n = math.floor(n)
+	if RunService:IsStudio() then
+		if n == 0 then
+			return nil
+		end
+		return n
+	end
+	if n <= 0 then
+		return nil
+	end
+	return n
+end
+
 local function pushHistory(appId)
 	local normalized = normalizeAppId(appId)
 	if appHistoryStack[#appHistoryStack] == normalized then
@@ -197,7 +215,8 @@ local function applyPhoneVisualState(snapshot)
 
 	local isOpen = snapshot.isOpen == true
 	local callInfo = typeof(snapshot.call) == "table" and snapshot.call or nil
-	local hasActiveConversation = typeof(snapshot.activeConversationUserId) == "number"
+	local activeConversationUserId = normalizeUserId(snapshot.activeConversationUserId)
+	local hasActiveConversation = activeConversationUserId ~= nil
 	local isIncomingRinging = callInfo
 		and callInfo.status == "ringing"
 		and callInfo.direction == "incoming"
@@ -242,6 +261,20 @@ local function applyPhoneVisualState(snapshot)
 			local homePanel = phoneModelFrame:FindFirstChild("Home")
 			if homePanel and homePanel:IsA("GuiObject") then homePanel.Visible = true end
 		end
+
+		-- Calls app uses two top-level containers. Keep them mutually exclusive
+		-- to avoid overlap/flicker during snapshot transitions.
+		if targetPanelName == "Calls" then
+			local callsContainer = phoneModelFrame:FindFirstChild("Calls")
+			local startCallContainer = phoneModelFrame:FindFirstChild("StartCall")
+			local inCall = callInfo and callInfo.status ~= "idle"
+			if callsContainer and callsContainer:IsA("GuiObject") then
+				callsContainer.Visible = showPhoneModel and not inCall
+			end
+			if startCallContainer and startCallContainer:IsA("GuiObject") then
+				startCallContainer.Visible = showPhoneModel and inCall
+			end
+		end
 	end
 
 	-- Tagged overlay GUIs
@@ -274,7 +307,7 @@ local function applyPhoneVisualState(snapshot)
 		end
 		local logKey = table.concat({
 			tostring(snapshot.activeApp),
-			tostring(snapshot.activeConversationUserId),
+			tostring(activeConversationUserId),
 			tostring(targetPanelName),
 			tostring(messagesVisible),
 			tostring(messengerVisible),
@@ -287,7 +320,7 @@ local function applyPhoneVisualState(snapshot)
 				print(string.format(
 					"[MessengerFrameDiag] activeApp=%s activeConversationUserId=%s targetPanel=%s tagged(MessagesGUI)=%s tagged(MessengerGUI)=%s model(Messages)=%s model(Messenger)=%s",
 					tostring(snapshot.activeApp),
-					tostring(snapshot.activeConversationUserId),
+					tostring(activeConversationUserId),
 					tostring(targetPanelName),
 					tostring(messagesVisible),
 					tostring(messengerVisible),
@@ -371,6 +404,7 @@ local function applySnapshot(snapshot)
 		warn("[Cellphone] applySnapshot received non-table:", typeof(snapshot))
 		return
 	end
+	snapshot.activeConversationUserId = normalizeUserId(snapshot.activeConversationUserId)
 	syncHistoryFromSnapshot(snapshot)
 	local nowClock = os.clock()
 	if (nowClock - lastDiagnosticsSnapshotAt) >= 1.5 then

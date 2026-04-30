@@ -574,6 +574,14 @@ fireUpdated = function(player)
 	remotes.updated:FireClient(player, buildSnapshot(player))
 end
 
+local function fireUpdatedForAllPlayers(exceptPlayer)
+	for _, otherPlayer in ipairs(Players:GetPlayers()) do
+		if otherPlayer ~= exceptPlayer then
+			fireUpdated(otherPlayer)
+		end
+	end
+end
+
 local function sendNotice(player, message)
 	if remotes.notice then
 		remotes.notice:FireClient(player, message)
@@ -1053,6 +1061,7 @@ local function hookPlayer(player)
 		fireUpdated(player)
 	end)
 	fireUpdated(player)
+	fireUpdatedForAllPlayers(player)
 	-- Load persisted data asynchronously so it doesn't stall the join
 	task.spawn(loadPlayerData, player)
 end
@@ -1128,6 +1137,7 @@ function PhoneService.Init()
 		end
 		playerState[player] = nil
 		clientDiagnostics[player] = nil
+		fireUpdatedForAllPlayers(player)
 	end)
 
 	for _, player in ipairs(Players:GetPlayers()) do

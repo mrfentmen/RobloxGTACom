@@ -216,7 +216,25 @@ local function computeMessagesSnapshotKey(snapshot)
 end
 
 local function isValidUserId(value)
-	return typeof(value) == "number" and value > 0 and value == math.floor(value)
+	if typeof(value) ~= "number" or value ~= math.floor(value) then
+		return false
+	end
+	if RunService:IsStudio() then
+		return value ~= 0
+	end
+	return value > 0
+end
+
+local function normalizeUserId(value)
+	local n = tonumber(value)
+	if not n then return nil end
+	n = math.floor(n)
+	if RunService:IsStudio() then
+		if n == 0 then return nil end
+		return n
+	end
+	if n <= 0 then return nil end
+	return n
 end
 
 local function connectButton(instance, callback, callbackId)
@@ -364,7 +382,7 @@ end
 local function getContactFromSnapshot(snapshot, userId)
 	if typeof(snapshot) ~= "table" or typeof(userId) ~= "number" then return nil end
 	for _, contact in ipairs(snapshot.contacts or {}) do
-		if contact.userId == userId then return contact end
+		if normalizeUserId(contact.userId) == userId then return contact end
 	end
 	return nil
 end
@@ -373,6 +391,36 @@ local function getContactDisplayName(userId)
 	local contact = getContactFromSnapshot(currentSnapshot, userId)
 	if contact then return contact.displayName or contact.name or ("User " .. tostring(userId)) end
 	return "User " .. tostring(userId)
+end
+
+local function resolveUserIdByDisplayName(name: string?)
+	if typeof(name) ~= "string" then return nil end
+	local trimmed = string.gsub(name, "^%s*(.-)%s*$", "%1")
+	if trimmed == "" then return nil end
+
+	local snap = currentSnapshot
+	if typeof(snap) == "table" then
+		for _, contact in ipairs(snap.contacts or {}) do
+			local uid = normalizeUserId(contact.userId)
+			local cDisplay = tostring(contact.displayName or "")
+			local cName = tostring(contact.name or "")
+			if uid and (string.lower(cDisplay) == string.lower(trimmed) or string.lower(cName) == string.lower(trimmed)) then
+				return uid
+			end
+		end
+	end
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= localPlayer then
+			if string.lower(player.DisplayName) == string.lower(trimmed)
+				or string.lower(player.Name) == string.lower(trimmed)
+			then
+				return player.UserId
+			end
+		end
+	end
+
+	return nil
 end
 
 local function attachUserIdToGoToMessengerButtons(root, userId)
@@ -412,16 +460,18 @@ local function resolveGoToMessengerTarget(instance)
 			return snap.activeConversationUserId
 		end
 		for _, convo in ipairs(snap.conversations or {}) do
+			local otherUserId = normalizeUserId(convo.otherUserId)
 			if typeof(convo) == "table"
 				and (tonumber(convo.unread) or 0) > 0
-				and isValidUserId(convo.otherUserId)
+				and isValidUserId(otherUserId)
 			then
-				return convo.otherUserId
+				return otherUserId
 			end
 		end
 		local first = snap.conversations and snap.conversations[1] or nil
-		if typeof(first) == "table" and isValidUserId(first.otherUserId) then
-			return first.otherUserId
+		local firstUserId = typeof(first) == "table" and normalizeUserId(first.otherUserId) or nil
+		if isValidUserId(firstUserId) then
+			return firstUserId
 		end
 	end
 
@@ -443,33 +493,137 @@ end
 
 local function getCurrentCallTargetUserId()
 	local snap = currentSnapshot
-	if isValidUserId(selectedContactUserId) then return selectedContactUserId end
+	local selectedUserId = normalizeUserId(selectedContactUserId)
+	if isValidUserId(selectedUserId) then return selectedUserId end
 	if typeof(snap) == "table" then
-		if typeof(snap.call) == "table" and isValidUserId(snap.call.withUserId) then
-			return snap.call.withUserId
+		local callWithUserId = typeof(snap.call) == "table" and normalizeUserId(snap.call.withUserId) or nil
+		if isValidUserId(callWithUserId) then
+			return callWithUserId
 		end
-		if isValidUserId(snap.activeConversationUserId) then
-			return snap.activeConversationUserId
+		local convoUserId = normalizeUserId(snap.activeConversationUserId)
+		if isValidUserId(convoUserId) then
+			return convoUserId
 		end
 	end
+
+	local function extractUserIdFromUi(root)
+		if not root then return nil end
+		local direct = normalizeUserId(root:GetAttribute("UserId"))
+		if direct then return direct end
+		for _, desc in ipairs(root:GetDescendants()) do
+			local uid = normalizeUserId(desc:GetAttribute("UserId"))
+			if uid then return uid end
+		end
+		return nil
+	end
+
+	if phoneModelFrame then
+		local makeCallFrame = findFirstDescendantByName(phoneModelFrame, "MakeCall")
+		if makeCallFrame and makeCallFrame:IsA("GuiObject") and makeCallFrame.Visible then
+			local uiUserId = extractUserIdFromUi(makeCallFrame)
+			if isValidUserId(uiUserId) then return uiUserId end
+			local nameLabel = findFirstDescendantByName(makeCallFrame, "UserName")
+				or makeCallFrame:FindFirstChildWhichIsA("TextLabel", true)
+			if nameLabel and nameLabel:IsA("TextLabel") then
+				local byNameUserId = resolveUserIdByDisplayName(nameLabel.Text)
+				if isValidUserId(byNameUserId) then return byNameUserId end
+			end
+		end
+		local callsPanel = findFirstDescendantByName(phoneModelFrame, "Calls")
+		if callsPanel and callsPanel:IsA("GuiObject") and callsPanel.Visible then
+			local uiUserId = extractUserIdFromUi(callsPanel)
+			if isValidUserId(uiUserId) then return uiUserId end
+		end
+	end
+
+	local bySelectedName = resolveUserIdByDisplayName(selectedContactDisplayName)
+	if isValidUserId(bySelectedName) then return bySelectedName end
+
+	return nil
+end
+
+local function getActionButtonTargetUserId(button: Instance?): number?
+	local direct = button and normalizeUserId(button:GetAttribute("UserId")) or nil
+	if isValidUserId(direct) then return direct end
+	local cursor = button and button.Parent or nil
+	while cursor do
+		local uid = normalizeUserId(cursor:GetAttribute("UserId"))
+		if isValidUserId(uid) then return uid end
+		cursor = cursor.Parent
+	end
+	return getCurrentCallTargetUserId()
+end
+
+local function getCurrentMessengerTargetUserId(messengerPanel: Instance?): number?
+	local selectedUserId = normalizeUserId(selectedContactUserId)
+	if isValidUserId(selectedUserId) then return selectedUserId end
+
+	if messengerPanel then
+		local panelUserId = normalizeUserId(messengerPanel:GetAttribute("UserId"))
+		if isValidUserId(panelUserId) then return panelUserId end
+	end
+
+	local snap = currentSnapshot
+	if typeof(snap) == "table" then
+		local convoUserId = normalizeUserId(snap.activeConversationUserId)
+		if isValidUserId(convoUserId) then return convoUserId end
+	end
+
+	local byName = resolveUserIdByDisplayName(selectedContactDisplayName)
+	if isValidUserId(byName) then return byName end
+
 	return nil
 end
 
 local function setIdentityOnFrame(frame, userId, fallbackName)
 	if not frame then return end
+	local normalizedUserId = normalizeUserId(userId)
+	if normalizedUserId then
+		frame:SetAttribute("UserId", normalizedUserId)
+	end
 	local nameLabel = findFirstDescendantByName(frame, "UserName")
 	if nameLabel and nameLabel:IsA("TextLabel") then
 		nameLabel.Text = fallbackName or ("User " .. tostring(userId or ""))
 	end
 	local pfp = findFirstDescendantByName(frame, "PFP")
-	if pfp and (pfp:IsA("ImageLabel") or pfp:IsA("ImageButton")) and typeof(userId) == "number" then
+	if pfp and (pfp:IsA("ImageLabel") or pfp:IsA("ImageButton")) and isValidUserId(normalizedUserId) then
 		local captured = pfp
 		task.spawn(function()
 			local ok, thumb = pcall(function()
-				return Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+				return Players:GetUserThumbnailAsync(normalizedUserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
 			end)
 			if ok and thumb then captured.Image = thumb end
 		end)
+	end
+end
+
+local function findFirstTextLabelByNames(root, names)
+	if not root then return nil end
+	for _, name in ipairs(names) do
+		local found = findFirstDescendantByName(root, name)
+		if found and found:IsA("TextLabel") then
+			return found
+		end
+	end
+	return nil
+end
+
+local function applyCallFrameDisplay(frame, statusText, contactText, elapsedText)
+	if not (frame and frame:IsA("GuiObject")) then return end
+
+	local statusLabel = findFirstTextLabelByNames(frame, { "Dialing", "Connected", "Title", "Status", "Calling" })
+	if statusLabel then
+		statusLabel.Text = statusText
+	end
+
+	local contactLabel = findFirstTextLabelByNames(frame, { "Usersiscallingyou", "UserName", "Username", "CallerName", "ContactName", "Name" })
+	if contactLabel then
+		contactLabel.Text = contactText
+	end
+
+	local timeLabel = findFirstTextLabelByNames(frame, { "TimeOnCall", "Time", "Duration", "Elapsed" })
+	if timeLabel then
+		timeLabel.Text = elapsedText
 	end
 end
 
@@ -527,66 +681,135 @@ local function clearListExcept(parent, template)
 	end
 end
 
+local function addListPlaceholder(scrollFrame, template, text)
+	if not (scrollFrame and template) then return end
+	local row = template:Clone()
+	row.Name = "Placeholder"
+	row.Visible = true
+	if row:IsA("GuiButton") then
+		row.Active = false
+		row.AutoButtonColor = false
+	end
+	if row:IsA("TextButton") or row:IsA("TextLabel") then
+		row.Text = text
+	else
+		local lbl = row:FindFirstChildWhichIsA("TextLabel", true)
+		if lbl then lbl.Text = text end
+	end
+	row.Parent = scrollFrame
+end
+
+local function connectRowSelection(row: Instance, callback)
+	if not row or typeof(callback) ~= "function" then return end
+	if row:IsA("GuiObject") then
+		connectButton(row, callback)
+	end
+	for _, desc in ipairs(row:GetDescendants()) do
+		if desc:IsA("GuiButton") then
+			connectButton(desc, callback)
+		end
+	end
+end
+
 buildContactsList = function()
 	if not contactsScrollFrame or not contactsTemplate then return end
 	clearListExcept(contactsScrollFrame, contactsTemplate)
+	local addedContacts = 0
+	local seenUserIds = {}
+	local snap = currentSnapshot
 
-	for _, player in ipairs(Players:GetPlayers()) do
-		if player == localPlayer then continue end
-		if contactsFilter == "latest" then
-			local hasActivity = false
-			local snap = currentSnapshot
-			if snap then
-				for _, convo in ipairs(snap.conversations or {}) do
-					if convo.otherUserId == player.UserId then hasActivity = true; break end
-				end
-				if not hasActivity and snap.call and snap.call.status ~= "idle" and snap.call.withUserId == player.UserId then
-					hasActivity = true
-				end
-			end
-			if not hasActivity then continue end
+	local function shouldKeepByLatest(targetUserId: number): boolean
+		if contactsFilter ~= "latest" then
+			return true
 		end
+		if not snap then
+			return false
+		end
+		for _, convo in ipairs(snap.conversations or {}) do
+			if normalizeUserId(convo.otherUserId) == targetUserId then
+				return true
+			end
+		end
+		if snap.call and snap.call.status ~= "idle" and normalizeUserId(snap.call.withUserId) == targetUserId then
+			return true
+		end
+		return false
+	end
+
+	local function addContactRow(targetUserId: number, targetDispName: string)
+		if not isValidUserId(targetUserId) or targetUserId == localPlayer.UserId then
+			return
+		end
+		if seenUserIds[targetUserId] then
+			return
+		end
+		if not shouldKeepByLatest(targetUserId) then
+			return
+		end
+		seenUserIds[targetUserId] = true
 
 		local entry = contactsTemplate:Clone()
-		entry.Name    = "Contact_" .. player.Name
+		entry.Name    = "Contact_" .. tostring(targetUserId)
 		entry.Visible = true
-		attachUserIdToGoToMessengerButtons(entry, player.UserId)
+		entry:SetAttribute("UserId", targetUserId)
+		attachUserIdToGoToMessengerButtons(entry, targetUserId)
 
 		if entry:IsA("TextButton") or entry:IsA("TextLabel") then
-			entry.Text = player.DisplayName
+			entry.Text = targetDispName
 		else
 			local lbl = entry:FindFirstChildWhichIsA("TextLabel", true)
-			if lbl then lbl.Text = player.DisplayName end
+			if lbl then lbl.Text = targetDispName end
 		end
 
 		local pfpFrame = entry:FindFirstChild("PFP")
 		if pfpFrame and (pfpFrame:IsA("ImageLabel") or pfpFrame:IsA("ImageButton")) then
-			local captured = player
 			local capturedImg = pfpFrame
 			task.spawn(function()
 				local ok, thumb = pcall(function()
-					return Players:GetUserThumbnailAsync(captured.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+					return Players:GetUserThumbnailAsync(targetUserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
 				end)
 				if ok and thumb then capturedImg.Image = thumb end
 			end)
 		end
 
-		if entry:IsA("GuiButton") then
-			local targetUserId    = player.UserId
-			local targetDispName  = player.DisplayName
-			connectButton(entry, function()
-				selectedContactUserId       = targetUserId
-				selectedContactDisplayName  = targetDispName
-				callsSubviewMode            = "makecall"
-				fireAction("OpenConversation", { targetUserId = targetUserId })
-				openApp("phone")
-				setTaggedGuiVisible("MakeCallGUI", true)
-				setTaggedGuiVisible("CallingGUI", false)
-				if currentSnapshot then applyPhoneCommunicationState(currentSnapshot) end
-			end)
-		end
+		connectRowSelection(entry, function()
+			selectedContactUserId       = targetUserId
+			selectedContactDisplayName  = targetDispName
+			callsSubviewMode            = "makecall"
+			fireAction("OpenConversation", { targetUserId = targetUserId })
+			openApp("phone")
+			setTaggedGuiVisible("MakeCallGUI", true)
+			setTaggedGuiVisible("CallingGUI", false)
+			if currentSnapshot then applyPhoneCommunicationState(currentSnapshot) end
+		end)
 
 		entry.Parent = contactsScrollFrame
+		addedContacts += 1
+	end
+
+	if snap then
+		for _, contact in ipairs(snap.contacts or {}) do
+			local contactUserId = normalizeUserId(contact.userId)
+			if contactUserId then
+				local displayName = tostring(contact.displayName or contact.name or ("User " .. tostring(contactUserId)))
+				addContactRow(contactUserId, displayName)
+			end
+		end
+	end
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= localPlayer then
+			addContactRow(player.UserId, player.DisplayName)
+		end
+	end
+
+	if addedContacts == 0 then
+		local placeholderText = "No other players in this server"
+		if RunService:IsStudio() and #Players:GetPlayers() <= 1 then
+			placeholderText = "No other players in this server\nStudio: start test with 2+ players"
+		end
+		addListPlaceholder(contactsScrollFrame, contactsTemplate, placeholderText)
+		selectedContactUserId = nil
 	end
 
 	contactsDirty = false
@@ -600,18 +823,20 @@ buildMessagesList = function()
 	if not snapshot then messagesDirty = false; return end
 
 	for _, summary in ipairs(snapshot.conversations or {}) do
+		local convoUserId = normalizeUserId(summary.otherUserId)
+		if not convoUserId then continue end
 		local unread = tonumber(summary.unread) or 0
 		if messagesFilter == "latest" and unread == 0 then continue end
 
 		local entry = messagesTemplate:Clone()
-		entry.Name    = "Convo_" .. tostring(summary.otherUserId)
+		entry.Name    = "Convo_" .. tostring(convoUserId)
 		entry.Visible = true
-		attachUserIdToGoToMessengerButtons(entry, summary.otherUserId)
+		attachUserIdToGoToMessengerButtons(entry, convoUserId)
 
 		local pfpImage = entry:FindFirstChild("ImageLabel")
-		if pfpImage and (pfpImage:IsA("ImageLabel") or pfpImage:IsA("ImageButton")) and typeof(summary.otherUserId) == "number" then
+		if pfpImage and (pfpImage:IsA("ImageLabel") or pfpImage:IsA("ImageButton")) then
 			local capturedImg = pfpImage
-			local capturedId  = summary.otherUserId
+			local capturedId  = convoUserId
 			task.spawn(function()
 				local ok, thumb = pcall(function()
 					return Players:GetUserThumbnailAsync(capturedId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
@@ -633,19 +858,17 @@ buildMessagesList = function()
 			end
 		end
 
-		if entry:IsA("GuiButton") then
-			local targetUserId  = summary.otherUserId
-			local displayName   = summary.otherDisplayName or summary.otherName or ("User " .. tostring(summary.otherUserId))
-			connectButton(entry, function()
-				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[MessengerDiag] Messages list row clicked -> targetUserId=%s displayName=%s", tostring(targetUserId), tostring(displayName))) end
-				selectedContactUserId      = targetUserId
-				selectedContactDisplayName = displayName
-				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[MessengerDiag] Firing OpenConversation from Messages list -> targetUserId=%s", tostring(targetUserId))) end
-				fireAction("OpenConversation", { targetUserId = targetUserId })
-				if PHONEPANELS_VERBOSE_LOGS then print("[MessengerDiag] Opening app 'messenger' from Messages list row") end
-				openApp("messenger")
-			end)
-		end
+		local targetUserId  = convoUserId
+		local displayName   = summary.otherDisplayName or summary.otherName or ("User " .. tostring(convoUserId))
+		connectRowSelection(entry, function()
+			if PHONEPANELS_VERBOSE_LOGS then print(string.format("[MessengerDiag] Messages list row clicked -> targetUserId=%s displayName=%s", tostring(targetUserId), tostring(displayName))) end
+			selectedContactUserId      = targetUserId
+			selectedContactDisplayName = displayName
+			if PHONEPANELS_VERBOSE_LOGS then print(string.format("[MessengerDiag] Firing OpenConversation from Messages list -> targetUserId=%s", tostring(targetUserId))) end
+			fireAction("OpenConversation", { targetUserId = targetUserId })
+			if PHONEPANELS_VERBOSE_LOGS then print("[MessengerDiag] Opening app 'messenger' from Messages list row") end
+			openApp("messenger")
+		end)
 
 		entry.Parent = messagesScrollFrame
 	end
@@ -672,8 +895,9 @@ buildInOutCallsList = function(snapshot)
 	end
 
 	for _, entryData in ipairs(entries) do
-		if typeof(entryData) ~= "table" or typeof(entryData.otherUserId) ~= "number" then continue end
-		local targetUserId  = entryData.otherUserId
+		if typeof(entryData) ~= "table" then continue end
+		local targetUserId  = normalizeUserId(entryData.otherUserId)
+		if not targetUserId then continue end
 		local displayName   = entryData.otherDisplayName or entryData.otherName or ("User " .. tostring(targetUserId))
 
 		local row = inOutCallsTemplate:Clone()
@@ -688,16 +912,14 @@ buildInOutCallsList = function(snapshot)
 			or row:FindFirstChildWhichIsA("TextLabel", true)
 		if nameLabel and nameLabel:IsA("TextLabel") then nameLabel.Text = displayName end
 
-		if row:IsA("GuiButton") then
-			connectButton(row, function()
-				selectedContactUserId      = targetUserId
-				selectedContactDisplayName = getContactDisplayName(targetUserId)
-				callsSubviewMode           = "makecall"
-				fireAction("OpenConversation", { targetUserId = targetUserId })
-				openApp("phone")
-				setTaggedGuiVisible("MakeCallGUI", true)
-			end)
-		end
+		connectRowSelection(row, function()
+			selectedContactUserId      = targetUserId
+			selectedContactDisplayName = getContactDisplayName(targetUserId)
+			callsSubviewMode           = "makecall"
+			fireAction("OpenConversation", { targetUserId = targetUserId })
+			openApp("phone")
+			setTaggedGuiVisible("MakeCallGUI", true)
+		end)
 
 		row.Parent = inOutCallsScrollFrame
 	end
@@ -713,6 +935,21 @@ local function renderMessengerThread(messengerPanel, snapshot, targetUserId)
 		return
 	end
 	scrolling.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	local previousCanvasY = scrolling.CanvasSize.Y.Offset
+	local previousWindowY = scrolling.AbsoluteWindowSize.Y
+	local previousScrollY = scrolling.CanvasPosition.Y
+	local previousBottomGap = math.max(0, previousCanvasY - previousWindowY - previousScrollY)
+	local wasNearBottom = previousCanvasY <= previousWindowY or previousBottomGap <= 36
+
+	local function scrollMessengerToBottom()
+		if not wasNearBottom then return end
+		task.defer(function()
+			if not (scrolling and scrolling.Parent) then return end
+			local canvasY = scrolling.CanvasSize.Y.Offset
+			local windowY = scrolling.AbsoluteWindowSize.Y
+			scrolling.CanvasPosition = Vector2.new(0, math.max(0, canvasY - windowY))
+		end)
+	end
 
 	local function refreshMessengerCanvasSize()
 		local contentHeight = 0
@@ -762,6 +999,7 @@ local function renderMessengerThread(messengerPanel, snapshot, targetUserId)
 	refreshMessengerCanvasSize()
 
 	if typeof(targetUserId) ~= "number" then
+		scrollMessengerToBottom()
 		return
 	end
 
@@ -769,7 +1007,10 @@ local function renderMessengerThread(messengerPanel, snapshot, targetUserId)
 	for _, summary in ipairs(snapshot.conversations or {}) do
 		if summary.otherUserId == targetUserId then selectedSummary = summary; break end
 	end
-	if not selectedSummary then return end
+	if not selectedSummary then
+		scrollMessengerToBottom()
+		return
+	end
 
 	for _, message in ipairs(selectedSummary.messages or {}) do
 		local isMine   = tonumber(message.fromUserId) == localPlayer.UserId
@@ -790,6 +1031,7 @@ local function renderMessengerThread(messengerPanel, snapshot, targetUserId)
 	recipientTemplate.Visible = false
 	senderTemplate.Visible    = false
 	refreshMessengerCanvasSize()
+	scrollMessengerToBottom()
 end
 
 -- ── Notifications ─────────────────────────────────────────────────────────────
@@ -1302,6 +1544,9 @@ applyPhoneCommunicationState = function(snapshot)
 		local messageButton = makeCallFrame:FindFirstChild("Message")
 
 		if blockButton then
+			if isValidUserId(activeTargetUserId) then
+				blockButton:SetAttribute("UserId", activeTargetUserId)
+			end
 			connectButton(blockButton, function()
 				blockDialogOpen = true
 				if currentSnapshot then applyPhoneCommunicationState(currentSnapshot) end
@@ -1312,8 +1557,12 @@ applyPhoneCommunicationState = function(snapshot)
 			end
 		end
 		if callButton then
+			if isValidUserId(activeTargetUserId) then
+				callButton:SetAttribute("UserId", activeTargetUserId)
+			end
 			connectButton(callButton, function()
-				local targetUserId = getCurrentCallTargetUserId()
+				if not (makeCallFrame and makeCallFrame.Visible) then return end
+				local targetUserId = getActionButtonTargetUserId(callButton)
 				if not targetUserId then warn("[PhonePanels] Select a contact before starting a call"); return end
 				selectedContactUserId      = targetUserId
 				selectedContactDisplayName = getContactDisplayName(targetUserId)
@@ -1323,8 +1572,12 @@ applyPhoneCommunicationState = function(snapshot)
 			end)
 		end
 		if messageButton then
+			if isValidUserId(activeTargetUserId) then
+				messageButton:SetAttribute("UserId", activeTargetUserId)
+			end
 			connectButton(messageButton, function()
-				local targetUserId = getCurrentCallTargetUserId()
+				if not (makeCallFrame and makeCallFrame.Visible) then return end
+				local targetUserId = getActionButtonTargetUserId(messageButton)
 				if not targetUserId then warn("[PhonePanels] Select a contact before opening messenger"); return end
 				selectedContactUserId      = targetUserId
 				selectedContactDisplayName = getContactDisplayName(targetUserId)
@@ -1376,17 +1629,11 @@ applyPhoneCommunicationState = function(snapshot)
 
 	if callingFrame and callingFrame:IsA("GuiObject") then
 		setIdentityOnFrame(callingFrame, activeCallUserId, displayName)
-		local titleLabel      = callingFrame:FindFirstChild("Dialing") or findFirstDescendantByName(callingFrame, "Dialing")
-		local callingYouLabel = callingFrame:FindFirstChild("Usersiscallingyou")
-		local timeLabel       = findFirstDescendantByName(callingFrame, "Time")
-		if titleLabel and titleLabel:IsA("TextLabel") then
-			titleLabel.Text = callStatus == "ringing" and callInfo and callInfo.direction == "incoming" and "Incoming Call"
-				or callStatus == "dialing" and "Calling..."
-				or callStatus == "connected" and "In Call"
-				or "Calling"
-		end
-		if timeLabel   and timeLabel:IsA("TextLabel")   then timeLabel.Text = formatElapsed(callInfo and callInfo.elapsedSeconds or 0) end
-		if callingYouLabel and callingYouLabel:IsA("TextLabel") then callingYouLabel.Text = displayName end
+		local statusText = callStatus == "ringing" and callInfo and callInfo.direction == "incoming" and "Incoming Call"
+			or callStatus == "dialing" and "Calling..."
+			or callStatus == "connected" and "In Call"
+			or "Calling"
+		applyCallFrameDisplay(callingFrame, statusText, displayName, formatElapsed(callInfo and callInfo.elapsedSeconds or 0))
 		callingFrame.Visible = callStatus == "dialing" or callStatus == "ringing"
 	end
 
@@ -1403,9 +1650,7 @@ applyPhoneCommunicationState = function(snapshot)
 				tostring(timeOnCall ~= nil)
 			))
 		end
-		if connectedLabel  and connectedLabel:IsA("TextLabel")  then connectedLabel.Text = "Connected" end
-		if callingYouLabel and callingYouLabel:IsA("TextLabel") then callingYouLabel.Text = displayName end
-		if timeOnCall      and timeOnCall:IsA("TextLabel")      then timeOnCall.Text = formatElapsed(callInfo and callInfo.elapsedSeconds or 0) end
+		applyCallFrameDisplay(connectedCallFrame, "Connected", displayName, formatElapsed(callInfo and callInfo.elapsedSeconds or 0))
 		if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CallDiag] connectedCallFrame.Visible=%s (callStatus=%s)", tostring(callStatus == "connected"), tostring(callStatus))) end
 		connectedCallFrame.Visible = callStatus == "connected"
 	else
@@ -1419,12 +1664,25 @@ applyPhoneCommunicationState = function(snapshot)
 
 	for _, startButton in ipairs(CollectionService:GetTagged("StartCallButton")) do
 		if startButton:IsDescendantOf(playerGui) then
+			if makeCallFrame and startButton:IsDescendantOf(makeCallFrame) then
+				continue
+			end
 			connectButton(startButton, function()
+				local snap = currentSnapshot
+				if normalizeApp(snap and snap.activeApp) ~= "phone" then
+					return
+				end
+				if startButton:IsA("GuiObject") and not startButton.Visible then
+					return
+				end
 				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CallDiag] StartCallButton clicked — selectedContactUserId=%s", tostring(selectedContactUserId))) end
-				if not isValidUserId(selectedContactUserId) then warn("[PhonePanels] Select a valid contact first"); return end
+				local targetUserId = getActionButtonTargetUserId(startButton)
+				if not isValidUserId(targetUserId) then warn("[PhonePanels] Select a valid contact first"); return end
+				selectedContactUserId = targetUserId
+				selectedContactDisplayName = getContactDisplayName(targetUserId)
 				openApp("phone")
-				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CallDiag] Firing StartCall action for userId=%s", tostring(selectedContactUserId))) end
-				fireAction("StartCall", { targetUserId = selectedContactUserId })
+				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CallDiag] Firing StartCall action for userId=%s", tostring(targetUserId))) end
+				fireAction("StartCall", { targetUserId = targetUserId })
 			end)
 		end
 	end
@@ -1487,10 +1745,9 @@ applyPhoneCommunicationState = function(snapshot)
 			if isConsole then inputBox.Selectable = false end
 
 			local function doSend()
-				local snap        = currentSnapshot
-				local targetUserId = selectedContactUserId or (snap and snap.activeConversationUserId)
+				local targetUserId = getCurrentMessengerTargetUserId(messengerPanel)
 				local text = inputBox.Text
-				if not targetUserId or typeof(text) ~= "string" or text == "" then return end
+				if not isValidUserId(targetUserId) or typeof(text) ~= "string" or text == "" then return end
 				fireAction("SendMessage", { targetUserId = targetUserId, text = text })
 				inputBox.Text = ""
 				if consoleKeyGui and consoleKeyGui.Enabled then
@@ -1547,6 +1804,12 @@ Players.PlayerRemoving:Connect(markContactsDirty)
 -- ── Snapshot handler ──────────────────────────────────────────────────────────
 local function onSnapshot(snapshot)
 	if typeof(snapshot) ~= "table" then return end
+	if not isValidUserId(snapshot.activeConversationUserId) then
+		snapshot.activeConversationUserId = nil
+	end
+	if not isValidUserId(selectedContactUserId) then
+		selectedContactUserId = nil
+	end
 	currentSnapshot = snapshot
 
 	-- Drive list builders

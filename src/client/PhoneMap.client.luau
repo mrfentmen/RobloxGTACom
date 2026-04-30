@@ -26,14 +26,22 @@ local playerGui   = localPlayer:WaitForChild("PlayerGui")
 -- CULL_RADIUS: parts in the WorldModel beyond this distance from the player are
 -- hidden every CULL_INTERVAL seconds, keeping the viewport render count low.
 local CULL_RADIUS   = 150   -- studs
-local CULL_INTERVAL = 0.05  -- seconds between incremental cull batches
-local CULL_MOVE_THRESHOLD = 4 -- studs; skip updates when player is almost stationary
-local CULL_BATCH_SIZE = 900 -- parts per cull batch
+local CULL_INTERVAL = 0.12  -- seconds between incremental cull batches
+local CULL_MOVE_THRESHOLD = 6 -- studs; skip updates when player is almost stationary
+local CULL_BATCH_SIZE = 260 -- parts per cull batch
+local CULL_TIME_BUDGET = 0.0018 -- max cull work per tick (seconds)
+local MAP_UPDATE_RATE = 30 -- minimap camera/arrow updates per second
+local INITIAL_CULL_SEED_BATCH_SIZE = 350 -- parts per background seed batch
+local INITIAL_CULL_SEED_TIME_BUDGET = 0.0022 -- max seed work per step (seconds)
+local INITIAL_CULL_SEED_MAX_SECONDS = 2.0 -- stop seeding after this and let runtime cull finish
 local MINIMAP_MAX_PART_EXTENT = 350 -- skip oversized helper slabs
 local MINIMAP_MAX_PART_VOLUME = 8_000_000 -- skip giant utility/boundary geometry
 local PREWARM_DEBUG_INTERVAL = 10 -- seconds
+local PREWARM_OVERLAY_REFRESH_INTERVAL = 0.25 -- seconds
 local PREWARM_SOURCE_RETRY_INTERVAL = 5 -- seconds
 local PREWARM_SOURCE_RETRY_MAX_ATTEMPTS = 24 -- 2 minutes total
+local PREWARM_CLONE_BATCH_SIZE = 40 -- parts cloned before yielding
+local PREWARM_CLONE_TIME_BUDGET = 0.0016 -- seconds per clone burst
 local PHONEMAP_VERBOSE_LOGS = false
 
 -- Pre-warmed state: clone starts at script init so it's ready before the map opens.
@@ -52,6 +60,7 @@ local cacheViewportFrame: ViewportFrame? = nil
 local sharedMapState = nil
 local activeMapGui: Instance? = nil
 local lastCullPlayerPos: Vector3? = nil
+local lastMapUpdateAt = 0
 local cullCursor = 1
 local prewarmProgress = {
 	startedAt = 0,
@@ -59,6 +68,9 @@ local prewarmProgress = {
 	total = 0,
 	running = false,
 }
+local CULL_RADIUS_SQ = CULL_RADIUS * CULL_RADIUS
+local CULL_MOVE_THRESHOLD_SQ = CULL_MOVE_THRESHOLD * CULL_MOVE_THRESHOLD
+local MAP_UPDATE_INTERVAL = 1 / MAP_UPDATE_RATE
 
 -- ── Helpers ───────────────────────────────────────────────────────────────────
 local function findFirstDescendantByName(root: Instance?, childName: string): Instance?
@@ -118,6 +130,7 @@ local function getPrewarmStatusText(): string
 	local processed = prewarmProgress.processed
 	local total = prewarmProgress.total
 	local elapsed = prewarmProgress.startedAt > 0 and (os.clock() - prewarmProgress.startedAt) or 0
+	local dots = string.rep(".", math.floor(os.clock() * 2) % 4)
 	local eta = -1
 	if processed > 0 and total > processed then
 		eta = (elapsed / processed) * (total - processed)
@@ -125,18 +138,26 @@ local function getPrewarmStatusText(): string
 		eta = 0
 	end
 	local pct = total > 0 and (processed / total) * 100 or 0
+	local countdownText = "Countdown: calculating..."
+	if eta >= 0 then
+		countdownText = string.format("Countdown: %ds remaining", math.max(0, math.ceil(eta)))
+	end
 	if total <= 0 then
 		return string.format(
-			"Loading map... elapsed %s\\nWaiting: %s",
+			"Loading map%s\\nThis can take up to ~20s on large maps\\n%s\\nElapsed %s\\nWaiting: %s",
+			dots,
+			countdownText,
 			formatSeconds(elapsed),
 			prewarmWaitReason
 		)
 	end
 	return string.format(
-		"Loading map... %d/%d (%.1f%%)\\nElapsed %s | ETA %s",
+		"Loading map%s %d/%d (%.1f%%)\\nPlease wait, game is still running\\n%s\\nElapsed %s | ETA %s",
+		dots,
 		processed,
 		total,
 		pct,
+		countdownText,
 		formatSeconds(elapsed),
 		formatSeconds(eta)
 	)
@@ -234,6 +255,8 @@ local function cloneMapIntoWorldModel(
 			verboseWarn("[PhoneMap][Prewarm] Source resolved but yielded 0 BaseParts; minimap will remain empty.")
 		end
 		if onProgress then onProgress(0, total, 0) end
+		local chunkStart = os.clock()
+		local chunkCount = 0
 		for i, sourcePart in ipairs(baseParts) do
 			if not worldModel then return end  -- only bail if the instance itself was destroyed
 			local ok, clone = pcall(function()
@@ -257,10 +280,15 @@ local function cloneMapIntoWorldModel(
 			if ok and clone then
 				clone.Parent = worldModel
 			end
-				if onProgress and (i == 1 or i == total or i % 25 == 0) then
+			if onProgress and (i == 1 or i == total or i % 25 == 0) then
 				onProgress(i, total, os.clock() - startedAt)
 			end
-			if i % 200 == 0 then task.wait() end
+			chunkCount += 1
+			if chunkCount >= PREWARM_CLONE_BATCH_SIZE or (os.clock() - chunkStart) >= PREWARM_CLONE_TIME_BUDGET then
+				task.wait()
+				chunkStart = os.clock()
+				chunkCount = 0
+			end
 		end
 		-- Build a flat BasePart list used by the culling loop
 		if onReady then
@@ -312,6 +340,7 @@ end
 local function setLoadingOverlay(mapGui: Instance, mapFrame: ViewportFrame, visible: boolean)
 	local overlay = loadingOverlays[mapGui]
 	if visible then
+		mapFrame.Visible = false
 		if not overlay then
 			overlay = Instance.new("TextLabel")
 			overlay.Name = "MapLoadingOverlay"
@@ -338,6 +367,7 @@ local function setLoadingOverlay(mapGui: Instance, mapFrame: ViewportFrame, visi
 		overlay.Text = getPrewarmStatusText()
 		overlay.Visible = true
 	else
+		mapFrame.Visible = true
 		if overlay then overlay.Visible = false end
 	end
 end
@@ -368,6 +398,12 @@ local function getHumanoidRootPart(): BasePart?
 end
 
 local function updateMiniMaps()
+	local now = os.clock()
+	if now - lastMapUpdateAt < MAP_UPDATE_INTERVAL then
+		return
+	end
+	lastMapUpdateAt = now
+
 	local rootPart = getHumanoidRootPart()
 	if not rootPart then return end
 	local state = sharedMapState
@@ -456,8 +492,22 @@ local function detachMapStateToCache(state)
 	end
 end
 
+local function suspendMapRendering(state)
+	if not state then return end
+	if state.mapFrame and state.mapFrame.CurrentCamera == state.camera then
+		state.mapFrame.CurrentCamera = nil
+	end
+end
+
 local function attachMapStateToFrame(state, mapFrame: ViewportFrame)
 	if not state then return end
+	if state.mapFrame == mapFrame
+		and state.worldModel and state.worldModel.Parent == mapFrame
+		and state.camera and state.camera.Parent == mapFrame
+	then
+		mapFrame.CurrentCamera = state.camera
+		return
+	end
 	state.mapFrame = mapFrame
 	if state.worldModel then
 		state.worldModel.Parent = mapFrame
@@ -466,6 +516,20 @@ local function attachMapStateToFrame(state, mapFrame: ViewportFrame)
 		state.camera.Parent = mapFrame
 		mapFrame.CurrentCamera = state.camera
 	end
+end
+
+local function attachMapStateToFrameDeferred(state, mapGui: Instance, mapFrame: ViewportFrame)
+	if not state then return end
+	setLoadingOverlay(mapGui, mapFrame, true)
+	task.defer(function()
+		if not (state and mapGui and mapGui.Parent and mapFrame and mapFrame.Parent) then
+			return
+		end
+		attachMapStateToFrame(state, mapFrame)
+		if activeMapGui == mapGui and isMapGuiCurrentlyVisible(mapGui) then
+			setLoadingOverlay(mapGui, mapFrame, false)
+		end
+	end)
 end
 
 local function attachPrewarmedWorld(mapGui: Instance, mapFrame: ViewportFrame)
@@ -503,11 +567,23 @@ ensureMiniMapForGui = function(mapGui: Instance?)
 	end
 	local existingState = sharedMapState
 	if existingState then
+		if not prewarmReady then
+			setLoadingOverlay(mapGui, mapFrame, true)
+			table.insert(pendingMapGuis, mapGui)
+			return
+		end
 		existingState.playerArrow = resolvePlayerArrow(mapGui, mapFrame)
 		existingState.parts = prewarmParts
 		activeMapGui = mapGui
-		attachMapStateToFrame(existingState, mapFrame)
-		setLoadingOverlay(mapGui, mapFrame, false)
+		if existingState.mapFrame == mapFrame
+			and existingState.worldModel and existingState.worldModel.Parent == mapFrame
+			and existingState.camera and existingState.camera.Parent == mapFrame
+		then
+			attachMapStateToFrame(existingState, mapFrame)
+			setLoadingOverlay(mapGui, mapFrame, false)
+		else
+			attachMapStateToFrameDeferred(existingState, mapGui, mapFrame)
+		end
 		return
 	end
 	if prewarmReady then
@@ -537,7 +613,7 @@ local function watchMapGuiVisibility(instance: Instance)
 			ensureMiniMapForGui(instance)
 		elseif state and activeMapGui == instance then
 			activeMapGui = nil
-			detachMapStateToCache(state)
+			suspendMapRendering(state)
 		end
 		refreshMapVisibilityTracking()
 	end
@@ -553,7 +629,12 @@ local function watchMapGuiVisibility(instance: Instance)
 	instance.Destroying:Connect(function()
 		if sharedMapState and activeMapGui == instance then
 			activeMapGui = nil
-			detachMapStateToCache(sharedMapState)
+			local state = sharedMapState
+			task.defer(function()
+				if state then
+					detachMapStateToCache(state)
+				end
+			end)
 		end
 		trackedMapGuiVisibility[instance] = nil
 		refreshMapVisibilityTracking()
@@ -583,7 +664,8 @@ local function cullPartsToRadius(state, playerPos: Vector3)
 		cullCursor = 1
 	end
 	local processed = 0
-	while processed < CULL_BATCH_SIZE and partCount > 0 do
+	local startedAt = os.clock()
+	while processed < CULL_BATCH_SIZE and partCount > 0 and (os.clock() - startedAt) < CULL_TIME_BUDGET do
 		local part = parts[cullCursor]
 		cullCursor += 1
 		if cullCursor > partCount then
@@ -596,7 +678,9 @@ local function cullPartsToRadius(state, playerPos: Vector3)
 				baseTransparency = part.Transparency
 				part:SetAttribute("BaseTransparency", baseTransparency)
 			end
-			local targetTransparency = (part.Position - playerPos).Magnitude > CULL_RADIUS and 1 or baseTransparency
+			local offset = part.Position - playerPos
+			local distSq = offset.X * offset.X + offset.Y * offset.Y + offset.Z * offset.Z
+			local targetTransparency = distSq > CULL_RADIUS_SQ and 1 or baseTransparency
 			if part.Transparency ~= targetTransparency then
 				part.Transparency = targetTransparency
 			end
@@ -615,11 +699,15 @@ task.spawn(function()
 		local rootPart = getHumanoidRootPart()
 		if not rootPart then continue end
 		local playerPos = rootPart.Position
-		if lastCullPlayerPos and (playerPos - lastCullPlayerPos).Magnitude < CULL_MOVE_THRESHOLD then
-			continue
+		if lastCullPlayerPos then
+			local moved = playerPos - lastCullPlayerPos
+			local movedSq = moved.X * moved.X + moved.Y * moved.Y + moved.Z * moved.Z
+			if movedSq < CULL_MOVE_THRESHOLD_SQ then
+				continue
+			end
 		end
-		lastCullPlayerPos = playerPos
 		if sharedMapState then cullPartsToRadius(sharedMapState, playerPos) end
+		lastCullPlayerPos = playerPos
 	end
 end)
 
@@ -642,10 +730,11 @@ task.spawn(function()
 	print("[PhoneMap][Prewarm] Started")
 
 	task.spawn(function()
+		local lastDebugLogAt = 0
 		while prewarmProgress.running and not prewarmReady do
-			task.wait(PREWARM_DEBUG_INTERVAL)
+			task.wait(PREWARM_OVERLAY_REFRESH_INTERVAL)
 			if not prewarmProgress.running or prewarmReady then break end
-				refreshPendingLoadingOverlays()
+			refreshPendingLoadingOverlays()
 			local elapsed = os.clock() - prewarmProgress.startedAt
 			local processed = prewarmProgress.processed
 			local total = prewarmProgress.total
@@ -656,7 +745,8 @@ task.spawn(function()
 			elseif total > 0 and processed >= total then
 				eta = 0
 			end
-			if PHONEMAP_VERBOSE_LOGS then
+			if PHONEMAP_VERBOSE_LOGS and (elapsed - lastDebugLogAt) >= PREWARM_DEBUG_INTERVAL then
+				lastDebugLogAt = elapsed
 				print(string.format(
 					"[PhoneMap][Prewarm] %d/%d (%.1f%%) elapsed %s, eta %s, wait=%s",
 					processed,
@@ -699,6 +789,45 @@ task.spawn(function()
 	prewarmWaitReason = "building"
 	cloneMapIntoWorldModel(worldModel, source, sourceLabel, function(parts)
 		prewarmParts = parts
+		prewarmWaitReason = "seeding nearby visibility"
+		prewarmProgress.total = #parts
+		local seedStart = os.clock()
+		local rootPart = getHumanoidRootPart()
+		if rootPart and #parts > 0 then
+			local playerPos = rootPart.Position
+			local seedIndex = 1
+			while seedIndex <= #parts and (os.clock() - seedStart) < INITIAL_CULL_SEED_MAX_SECONDS do
+				local stepStart = os.clock()
+				local processed = 0
+				while seedIndex <= #parts
+					and processed < INITIAL_CULL_SEED_BATCH_SIZE
+					and (os.clock() - stepStart) < INITIAL_CULL_SEED_TIME_BUDGET
+				do
+					local part = parts[seedIndex]
+					seedIndex += 1
+					processed += 1
+					if part and part.Parent then
+						local baseTransparency = tonumber(part:GetAttribute("BaseTransparency"))
+						if baseTransparency == nil then
+							baseTransparency = part.Transparency
+							part:SetAttribute("BaseTransparency", baseTransparency)
+						end
+						local offset = part.Position - playerPos
+						local distSq = offset.X * offset.X + offset.Y * offset.Y + offset.Z * offset.Z
+						local targetTransparency = distSq > CULL_RADIUS_SQ and 1 or baseTransparency
+						if part.Transparency ~= targetTransparency then
+							part.Transparency = targetTransparency
+						end
+					end
+				end
+				prewarmProgress.processed = seedIndex - 1
+				refreshPendingLoadingOverlays()
+				task.wait()
+			end
+			if PHONEMAP_VERBOSE_LOGS then
+				print(string.format("[PhoneMap][Prewarm] Seed pass prepared %d/%d parts", prewarmProgress.processed, #parts))
+			end
+		end
 		prewarmReady = true
 		prewarmProgress.running = false
 		prewarmWaitReason = "ready"
