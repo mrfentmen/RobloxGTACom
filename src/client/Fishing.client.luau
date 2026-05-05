@@ -39,10 +39,15 @@ local meterUpdateConnection = nil
 local isHoldingLmb = false
 local fillPosition = 0
 local fillSpeed = 0.5
+local fillSpeedCurrent = 0.5
+local fillSpeedTarget = 0.5
+local nextFillSpeedRetargetAt = 0
 local fillDirection = 1
 local inPullWindow = false
 local lockedZone = nil
 local lockedPosition = nil
+local waitingForPullPrompt = false
+local pullPromptToken = 0
 
 local biteGreenCenter = 0.72
 local biteGreenSize = 0.3
@@ -311,7 +316,17 @@ if not inBiteWindow then
 return
 end
 if isHoldingLmb then
-fillPosition += fillSpeed * deltaTime * fillDirection
+local timestamp = now()
+if timestamp >= nextFillSpeedRetargetAt then
+local minSpeed = math.max(0.4, FishingConfig.MINIGAME_FILL_SPEED_MIN * 0.72)
+local maxSpeed = math.max(minSpeed + 0.2, FishingConfig.MINIGAME_FILL_SPEED_MAX * 0.88)
+fillSpeedTarget = math.clamp(fillSpeed * (0.8 + (math.random() * 0.45)), minSpeed, maxSpeed)
+nextFillSpeedRetargetAt = timestamp + (0.14 + (math.random() * 0.28))
+end
+
+local smoothingAlpha = math.clamp(deltaTime * 6.5, 0, 1)
+fillSpeedCurrent += (fillSpeedTarget - fillSpeedCurrent) * smoothingAlpha
+fillPosition += fillSpeedCurrent * deltaTime * fillDirection
 if fillPosition >= 1 then
 fillPosition = 1
 fillDirection = -1
@@ -384,7 +399,7 @@ pullButton.Visible = false
 stopFillLoop()
 local submittedPosition = lockedPosition or fillPosition
 debugPull("Submitting pull position", string.format("%.3f", submittedPosition), "lockedPosition=", tostring(lockedPosition))
-fishingActionRemote:FireServer({ action = "Pull", position = submittedPosition })
+fishingActionRemote:FireServer({ action = "Pull", position = submittedPosition, zone = lockedZone })
 end)
 end
 
@@ -600,9 +615,11 @@ lastSplashAt = 0
 waitingForBite = false
 inBiteWindow = false
 inPullWindow = false
+waitingForPullPrompt = false
 isHoldingLmb = false
 lockedZone = nil
 lockedPosition = nil
+pullPromptToken += 1
 claimWindowOpen = false
 setMinigameVisible(false)
 setClaimWindowVisible(false)
@@ -741,6 +758,9 @@ end)
 end
 
 local function beginBiteWindow(payload)
+local randomSource = Random.new(math.floor(now() * 1000) + localPlayer.UserId)
+local zones = FishingConfig.buildBiteZones(randomSource)
+
 inBiteWindow = true
 waitingForBite = false
 claimWindowOpen = false
@@ -748,14 +768,18 @@ isHoldingLmb = false
 fillPosition = 0
 lockedPosition = nil
 fillSpeed = math.max(0.1, payload.fillSpeed or 1.05)
+fillSpeedCurrent = fillSpeed
+fillSpeedTarget = fillSpeed
+nextFillSpeedRetargetAt = 0
 fillDirection = 1
 inPullWindow = false
+waitingForPullPrompt = false
 lockedZone = nil
 
-biteGreenCenter = payload.greenCenter or biteGreenCenter
-biteGreenSize = payload.greenSize or biteGreenSize
-biteYellowCenter = payload.yellowCenter or biteYellowCenter
-biteYellowSize = payload.yellowSize or biteYellowSize
+biteGreenCenter = zones.greenCenter or biteGreenCenter
+biteGreenSize = zones.greenSize or biteGreenSize
+biteYellowCenter = zones.yellowCenter or biteYellowCenter
+biteYellowSize = zones.yellowSize or biteYellowSize
 
 applyZoneVisual(greenZoneVisual, biteGreenCenter, biteGreenSize)
 applyZoneVisual(luckZoneVisual, biteYellowCenter, biteYellowSize)
@@ -906,8 +930,10 @@ if action == "Escaped" then
 debugPull("Escaped received", "reason=", tostring(payload.reason), "lockedZone=", tostring(lockedZone), "fillPosition=", string.format("%.3f", fillPosition))
 inBiteWindow = false
 inPullWindow = false
+waitingForPullPrompt = false
 isHoldingLmb = false
 stopFillLoop()
+pullPromptToken += 1
 claimWindowOpen = false
 setClaimWindowVisible(false)
 flashResultFrame(failZone, 2)
@@ -1007,18 +1033,56 @@ end
 debugPull("Released LMB", "locked=", string.format("%.3f", locked), "yellowCenter=", string.format("%.3f", biteYellowCenter), "yellowHalf=", string.format("%.3f", biteYellowSize * 0.5), "greenCenter=", string.format("%.3f", biteGreenCenter), "greenHalf=", string.format("%.3f", biteGreenSize * 0.5), "lockedZone=", tostring(lockedZone))
 if lockedZone then
 inBiteWindow = false
-inPullWindow = true
+inPullWindow = false
+waitingForPullPrompt = true
 stopFillLoop()
+if pullButton and pullButton:IsA("GuiButton") then
+pullButton.Visible = false
+pullButton.Active = false
+pullButton.AutoButtonColor = false
+end
+setStatus("Get ready...")
+
+pullPromptToken += 1
+local myToken = pullPromptToken
+local promptDelay = 2 + (math.random() * 1)
+local promptWindow = math.max(0.75, FishingConfig.PULL_WINDOW_SECONDS or 2)
+task.delay(promptDelay, function()
+if not waitingForPullPrompt or myToken ~= pullPromptToken then
+return
+end
+waitingForPullPrompt = false
+inPullWindow = true
 if pullButton and pullButton:IsA("GuiButton") then
 pullButton.Visible = true
 pullButton.Active = true
 pullButton.AutoButtonColor = true
 end
-debugPull("Opening pull window", "lockedZone=", tostring(lockedZone), "position=", string.format("%.3f", locked))
+debugPull("Opening pull window", "lockedZone=", tostring(lockedZone), "position=", string.format("%.3f", locked), "delay=", string.format("%.2f", promptDelay))
 setStatus("Press Pull!")
+
+task.delay(promptWindow, function()
+if not inPullWindow or myToken ~= pullPromptToken then
+return
+end
+inPullWindow = false
+if pullButton and pullButton:IsA("GuiButton") then
+pullButton.Visible = false
+pullButton.Active = false
+pullButton.AutoButtonColor = false
+end
+flashResultFrame(failZone, 2)
+setStatus("Too slow")
+fishingActionRemote:FireServer({ action = "Cancel" })
+task.delay(2, function()
+setMinigameVisible(false)
+end)
+end)
+end)
 else
 inBiteWindow = false
 inPullWindow = false
+waitingForPullPrompt = false
 stopFillLoop()
 flashResultFrame(failZone, 2)
 debugPull("Missed zone on release", "position=", string.format("%.3f", locked), "sending Cancel")

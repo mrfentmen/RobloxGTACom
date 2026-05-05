@@ -40,9 +40,12 @@ local claimButtonConnection = nil
 local stealButtonConnection = nil
 
 -- Minigame state (only used while phase == "playing")
-local linePosition = 0.5      -- last received from server
-local lastLineAt = 0          -- os.clock() when linePosition was received
-local displayLine = 0.5       -- interpolated for smooth rendering
+local linePosition = 0.5
+local displayLine = 0.5
+local lineDirection = 1
+local lineSpeed = 1
+local minigameEndsAt = 0
+local actionType = BurglaryConfig.ActionType.House
 local greenCenter = 0.5
 local greenSize = 0.2
 local yellowCenter = 0.5
@@ -52,14 +55,12 @@ local stopInputUnlockAt = 0
 local pendingMoney = 0
 local inputSent = false
 local canSteal = false
+local stealPromptToken = 0
 local debugConfig = typeof(BurglaryConfig.Debug) == "table" and BurglaryConfig.Debug or {}
 local minigameConfig = typeof(BurglaryConfig.Minigame) == "table" and BurglaryConfig.Minigame or {}
 local syncTraceEnabled = RunService:IsStudio() and debugConfig.syncTrace == true
 local trackEnabled = RunService:IsStudio() and debugConfig.continuousTrack == true
 local judgeEnabled = RunService:IsStudio() and debugConfig.judgeVerbose == true
-local visualSmoothingEnabled = minigameConfig.visualSmoothingEnabled ~= false
-local visualSmoothingRate = tonumber(minigameConfig.visualSmoothingRate) or 14
-local visualSmoothingSnapThreshold = tonumber(minigameConfig.visualSmoothingSnapThreshold) or 0.12
 local lastRenderTrackAt = 0
 
 -- Fade overlay
@@ -322,7 +323,7 @@ end
 end
 end
 
-local function showClaimPanel(money)
+local function showClaimPanel(money, dismissOnly)
 if not resolveClaimRefs() then return end
 
 if claimRefs.amountLabel then
@@ -338,14 +339,19 @@ if claimRefs.claimButton then
 local fired = false
 local function fireClaim()
 if fired then return end
-if clientPhase ~= "claiming" then return end
 fired = true
 if claimButtonConnection then
 claimButtonConnection:Disconnect()
 claimButtonConnection = nil
 end
+if dismissOnly then
+setClaimPanelVisible(false)
+clientPhase = "idle"
+else
+if clientPhase ~= "claiming" then return end
 syncLog("[BURGLARY TRACE][ClientClaimClick] firing Claim action")
 burglaryActionRemote:FireServer({ action = "Claim" })
+end
 end
 
 if claimRefs.claimButton:IsA("GuiButton") then
@@ -428,7 +434,7 @@ setMainVisible(false)
 clientPhase = "idle" -- block re-entry during cutscene
 task.spawn(function()
 playStealCutscene(function()
-showClaimPanel(pendingMoney)
+showClaimPanel(pendingMoney, false)
 end)
 end)
 end
@@ -455,23 +461,50 @@ warn("[Burglary] Could not resolve minigame GUI")
 return
 end
 
+local randomSource = Random.new(math.floor(os.clock() * 1000) + localPlayer.UserId)
+local areaType = BurglaryConfig.normalizeAreaType(payload.areaType)
+local zones = BurglaryConfig.buildStopZones(areaType, randomSource)
+local rewardClass = typeof(payload.rewardClass) == "string" and string.lower(payload.rewardClass) or "poor"
+
 clientPhase = "playing"
 inputSent = false
-linePosition = payload.linePosition or 0.5
+linePosition = randomSource:NextNumber()
 displayLine = linePosition
-lastLineAt = os.clock()
+lineDirection = randomSource:NextNumber() < 0.5 and -1 or 1
+actionType = payload.actionType or BurglaryConfig.ActionType.House
+lineSpeed = BurglaryConfig.getRandomLineSpeed(actionType, areaType, randomSource)
 minigameStartedAt = os.clock()
-stopInputUnlockAt = os.clock() + 0.35
+local duration = tonumber(payload.duration) or BurglaryConfig.Minigame.durationSeconds or 5
+minigameEndsAt = minigameStartedAt + duration + (BurglaryConfig.Minigame.timeoutGraceSeconds or 0)
+stopInputUnlockAt = os.clock() + 0.15
 pendingMoney = 0
 canSteal = false
 
-greenCenter = math.clamp(payload.greenCenter or 0.5, 0, 1)
-greenSize = math.clamp(payload.greenSize or 0.2, 0.01, 1)
-yellowCenter = math.clamp(payload.yellowCenter or greenCenter, 0, 1)
-yellowSize = math.clamp(payload.yellowSize or (greenSize * 0.5), 0.001, greenSize)
+greenCenter = math.clamp(zones.greenCenter or 0.5, 0, 1)
+greenSize = math.clamp(zones.greenSize or 0.2, 0.01, 1)
+yellowCenter = math.clamp(zones.yellowCenter or greenCenter, 0, 1)
+yellowSize = math.clamp(zones.yellowSize or (greenSize * 0.5), 0.001, greenSize)
+
+if rewardClass == "rich" then
+greenSize = math.clamp(greenSize * randomSource:NextNumber(0.68, 0.84), 0.05, 0.45)
+yellowSize = math.clamp(yellowSize * randomSource:NextNumber(0.72, 0.9), 0.02, greenSize)
+else
+greenSize = math.clamp(greenSize * randomSource:NextNumber(1.06, 1.22), 0.06, 0.55)
+yellowSize = math.clamp(yellowSize * randomSource:NextNumber(1.02, 1.15), 0.02, greenSize)
+end
+
+local centerNudge = randomSource:NextNumber(0.08, 0.22)
+if math.abs(greenCenter - 0.5) < 0.06 then
+greenCenter = math.clamp(greenCenter + (randomSource:NextNumber() < 0.5 and -centerNudge or centerNudge), greenSize * 0.5, 1 - (greenSize * 0.5))
+end
+yellowCenter = math.clamp(greenCenter, yellowSize * 0.5, 1 - (yellowSize * 0.5))
+
 trackLog(string.format(
-"[BURGLARY TRACK][ClientStart] line=%.4f green=[%.4f..%.4f] yellow=[%.4f..%.4f]",
+"[BURGLARY TRACK][ClientStart] line=%.4f speed=%.4f dir=%d rewardClass=%s green=[%.4f..%.4f] yellow=[%.4f..%.4f]",
 linePosition,
+lineSpeed,
+lineDirection,
+tostring(rewardClass),
 greenCenter - (greenSize * 0.5),
 greenCenter + (greenSize * 0.5),
 yellowCenter - (yellowSize * 0.5),
@@ -505,12 +538,6 @@ warn(string.format("[Burglary] Start denied: %s", tostring(payload.reason)))
 elseif action == "MinigameStarted" then
 beginMinigame(payload)
 
-elseif action == "MinigameUpdate" then
-if clientPhase ~= "playing" then return end
-linePosition = payload.linePosition or linePosition
-lastLineAt = os.clock()
-trackLog(string.format("[BURGLARY TRACK][ClientUpdate] line=%.4f tleft=%.3f", linePosition, payload.timeLeft or -1))
-
 elseif action == "Resolved" then
 if clientPhase ~= "playing" then return end
 pendingMoney = payload.money or 0
@@ -522,15 +549,38 @@ showOnlyResult(zone == "yellow" and "luck" or "success")
 setStatus(zone == "yellow" and "Lucky!" or "")
 
 if payload.actionType == BurglaryConfig.ActionType.House then
--- Show steal button; steal wiring already set up in resolveRefs
+canSteal = false
+setStealButtonVisible(false)
+setStatus("Hold on...")
+
+stealPromptToken += 1
+local myToken = stealPromptToken
+local promptDelay = math.clamp(tonumber(payload.promptDelay) or 2.3, 2, 3)
+local promptWindow = math.max(0.6, tonumber(payload.promptWindow) or (BurglaryConfig.Minigame.stealWindowSeconds or 2))
+task.delay(promptDelay, function()
+if clientPhase ~= "playing" or myToken ~= stealPromptToken then return end
 canSteal = true
 setStealButtonVisible(true)
 setStatus("Press Steal!")
+
+task.delay(promptWindow, function()
+if clientPhase ~= "playing" or myToken ~= stealPromptToken or not canSteal then return end
+canSteal = false
+setStealButtonVisible(false)
+showOnlyResult("fail")
+setStatus("Too slow")
+burglaryActionRemote:FireServer({ action = "Cancel" })
+task.delay(1.2, function()
+setMainVisible(false)
+endMinigame()
+end)
+end)
+end)
 else
 -- Pickpocket: go straight to claim
 task.spawn(function()
 setMainVisible(false)
-showClaimPanel(pendingMoney)
+showClaimPanel(pendingMoney, false)
 end)
 end
 
@@ -547,6 +597,7 @@ showOnlyResult("fail")
 setStatus(payload.reason or "Failed")
 setStealButtonVisible(false)
 canSteal = false
+stealPromptToken += 1
 task.delay(1.5, function()
 setMainVisible(false)
 endMinigame()
@@ -556,6 +607,7 @@ elseif action == "Claimed" then
 setClaimPanelVisible(false)
 clientPhase = "idle"
 canSteal = false
+stealPromptToken += 1
 
 end
 end
@@ -565,16 +617,28 @@ end
 RunService.RenderStepped:Connect(function(dt)
 if clientPhase ~= "playing" or inputSent then return end
 
-if not visualSmoothingEnabled then
-displayLine = linePosition
-else
-local delta = linePosition - displayLine
-if math.abs(delta) >= visualSmoothingSnapThreshold then
-displayLine = linePosition
-else
-local alpha = math.clamp(dt * visualSmoothingRate, 0, 1)
-displayLine += delta * alpha
+linePosition += lineDirection * lineSpeed * dt
+if linePosition >= 1 then
+linePosition = 1
+lineDirection = -1
+elseif linePosition <= 0 then
+linePosition = 0
+lineDirection = 1
 end
+displayLine = linePosition
+
+if os.clock() >= minigameEndsAt then
+inputSent = true
+setStatus("Too slow")
+showOnlyResult("fail")
+setStealButtonVisible(false)
+canSteal = false
+burglaryActionRemote:FireServer({ action = "Cancel" })
+task.delay(1.2, function()
+setMainVisible(false)
+endMinigame()
+end)
+return
 end
 
 updateMarkerVisual(displayLine)
@@ -606,26 +670,35 @@ if not isStop then return end
 
 inputSent = true
 judgeLog(string.format("[BURGLARY JUDGE][ClientStop] display=%.4f line=%.4f", displayLine, linePosition))
-local renderedLine, meterWidth, markerCenterX = getRenderedLinePosition()
-local visualLag = math.abs((renderedLine or displayLine) - linePosition)
+local renderedLine = getRenderedLinePosition()
+local finalLine = renderedLine or displayLine
+local inGreen = BurglaryConfig.isInZone(finalLine, greenCenter, greenSize)
+local inYellow = inGreen and BurglaryConfig.isInZone(finalLine, yellowCenter, yellowSize)
+local zone = inYellow and "yellow" or inGreen and "green" or nil
+
 syncLog(string.format(
-"[BURGLARY TRACE][ClientStopSnapshot] display=%.4f line=%.4f rendered=%s meterWidth=%s markerCenterX=%s visualLag=%s",
+"[BURGLARY TRACE][ClientStopSnapshot] display=%.4f line=%.4f final=%.4f zone=%s",
 displayLine,
 linePosition,
-renderedLine and string.format("%.4f", renderedLine) or "nil",
-meterWidth and string.format("%.1f", meterWidth) or "nil",
-markerCenterX and string.format("%.1f", markerCenterX) or "nil",
-string.format("%.4f", visualLag)
+finalLine,
+tostring(zone)
 ))
-burglaryActionRemote:FireServer({
-action = "Stop",
-clientDisplayLine = displayLine,
-clientLinePosition = linePosition,
-clientRenderedLine = renderedLine,
-meterWidth = meterWidth,
-markerCenterX = markerCenterX,
-sentAt = os.clock(),
-})
+
+if not zone then
+showOnlyResult("fail")
+setStatus("Missed the timing")
+setStealButtonVisible(false)
+canSteal = false
+stealPromptToken += 1
+burglaryActionRemote:FireServer({ action = "Cancel" })
+task.delay(1.2, function()
+setMainVisible(false)
+endMinigame()
+end)
+return
+end
+
+burglaryActionRemote:FireServer({ action = "Stop", zone = zone })
 end)
 
 -- ─── Wire remote and tag signal ───────────────────────────────────────────────

@@ -24,17 +24,6 @@ local function now()
 	return os.clock()
 end
 
-local ZONE_EPSILON = 1e-3
-
-local function isInZone(position, center, size)
-	local safePosition = math.clamp(position or 0, 0, 1)
-	local safeCenter = center or 0.5
-	local half = math.max(0, size or 0) * 0.5
-	local minBound = math.max(0, safeCenter - half) - ZONE_EPSILON
-	local maxBound = math.min(1, safeCenter + half) + ZONE_EPSILON
-	return safePosition >= minBound and safePosition <= maxBound
-end
-
 local function debugPull(player, ...)
 	if not DEBUG_FISHING_PULL then
 		return
@@ -391,26 +380,12 @@ local function onPull(player, payload)
 
 	local position = typeof(payload) == "table" and typeof(payload.position) == "number"
 		and math.clamp(payload.position, 0, 1) or -1
-	local inYellow = isInZone(position, session.yellowCenter, session.yellowSize)
-	local inGreen = isInZone(position, session.greenCenter, session.greenSize)
-	local zone = nil
-	debugPull(
-		player,
-		"Pull payload",
-		"position=", string.format("%.3f", position),
-		"yellowCenter=", string.format("%.3f", session.yellowCenter),
-		"yellowHalf=", string.format("%.3f", session.yellowSize * 0.5),
-		"greenCenter=", string.format("%.3f", session.greenCenter),
-		"greenHalf=", string.format("%.3f", session.greenSize * 0.5)
-	)
-	if inYellow then
-		zone = "yellow"
-	elseif inGreen then
-		zone = "green"
-	end
+	local requestedZone = typeof(payload) == "table" and payload.zone or nil
+	local zone = requestedZone == "yellow" and "yellow" or requestedZone == "green" and "green" or nil
+	debugPull(player, "Pull payload", "position=", string.format("%.3f", position), "zone=", tostring(zone))
 
 	if not zone then
-		debugPull(player, "Pull missed zone", "position=", string.format("%.3f", position))
+		debugPull(player, "Pull missed zone", "position=", string.format("%.3f", position), "zone=nil")
 		failSession(player, "Missed the zone")
 		return
 	end
@@ -510,14 +485,12 @@ local function heartbeatUpdate(dt)
 
 		if session.phase == "waiting_bite" then
 			if timeNow >= session.biteAt then
-				local zones = FishingConfig.buildBiteZones(session.randomSource)
+				local pullPromptDelayMax = 3
+				local pullWindow = tonumber(FishingConfig.PULL_WINDOW_SECONDS) or 2
+				local serverGrace = 0.5
 				session.phase = "bite_window"
-				session.windowEndsAt = timeNow + FishingConfig.MINIGAME_WINDOW_SECONDS
+				session.windowEndsAt = timeNow + FishingConfig.MINIGAME_WINDOW_SECONDS + pullPromptDelayMax + pullWindow + serverGrace
 				session.linePosition = 0
-				session.greenCenter = zones.greenCenter
-				session.greenSize = zones.greenSize
-				session.yellowCenter = zones.yellowCenter
-				session.yellowSize = zones.yellowSize
 				session.lastUpdateSentAt = 0
 
 				sendUpdate(player, {
@@ -525,10 +498,6 @@ local function heartbeatUpdate(dt)
 					duration = FishingConfig.MINIGAME_WINDOW_SECONDS,
 					fillSpeed = session.fillSpeed,
 					linePosition = session.linePosition,
-					greenCenter = session.greenCenter,
-					greenSize = session.greenSize,
-					yellowCenter = session.yellowCenter,
-					yellowSize = session.yellowSize,
 				})
 			end
 		elseif session.phase == "bite_window" then

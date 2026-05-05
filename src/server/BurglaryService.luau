@@ -17,16 +17,14 @@ local BurglaryService = {}
 -- State
 
 local remotes = {}
-local activeSessionsByUserId = {}
+local pendingAttemptByUserId = {}
 local pendingRewardByUserId = {}
 local doorPromptConnections = {}
 local npcPromptConnections = {}
 local cooldownByKey = {}
 local runtimeCooldownIdByInstance = setmetatable({}, { __mode = "k" })
 local runtimeCooldownIdCounter = 0
-local sessionDebugIdCounter = 0
 local resolveSuccess
-local MAX_CLIENT_STOP_DELTA = 0.08
 local debugConfig = typeof(BurglaryConfig.Debug) == "table" and BurglaryConfig.Debug or {}
 local syncTraceEnabled = RunService:IsStudio() and debugConfig.syncTrace == true
 local trackEnabled = RunService:IsStudio() and debugConfig.continuousTrack == true
@@ -61,7 +59,7 @@ remotes.updated:FireClient(player, payload)
 end
 
 local function clearSession(player)
-activeSessionsByUserId[player.UserId] = nil
+pendingAttemptByUserId[player.UserId] = nil
 end
 
 local function clearPendingReward(player)
@@ -73,7 +71,7 @@ return pendingRewardByUserId[player.UserId] ~= nil
 end
 
 local function getSession(player)
-return activeSessionsByUserId[player.UserId]
+return pendingAttemptByUserId[player.UserId]
 end
 
 -- Job / Area checks
@@ -212,6 +210,41 @@ local maxS = math.max(minS, tonumber(areaDef.max) or minS)
 return rng:NextInteger(minS, maxS)
 end
 
+local function getActionAreaTiers(actionType, areaType)
+local actionKey = typeof(actionType) == "string" and string.lower(actionType) or BurglaryConfig.ActionType.House
+local normalizedArea = BurglaryConfig.normalizeAreaType(areaType)
+local actionTable = BurglaryConfig.RewardTiersByAction[actionKey] or BurglaryConfig.RewardTiersByAction.house
+return actionTable[normalizedArea] or actionTable.low or {}
+end
+
+local function findTierById(actionType, areaType, tierId)
+if typeof(tierId) ~= "string" then return nil end
+for _, tier in ipairs(getActionAreaTiers(actionType, areaType)) do
+if tier.id == tierId then
+return tier
+end
+end
+return nil
+end
+
+local function getRewardClassForTier(actionType, areaType, tierId)
+local tiers = getActionAreaTiers(actionType, areaType)
+if #tiers == 0 then return "poor" end
+
+local pickedIndex = 1
+for index, tier in ipairs(tiers) do
+if tier.id == tierId then
+pickedIndex = index
+break
+end
+end
+
+if pickedIndex >= math.ceil(#tiers * 0.75) then
+return "rich"
+end
+return "poor"
+end
+
 -- Lockpick
 
 local function isLockpickAvailable(player)
@@ -222,7 +255,7 @@ local function consumeLockpick(player)
 return InventoryService.TryConsumeCarried(player, BurglaryConfig.LOCKPICK_ITEM_ID, 1)
 end
 
--- Session
+-- Attempt session
 
 local function getMinigameDuration(areaType)
 local normalizedArea = BurglaryConfig.normalizeAreaType(areaType)
@@ -234,37 +267,6 @@ end
 return BurglaryConfig.Minigame.durationSeconds
 end
 
-local function buildSession(player, actionType, sourceKey, areaType, sourceRef, cooldownKey)
-local rng = Random.new(math.floor(now() * 1000) + player.UserId)
-local zones = BurglaryConfig.buildStopZones(areaType, rng)
-local startedAt = now()
-local duration = getMinigameDuration(areaType)
-local displayEndsAt = startedAt + duration
-sessionDebugIdCounter += 1
-return {
-debugId = sessionDebugIdCounter,
-actionType = actionType,
-sourceKey = sourceKey,
-cooldownKey = cooldownKey,
-sourceRef = sourceRef,
-areaType = areaType,
-phase = "running",
-linePosition = rng:NextNumber(),
-direction = rng:NextNumber() < 0.5 and -1 or 1,
-speed = BurglaryConfig.getRandomLineSpeed(actionType, areaType, rng),
-greenCenter = zones.greenCenter,
-greenSize = zones.greenSize,
-yellowCenter = zones.yellowCenter,
-yellowSize = zones.yellowSize,
-startedAt = startedAt,
-duration = duration,
-displayEndsAt = displayEndsAt,
-endsAt = displayEndsAt + (BurglaryConfig.Minigame.timeoutGraceSeconds or 0),
-lastUpdateSentAt = 0,
-rng = rng,
-}
-end
-
 local function failStart(player, reason)
 sendUpdate(player, { action = "StartDenied", reason = reason })
 end
@@ -274,29 +276,40 @@ if getSession(player) then
 failStart(player, "Finish your current burglary attempt first")
 return
 end
-local session = buildSession(player, actionType, sourceKey, areaType, sourceRef, cooldownKey)
-activeSessionsByUserId[player.UserId] = session
+local duration = getMinigameDuration(areaType)
+local grace = BurglaryConfig.Minigame.timeoutGraceSeconds or 0
+local rng = Random.new(math.floor(now() * 1000) + player.UserId)
+local previewReward = BurglaryConfig.rollReward(actionType, areaType, 0, rng)
+local rewardClass = getRewardClassForTier(actionType, areaType, previewReward.tierId)
+pendingAttemptByUserId[player.UserId] = {
+actionType = actionType,
+sourceKey = sourceKey,
+cooldownKey = cooldownKey,
+sourceRef = sourceRef,
+areaType = areaType,
+phase = "running",
+startedAt = now(),
+duration = duration,
+endsAt = now() + duration + grace,
+rng = rng,
+previewTierId = previewReward.tierId,
+rewardClass = rewardClass,
+}
 trackLog(string.format(
-"[BURGLARY TRACK][ServerStart] user=%s session=%s action=%s area=%s startLine=%.4f green=[%.4f..%.4f] yellow=[%.4f..%.4f]",
+"[BURGLARY TRACK][ServerStart] user=%s action=%s area=%s duration=%.2f rewardClass=%s tier=%s",
 tostring(player.UserId),
-tostring(session.debugId),
 tostring(actionType),
 tostring(areaType),
-session.linePosition,
-session.greenCenter - (session.greenSize * 0.5),
-session.greenCenter + (session.greenSize * 0.5),
-session.yellowCenter - (session.yellowSize * 0.5),
-session.yellowCenter + (session.yellowSize * 0.5)
+duration,
+tostring(rewardClass),
+tostring(previewReward.tierId)
 ))
 sendUpdate(player, {
 action = "MinigameStarted",
 actionType = actionType,
-duration = session.duration,
-linePosition = session.linePosition,
-greenCenter = session.greenCenter,
-greenSize = session.greenSize,
-yellowCenter = session.yellowCenter,
-yellowSize = session.yellowSize,
+duration = duration,
+areaType = areaType,
+rewardClass = rewardClass,
 })
 end
 
@@ -313,139 +326,85 @@ reason = reason,
 end
 
 resolveSuccess = function(player, session, zone)
-if session.actionType == BurglaryConfig.ActionType.House and session.cooldownKey then
-setCooldown(session.cooldownKey, getRandomCooldownSeconds(player, session.areaType))
+local previewTier = findTierById(session.actionType, session.areaType, session.previewTierId)
+local baseMoney = previewTier and previewTier.money or 0
+if baseMoney <= 0 then
+local fallback = BurglaryConfig.rollReward(session.actionType, session.areaType, 0, session.rng)
+session.previewTierId = fallback.tierId
+previewTier = findTierById(session.actionType, session.areaType, session.previewTierId)
+baseMoney = previewTier and previewTier.money or (fallback.money or 0)
 end
-local luckBonus = zone == "yellow" and BurglaryConfig.Minigame.yellowLuckBonus or BurglaryConfig.Minigame.greenLuckBonus
-local reward = BurglaryConfig.rollReward(session.actionType, session.areaType, luckBonus, session.rng)
+
+local zoneMultiplier = zone == "yellow" and 1.12 or 1.0
+local rewardMoney = math.max(0, math.floor((baseMoney * zoneMultiplier) + 0.5))
 local theftJobId = getTheftJobId()
 local xp = BurglaryConfig.XP[session.actionType] or 25
+local promptDelay = session.actionType == BurglaryConfig.ActionType.House and session.rng:NextNumber(2, 3) or 0
+local stealWindowSeconds = tonumber(BurglaryConfig.Minigame.stealWindowSeconds) or 2
+		local STEAL_GRACE = 5 -- cutscene (2s) + claim button reaction buffer
+		local claimOpensAt = now() + promptDelay
+		local claimExpiresAt = claimOpensAt + stealWindowSeconds + STEAL_GRACE
 pendingRewardByUserId[player.UserId] = {
-money = reward.money,
+money = rewardMoney,
 xp = xp,
-tierId = reward.tierId,
+tierId = session.previewTierId,
 zone = zone,
 actionType = session.actionType,
 theftJobId = theftJobId,
+cooldownKey = session.cooldownKey,
+areaType = session.areaType,
+claimOpensAt = claimOpensAt,
+claimExpiresAt = claimExpiresAt,
 }
 judgeLog(string.format(
-"[BURGLARY JUDGE][ServerResult] user=%s session=%s zone=%s money=%d xp=%d tier=%s",
+"[BURGLARY JUDGE][ServerResult] user=%s zone=%s money=%d xp=%d tier=%s",
 tostring(player.UserId),
-tostring(session.debugId),
 tostring(zone),
-reward.money or 0,
+rewardMoney,
 xp or 0,
-tostring(reward.tierId)
+tostring(session.previewTierId)
 ))
 clearSession(player)
 sendUpdate(player, {
 action = "Resolved",
 actionType = session.actionType,
 zone = zone,
-tierId = reward.tierId,
-money = reward.money,
+tierId = session.previewTierId,
+money = rewardMoney,
 xp = xp,
+promptDelay = promptDelay,
+promptWindow = stealWindowSeconds,
 })
 end
 
--- onStop: server judges using its own line position
+-- onStop: client reports local hit result, server validates only attempt state
 
 local function onStop(player, payload)
 local session = getSession(player)
 if not session or session.phase ~= "running" then return end
-local linePos = session.linePosition
-local inGreen = BurglaryConfig.isInZone(linePos, session.greenCenter, session.greenSize)
-local inYellow = inGreen and BurglaryConfig.isInZone(linePos, session.yellowCenter, session.yellowSize)
-
-local clientDisplayLine = payload and payload.clientDisplayLine or nil
-local clientLinePosition = payload and payload.clientLinePosition or nil
-local clientRenderedLine = payload and payload.clientRenderedLine or nil
-local meterWidth = payload and payload.meterWidth or nil
-local markerCenterX = payload and payload.markerCenterX or nil
-
-local function fmt(v, digits)
-if typeof(v) == "number" then
-return string.format("%." .. tostring(digits or 4) .. "f", v)
-end
-return "nil"
+if now() >= (session.endsAt or 0) then
+resolveFailure(player, session, "Too slow")
+return
 end
 
-local deltaRendered = (typeof(clientRenderedLine) == "number") and math.abs(clientRenderedLine - linePos) or nil
-local deltaDisplay = (typeof(clientDisplayLine) == "number") and math.abs(clientDisplayLine - linePos) or nil
-local deltaClientLine = (typeof(clientLinePosition) == "number") and math.abs(clientLinePosition - linePos) or nil
-local renderedInGreen = (typeof(clientRenderedLine) == "number") and BurglaryConfig.isInZone(clientRenderedLine, session.greenCenter, session.greenSize) or nil
-local renderedInYellow = (typeof(clientRenderedLine) == "number") and BurglaryConfig.isInZone(clientRenderedLine, session.yellowCenter, session.yellowSize) or nil
-local displayInGreen = (typeof(clientDisplayLine) == "number") and BurglaryConfig.isInZone(clientDisplayLine, session.greenCenter, session.greenSize) or nil
-local displayInYellow = (typeof(clientDisplayLine) == "number") and BurglaryConfig.isInZone(clientDisplayLine, session.yellowCenter, session.yellowSize) or nil
-
-local finalInGreen = inGreen
-local finalInYellow = inYellow
-local judgeSource = "server"
-local candidateLine = nil
-
-if typeof(clientLinePosition) == "number" then
-candidateLine = clientLinePosition
-judgeSource = "clientLine"
-elseif typeof(clientRenderedLine) == "number" then
-candidateLine = clientRenderedLine
-judgeSource = "clientRendered"
-elseif typeof(clientDisplayLine) == "number" then
-candidateLine = clientDisplayLine
-judgeSource = "clientDisplay"
+if session.actionType == BurglaryConfig.ActionType.House and session.cooldownKey and isOnCooldown(session.cooldownKey) then
+resolveFailure(player, session, "Door is cooling down")
+return
 end
 
-if typeof(candidateLine) == "number" then
-local delta = math.abs(candidateLine - linePos)
-if delta <= MAX_CLIENT_STOP_DELTA then
-local candInGreen = BurglaryConfig.isInZone(candidateLine, session.greenCenter, session.greenSize)
-local candInYellow = candInGreen and BurglaryConfig.isInZone(candidateLine, session.yellowCenter, session.yellowSize)
-
--- Reconcile to the client click-frame when close enough to server state.
-if candInGreen and (not finalInGreen or (candInYellow and not finalInYellow)) then
-finalInGreen = true
-finalInYellow = candInYellow
-end
-else
-judgeSource = "server"
-end
-end
-judgeLog(string.format(
-"[BURGLARY JUDGE][ServerStop] user=%s session=%s line=%.4f inGreen=%s inYellow=%s finalInGreen=%s finalInYellow=%s judgeSource=%s green=[%.4f..%.4f] yellow=[%.4f..%.4f]",
-tostring(player.UserId),
-tostring(session.debugId),
-linePos,
-tostring(inGreen),
-tostring(inYellow),
-tostring(finalInGreen),
-tostring(finalInYellow),
-tostring(judgeSource),
-session.greenCenter - (session.greenSize * 0.5),
-session.greenCenter + (session.greenSize * 0.5),
-session.yellowCenter - (session.yellowSize * 0.5),
-session.yellowCenter + (session.yellowSize * 0.5)
-))
-judgeLog(string.format(
-"[BURGLARY JUDGE][ServerStopClient] user=%s session=%s display=%s clientLine=%s rendered=%s meterWidth=%s markerCenterX=%s displayInGreen=%s displayInYellow=%s renderedInGreen=%s renderedInYellow=%s dRendered=%s dDisplay=%s dClientLine=%s",
-tostring(player.UserId),
-tostring(session.debugId),
-fmt(clientDisplayLine, 4),
-fmt(clientLinePosition, 4),
-fmt(clientRenderedLine, 4),
-fmt(meterWidth, 1),
-fmt(markerCenterX, 1),
-tostring(displayInGreen),
-tostring(displayInYellow),
-tostring(renderedInGreen),
-tostring(renderedInYellow),
-fmt(deltaRendered, 4),
-fmt(deltaDisplay, 4),
-fmt(deltaClientLine, 4)
-))
-if not finalInGreen then
+local requestedZone = typeof(payload) == "table" and payload.zone or nil
+local zone = requestedZone == "yellow" and "yellow" or requestedZone == "green" and "green" or nil
+if not zone then
 resolveFailure(player, session, "Missed the timing")
 return
 end
-resolveSuccess(player, session, finalInYellow and "yellow" or "green")
+
+judgeLog(string.format(
+"[BURGLARY JUDGE][ServerStop] user=%s zone=%s source=client",
+tostring(player.UserId),
+tostring(zone)
+))
+resolveSuccess(player, session, zone)
 end
 
 -- Action handler
@@ -462,6 +421,25 @@ if not pending then
 sendUpdate(player, { action = "Failed", actionType = "house", reason = "No pending reward" })
 return
 end
+local currentTime = now()
+if pending.actionType == BurglaryConfig.ActionType.House then
+if currentTime < (pending.claimOpensAt or 0) then
+sendUpdate(player, { action = "Failed", actionType = pending.actionType, reason = "Wait for Steal" })
+return
+end
+if currentTime > (pending.claimExpiresAt or 0) then
+clearPendingReward(player)
+sendUpdate(player, { action = "Failed", actionType = pending.actionType, reason = "Too slow" })
+return
+end
+end
+if pending.actionType == BurglaryConfig.ActionType.House and pending.cooldownKey then
+if isOnCooldown(pending.cooldownKey) then
+sendUpdate(player, { action = "Failed", actionType = pending.actionType, reason = "Door is cooling down" })
+return
+end
+setCooldown(pending.cooldownKey, getRandomCooldownSeconds(player, pending.areaType))
+end
 if pending.money and pending.money > 0 then
 MoneyService.AddMoney(player, pending.money)
 end
@@ -474,47 +452,8 @@ trackLog(string.format("[BURGLARY TRACK][ServerClaim] user=%s money=%d xp=%d", t
 sendUpdate(player, { action = "Claimed", money = pending.money or 0, xp = pending.xp or 0 })
 clearPendingReward(player)
 elseif action == "Cancel" then
-resolveFailure(player, getSession(player), "Cancelled")
-end
-end
-
--- Heartbeat: line movement + timed updates
-
-local function heartbeatUpdate(dt)
-local timeNow = now()
-for _, player in ipairs(Players:GetPlayers()) do
-local session = getSession(player)
-if not session or session.phase ~= "running" then continue end
-session.linePosition += session.direction * session.speed * dt
-if session.linePosition >= 1 then
-session.linePosition = 1
-session.direction = -1
-elseif session.linePosition <= 0 then
-session.linePosition = 0
-session.direction = 1
-end
-if timeNow >= session.endsAt then
-resolveFailure(player, session, "Too slow")
-continue
-end
-if (timeNow - session.lastUpdateSentAt) >= BurglaryConfig.Minigame.updateRate then
-session.lastUpdateSentAt = timeNow
-local timeLeft = math.max(0, session.displayEndsAt - timeNow)
-trackLog(string.format(
-"[BURGLARY TRACK][ServerTick] user=%s session=%s line=%.4f dir=%d speed=%.4f tleft=%.3f",
-tostring(player.UserId),
-tostring(session.debugId),
-session.linePosition,
-session.direction,
-session.speed,
-timeLeft
-))
-sendUpdate(player, {
-action = "MinigameUpdate",
-linePosition = session.linePosition,
-timeLeft = timeLeft,
-})
-end
+clearSession(player)
+clearPendingReward(player)
 end
 end
 
@@ -747,7 +686,6 @@ remotes.action = ensureRemote(BurglaryRemotes.Action)
 remotes.updated = ensureRemote(BurglaryRemotes.Updated)
 
 remotes.action.OnServerEvent:Connect(handleAction)
-RunService.Heartbeat:Connect(heartbeatUpdate)
 Players.PlayerRemoving:Connect(cleanupPlayer)
 
 ProximityPromptService.PromptTriggered:Connect(function(prompt, player)
