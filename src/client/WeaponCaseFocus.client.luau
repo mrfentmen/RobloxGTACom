@@ -17,6 +17,9 @@ local FOCUS_TWEEN_TIME = 0.4
 local PROMPT_NAME = "WeaponCaseDebugPrompt"
 local SPAWN_LOCATION_TAG = "SpawnLocation"
 local WINNER_HOLD_SECONDS = 1.2
+local ROULETTE_EXTRA_SECONDS = 5
+local ROULETTE_FAST_DELAY = 0.02
+local ROULETTE_SLOW_DELAY = 0.62
 
 local focusActive = false
 local focusCenter = Vector3.zero
@@ -306,6 +309,20 @@ local function startRoulette(rewards, winnerIndex)
 
 	task.spawn(function()
 		local totalSteps = #spinList
+		local delayByStep = {}
+		local oldTotalDuration = 0
+		local shapedTotalDuration = 0
+		for i = 1, totalSteps do
+			local t = (i - 1) / math.max(totalSteps - 1, 1)
+			oldTotalDuration += (0.04 + t * t * 0.46)
+			local eased = 1 - ((1 - t) ^ 3)
+			local shapedDelay = ROULETTE_FAST_DELAY + ((ROULETTE_SLOW_DELAY - ROULETTE_FAST_DELAY) * eased)
+			delayByStep[i] = shapedDelay
+			shapedTotalDuration += shapedDelay
+		end
+		local targetDuration = oldTotalDuration + ROULETTE_EXTRA_SECONDS
+		local delayScale = shapedTotalDuration > 0 and (targetDuration / shapedTotalDuration) or 1
+
 		for i, reward in ipairs(spinList) do
 			if not rouletteActive then
 				break
@@ -316,8 +333,7 @@ local function startRoulette(rewards, winnerIndex)
 				showRewardPreview(itemId)
 			end
 
-			local t = (i - 1) / math.max(totalSteps - 1, 1)
-			task.wait(0.04 + t * t * 0.46)
+			task.wait((delayByStep[i] or ROULETTE_FAST_DELAY) * delayScale)
 		end
 
 		if rouletteActive then

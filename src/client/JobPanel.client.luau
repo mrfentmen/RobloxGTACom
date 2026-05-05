@@ -12,6 +12,7 @@
 local Players          = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CollectionService = game:GetService("CollectionService")
+local UserInputService  = game:GetService("UserInputService")
 
 local JobConfig  = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("JobConfig"))
 local JobRemotes = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("JobRemotes"))
@@ -439,6 +440,10 @@ local function setupLevelsGuiFlow(levelsGui)
 	end
 
 	local selectedJobId = nil
+	local selectedMilestoneLevel = nil
+	local isDraggingMilestone = false
+	local milestoneThumb = nil
+	local milestoneDragInput = nil
 
 	local function setPage(showProgression)
 		if levelsFrame:IsA("GuiObject") then
@@ -517,6 +522,48 @@ local function setupLevelsGuiFlow(levelsGui)
 		},
 	}
 
+	local milestoneLevels = { 5, 10, 15, 20, 25, 30, 35, 40 }
+
+	local function getNearestMilestone(level)
+		local value = math.max(1, math.floor(tonumber(level) or 1))
+		local nearest = milestoneLevels[1]
+		local smallestDelta = math.abs(value - nearest)
+		for _, milestone in ipairs(milestoneLevels) do
+			local delta = math.abs(value - milestone)
+			if delta < smallestDelta then
+				smallestDelta = delta
+				nearest = milestone
+			end
+		end
+		return nearest
+	end
+
+	local function getMilestoneRange(requiredLevel)
+		local level = math.max(1, math.floor(tonumber(requiredLevel) or 1))
+		if level >= 40 then
+			return 40, 40
+		end
+		local startRange = math.max(0, level - 5)
+		local endRange = math.min(39, level - 1)
+		return startRange, endRange
+	end
+
+	local function getRequiredLevelForRange(_, endRange)
+		if endRange >= 40 then
+			return 40
+		end
+		return math.max(1, endRange + 1)
+	end
+
+	local function getMilestoneForRange(startRange, endRange)
+		return getNearestMilestone(getRequiredLevelForRange(startRange, endRange))
+	end
+
+	local function getTrackRatioForLevel(level)
+		local maxLevel = math.max(1, JobConfig.MAX_LEVEL or 40)
+		return math.clamp((math.max(1, level) - 1) / math.max(1, maxLevel - 1), 0, 1)
+	end
+
 	local function extractGoalRange(goalName)
 		if typeof(goalName) ~= "string" then return nil, nil end
 		local token = string.match(goalName, "^ProgressionGoal(.+)$")
@@ -591,11 +638,61 @@ local function setupLevelsGuiFlow(levelsGui)
 		end
 	end
 
-	local function updateGoalDetails(snapshot, startRange, endRange)
+	local function setDetailPanelVisible(visible)
 		if currentProgressionBg and currentProgressionBg:IsA("GuiObject") then
-			currentProgressionBg.Visible = true
+			currentProgressionBg.Visible = visible == true
 		end
+	end
+
+	local function setMilestoneThumbPosition(level)
+		if not milestoneThumb or not milestoneThumb:IsA("GuiObject") then
+			return
+		end
+		local ratio = getTrackRatioForLevel(math.max(1, tonumber(level) or 1))
+		milestoneThumb.AnchorPoint = Vector2.new(0.5, 0.5)
+		milestoneThumb.Position = UDim2.new(ratio, 0, 0.5, 0)
+	end
+
+	local function ensureMilestoneThumb()
+		if not progressionBg or not progressionBg:IsA("GuiObject") then
+			return nil
+		end
+		if milestoneThumb and milestoneThumb.Parent == progressionBg then
+			return milestoneThumb
+		end
+		local existing = progressionBg:FindFirstChild("MilestoneThumb")
+		if existing and existing:IsA("GuiObject") then
+			milestoneThumb = existing
+			milestoneThumb.ZIndex = math.max(milestoneThumb.ZIndex, progressionBg.ZIndex + 3)
+			return milestoneThumb
+		end
+		local thumb = Instance.new("Frame")
+		thumb.Name = "MilestoneThumb"
+		thumb.Size = UDim2.fromOffset(18, 18)
+		thumb.AnchorPoint = Vector2.new(0.5, 0.5)
+		thumb.Position = UDim2.fromScale(0, 0.5)
+		thumb.BackgroundColor3 = Color3.fromRGB(96, 188, 255)
+		thumb.BorderSizePixel = 0
+		thumb.ZIndex = progressionBg.ZIndex + 3
+		thumb.Parent = progressionBg
+
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(1, 0)
+		corner.Parent = thumb
+
+		local stroke = Instance.new("UIStroke")
+		stroke.Thickness = 2
+		stroke.Color = Color3.fromRGB(15, 35, 76)
+		stroke.Parent = thumb
+
+		milestoneThumb = thumb
+		return milestoneThumb
+	end
+
+	local function updateGoalDetails(snapshot, startRange, endRange, requiredLevel)
+		setDetailPanelVisible(true)
 		setCurrentJobIcon(selectedJobId)
+		local neededLevel = math.max(1, math.floor(tonumber(requiredLevel) or getRequiredLevelForRange(startRange, endRange)))
 		if not selectedJobId then
 			setGainText(currentLevelText, "--")
 			setGainText(gain1Label, "- Placeholder")
@@ -610,33 +707,76 @@ local function setupLevelsGuiFlow(levelsGui)
 			setGainText(gain3Label, "- Check back after unlock setup")
 			return
 		end
-		local level     = getCurrentLevel(snapshot, selectedJobId)
-		local tierKey   = (startRange == endRange) and tostring(endRange)
+		local level = getCurrentLevel(snapshot, selectedJobId)
+		selectedMilestoneLevel = getNearestMilestone(neededLevel)
+		setMilestoneThumbPosition(selectedMilestoneLevel)
+
+		local tierKey = (startRange == endRange) and tostring(endRange)
 			or string.format("%d-%d", startRange, endRange)
-		setGainText(currentLevelText, string.format("%02d", level))
-		local copySet  = tierCopyByJob[selectedJobId]
+		setGainText(currentLevelText, string.format("Lvl %d  |  You: %d", neededLevel, level))
+
+		local copySet = tierCopyByJob[selectedJobId]
 		local tierCopy = copySet and copySet[tierKey] or nil
-		if tierCopy then
-			setGainText(gain1Label, tierCopy[1] or "- Reward pending")
-			setGainText(gain2Label, tierCopy[2] or "- Reward pending")
-			setGainText(gain3Label, tierCopy[3] or "- Reward pending")
-		else
-			local areaText  = JobConfig.getCurrentArea(selectedJobId, math.max(1, startRange))
-			local bonusPct  = JobConfig.getPayoutBonusPercent(selectedJobId, endRange)
-			setGainText(gain1Label, string.format("- %s area", areaText))
-			if bonusPct > 0 then
-				setGainText(gain2Label, string.format("- +%d%% earning", bonusPct))
-			else
-				setGainText(gain2Label, "- No payout bonus")
+		local jobData = JobConfig.Jobs[selectedJobId]
+		local unlockedAtLevel = {}
+		if jobData and typeof(jobData) == "table" and typeof(jobData.skills) == "table" then
+			for _, skill in ipairs(jobData.skills) do
+				if typeof(skill) == "table" and tonumber(skill.requiredLevel) == neededLevel then
+					table.insert(unlockedAtLevel, string.format("- Unlock: %s", tostring(skill.name or skill.id or "Skill")))
+				end
 			end
-			setGainText(gain3Label, "- Progress to unlock more perks")
 		end
-		local tierReached = level >= endRange
+		local areaText = JobConfig.getCurrentArea(selectedJobId, neededLevel)
+		local bonusPct = JobConfig.getPayoutBonusPercent(selectedJobId, neededLevel)
+		local line1 = string.format("- Need level %d", neededLevel)
+		local line2 = #unlockedAtLevel > 0 and unlockedAtLevel[1] or string.format("- Area: %s", tostring(areaText))
+		local line3 = #unlockedAtLevel > 1 and unlockedAtLevel[2] or (bonusPct > 0 and string.format("- +%d%% payout bonus", bonusPct) or "- Keep leveling for next unlock")
+
+		if tierCopy then
+			setGainText(gain1Label, line1)
+			setGainText(gain2Label, tierCopy[1] or line2)
+			setGainText(gain3Label, tierCopy[2] or line3)
+		else
+			setGainText(gain1Label, line1)
+			setGainText(gain2Label, line2)
+			setGainText(gain3Label, line3)
+		end
+
+		local tierReached = level >= neededLevel
 		if tierReached then
 			setGainText(gain1Label, "Reached " .. (gain1Label and gain1Label.Text or ""))
 			setGainText(gain2Label, "Reached " .. (gain2Label and gain2Label.Text or ""))
 			setGainText(gain3Label, "Reached " .. (gain3Label and gain3Label.Text or ""))
 		end
+	end
+
+	local function setSelectedMilestone(level, showDetails)
+		if not selectedJobId then
+			return
+		end
+		selectedMilestoneLevel = getNearestMilestone(level)
+		setMilestoneThumbPosition(selectedMilestoneLevel)
+		if showDetails then
+			local startRange, endRange = getMilestoneRange(selectedMilestoneLevel)
+			updateGoalDetails(currentJobSnapshot, startRange, endRange, selectedMilestoneLevel)
+		end
+	end
+
+	local function setMilestoneFromPointer(pointerX, showDetails)
+		if not progressionBg or not progressionBg:IsA("GuiObject") then
+			return
+		end
+		if not selectedJobId then
+			return
+		end
+		local absPos = progressionBg.AbsolutePosition
+		local absSize = progressionBg.AbsoluteSize
+		if absSize.X <= 0 then
+			return
+		end
+		local ratio = math.clamp((pointerX - absPos.X) / absSize.X, 0, 1)
+		local targetLevel = math.floor((ratio * math.max(1, (JobConfig.MAX_LEVEL or 40) - 1)) + 1.5)
+		setSelectedMilestone(targetLevel, showDetails)
 	end
 
 	local function applyLevels(snapshot)
@@ -657,15 +797,17 @@ local function setupLevelsGuiFlow(levelsGui)
 
 	levelsGuiRefreshers[levelsGui] = applyLevels
 	applyLevels(currentJobSnapshot)
+	ensureMilestoneThumb()
 
 	local function bindRowToProgression(rowName)
 		local row = findFirstDescendantByName(levelsFrame, rowName)
 		if row and row:IsA("GuiObject") then
 			connectButton(row, function()
 				selectedJobId = rowNameToJobId[rowName]
-				if currentProgressionBg and currentProgressionBg:IsA("GuiObject") then
-					currentProgressionBg.Visible = false
-				end
+				setDetailPanelVisible(false)
+				local currentLevel = getCurrentLevel(currentJobSnapshot, selectedJobId)
+				selectedMilestoneLevel = getNearestMilestone(currentLevel)
+				setMilestoneThumbPosition(selectedMilestoneLevel)
 				updateProgressFill(currentJobSnapshot)
 				updateGoalVisuals(currentJobSnapshot)
 				setPage(true)
@@ -680,6 +822,50 @@ local function setupLevelsGuiFlow(levelsGui)
 	bindRowToProgression("Unemployed")
 
 	if progressionBg then
+		progressionBg.Active = true
+		progressionBg.InputBegan:Connect(function(input)
+			if not selectedJobId then return end
+			if input.UserInputType == Enum.UserInputType.MouseButton1
+				or input.UserInputType == Enum.UserInputType.Touch then
+				isDraggingMilestone = true
+				milestoneDragInput = input
+				setMilestoneFromPointer(input.Position.X, true)
+			end
+		end)
+
+		progressionBg.InputChanged:Connect(function(input)
+			if not isDraggingMilestone or not milestoneDragInput then return end
+			if input == milestoneDragInput then
+				setMilestoneFromPointer(input.Position.X, true)
+			end
+		end)
+
+		UserInputService.InputEnded:Connect(function(input)
+			if input == milestoneDragInput then
+				isDraggingMilestone = false
+				milestoneDragInput = nil
+			end
+		end)
+
+		skillProgressionFrame.Active = true
+		skillProgressionFrame.InputBegan:Connect(function(input)
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1
+				and input.UserInputType ~= Enum.UserInputType.Touch then
+				return
+			end
+			if not currentProgressionBg or not currentProgressionBg:IsA("GuiObject") or not currentProgressionBg.Visible then
+				return
+			end
+			local p = input.Position
+			local cardPos = currentProgressionBg.AbsolutePosition
+			local cardSize = currentProgressionBg.AbsoluteSize
+			local insideCard = p.X >= cardPos.X and p.X <= (cardPos.X + cardSize.X)
+				and p.Y >= cardPos.Y and p.Y <= (cardPos.Y + cardSize.Y)
+			if not insideCard then
+				setDetailPanelVisible(false)
+			end
+		end)
+
 		for _, child in ipairs(progressionBg:GetChildren()) do
 			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
 				local startRange, endRange = extractGoalRange(child.Name)
@@ -687,7 +873,9 @@ local function setupLevelsGuiFlow(levelsGui)
 					local capturedStart, capturedEnd = startRange, endRange
 					connectButton(child, function()
 						if not selectedJobId then return end
-						updateGoalDetails(currentJobSnapshot, capturedStart, capturedEnd)
+						local milestone = getMilestoneForRange(capturedStart, capturedEnd)
+						setSelectedMilestone(milestone, false)
+						updateGoalDetails(currentJobSnapshot, capturedStart, capturedEnd, milestone)
 					end)
 				end
 			end
@@ -704,7 +892,10 @@ local function setupLevelsGuiFlow(levelsGui)
 
 	local backButton = findFirstDescendantByName(skillProgressionFrame, "BackButton")
 	if backButton and backButton:IsA("GuiObject") then
-		connectButton(backButton, function() setPage(false) end)
+		connectButton(backButton, function()
+			setDetailPanelVisible(false)
+			setPage(false)
+		end)
 	end
 
 	local closeProgress = findFirstDescendantByName(skillProgressionFrame, "CloseButton")
@@ -717,10 +908,12 @@ local function setupLevelsGuiFlow(levelsGui)
 
 	levelsGuiResetters[levelsGui] = function()
 		selectedJobId = nil
+		selectedMilestoneLevel = nil
+		isDraggingMilestone = false
+		milestoneDragInput = nil
 		setPage(false)
-		if currentProgressionBg and currentProgressionBg:IsA("GuiObject") then
-			currentProgressionBg.Visible = false
-		end
+		setDetailPanelVisible(false)
+		setMilestoneThumbPosition(1)
 		applyLevels(currentJobSnapshot)
 	end
 	levelsGuiResetters[levelsGui]()

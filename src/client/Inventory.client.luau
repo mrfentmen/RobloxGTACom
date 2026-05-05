@@ -472,27 +472,34 @@ local function applyItemVisuals(root, itemId, ratio, durability)
 		durabilityFill.Size = UDim2.fromScale(clamped, 1)
 	end
 
-	local liveImage = findAnyDescendantByNames(root, { "ItemImage" })
-	local deadImage = findAnyDescendantByNames(root, { "deadItem" })
+	local imageRoot = findAnyDescendantByNames(root, { "ItemBG", "ItemBg", "ItemFrame" }) or root
+	local liveImage = findAnyDescendantByNames(imageRoot, { "ItemImage", "itemImage" })
+	if not liveImage then
+		liveImage = findAnyDescendantByNames(root, { "ItemImage", "itemImage" })
+	end
+	local deadImage = findAnyDescendantByNames(imageRoot, { "deadItem", "DeadItem", "deaditem" })
+	if not deadImage then
+		deadImage = findAnyDescendantByNames(root, { "deadItem", "DeadItem", "deaditem" })
+	end
 	local imageId = InventoryConfig.getImage(itemId)
 	if imageId == "" then
 		imageId = getToolImageForItem(itemId)
 	end
+	if liveImage and (liveImage:IsA("ImageLabel") or liveImage:IsA("ImageButton")) then
+		if imageId ~= "" then
+			liveImage.Image = imageId
+		end
+		liveImage.Visible = true
+	end
 
 	if durability <= 0 then
-		if liveImage and liveImage:IsA("GuiObject") then
-			liveImage.Visible = false
-		end
 		if deadImage and deadImage:IsA("GuiObject") then
+			if liveImage and liveImage:IsA("GuiObject") and deadImage.ZIndex <= liveImage.ZIndex then
+				deadImage.ZIndex = liveImage.ZIndex + 1
+			end
 			deadImage.Visible = true
 		end
 	else
-		if liveImage and (liveImage:IsA("ImageLabel") or liveImage:IsA("ImageButton")) then
-			if imageId ~= "" then
-				liveImage.Image = imageId
-			end
-			liveImage.Visible = true
-		end
 		if deadImage and deadImage:IsA("GuiObject") then
 			deadImage.Visible = false
 		end

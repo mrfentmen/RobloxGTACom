@@ -355,7 +355,12 @@ cooldownKey = session.cooldownKey,
 areaType = session.areaType,
 claimOpensAt = claimOpensAt,
 claimExpiresAt = claimExpiresAt,
+questCredited = false,
 }
+if session.actionType == BurglaryConfig.ActionType.House then
+QuestService.NotifyObjectiveEvent(player, "house_robbed")
+pendingRewardByUserId[player.UserId].questCredited = true
+end
 judgeLog(string.format(
 "[BURGLARY JUDGE][ServerResult] user=%s zone=%s money=%d xp=%d tier=%s",
 tostring(player.UserId),
@@ -446,7 +451,10 @@ end
 if pending.xp and pending.xp > 0 then
 JobService.AddXp(player, pending.theftJobId or getTheftJobId(), pending.xp)
 end
+if pending.actionType == BurglaryConfig.ActionType.House and pending.questCredited ~= true then
 QuestService.NotifyObjectiveEvent(player, "house_robbed")
+pending.questCredited = true
+end
 InventoryService.SendNotice(player, string.format("Steal reward claimed: +$%d (+%d XP)", pending.money or 0, pending.xp or 0))
 trackLog(string.format("[BURGLARY TRACK][ServerClaim] user=%s money=%d xp=%d", tostring(player.UserId), pending.money or 0, pending.xp or 0))
 sendUpdate(player, { action = "Claimed", money = pending.money or 0, xp = pending.xp or 0 })

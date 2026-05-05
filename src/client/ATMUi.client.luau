@@ -338,21 +338,13 @@ local function setStatus(text, isFailure)
 		setBlockAccessTopLayer(true)
 
 		task.spawn(function()
-			for index = 1, 6 do
-				if token ~= blockAccessToken or not refs.blockAccess or not refs.blockAccess:IsA("GuiObject") then
-					return
-				end
-				refs.blockAccess.Visible = index % 2 == 1
-				task.wait(0.09)
-			end
-
 			if token ~= blockAccessToken or not refs.blockAccess or not refs.blockAccess:IsA("GuiObject") then
 				return
 			end
 			refs.blockAccess.Visible = true
 		end)
 
-		task.delay(2.6, function()
+		task.delay(5, function()
 			if token ~= blockAccessToken or not refs.blockAccess or not refs.blockAccess:IsA("GuiObject") then
 				return
 			end

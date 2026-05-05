@@ -909,9 +909,43 @@ local function resolveSelectedCaseId()
 	return crateCaseIds[crateSelectionIndex]
 end
 
+local function getOrderedCaseIds()
+	local caseIds = InventoryConfig.getWeaponCaseIds()
+	table.sort(caseIds, function(a, b)
+		local aPrice = InventoryConfig.getWeaponCaseWalletPrice(a)
+		local bPrice = InventoryConfig.getWeaponCaseWalletPrice(b)
+		if aPrice == bPrice then
+			return tostring(a) < tostring(b)
+		end
+		return aPrice < bPrice
+	end)
+	return caseIds
+end
+
+local function refreshCrateArrowVisibility()
+	local hasCases = #crateCaseIds > 0
+	if crateUi.leftButton and crateUi.leftButton:IsA("GuiObject") then
+		local canGoLeft = hasCases and crateSelectionIndex > 1
+		crateUi.leftButton.Visible = canGoLeft
+		crateUi.leftButton.Active = canGoLeft
+		if crateUi.leftButton:IsA("GuiButton") then
+			crateUi.leftButton.AutoButtonColor = canGoLeft
+		end
+	end
+	if crateUi.rightButton and crateUi.rightButton:IsA("GuiObject") then
+		local canGoRight = hasCases and crateSelectionIndex < #crateCaseIds
+		crateUi.rightButton.Visible = canGoRight
+		crateUi.rightButton.Active = canGoRight
+		if crateUi.rightButton:IsA("GuiButton") then
+			crateUi.rightButton.AutoButtonColor = canGoRight
+		end
+	end
+end
+
 local function updateCrateTexts()
 	local caseId = resolveSelectedCaseId()
 	if not caseId then
+		refreshCrateArrowVisibility()
 		return
 	end
 
@@ -925,6 +959,7 @@ local function updateCrateTexts()
 	if crateUi.previewModel and crateUi.previewModel.Parent then
 		focusCameraOnCase(crateUi.previewModel)
 	end
+	refreshCrateArrowVisibility()
 end
 
 local function showCrateBuyPanel()
@@ -977,12 +1012,7 @@ local function stepCrateSelection(direction)
 	if #crateCaseIds == 0 then
 		return
 	end
-	crateSelectionIndex += direction
-	if crateSelectionIndex < 1 then
-		crateSelectionIndex = #crateCaseIds
-	elseif crateSelectionIndex > #crateCaseIds then
-		crateSelectionIndex = 1
-	end
+	crateSelectionIndex = math.clamp(crateSelectionIndex + direction, 1, #crateCaseIds)
 	showCrateBuyPanel()
 end
 
@@ -1075,7 +1105,7 @@ local function wireCrateUi()
 end
 
 local function openTaggedWeaponCrateGui()
-	crateCaseIds = InventoryConfig.getWeaponCaseIds()
+	crateCaseIds = getOrderedCaseIds()
 	crateSelectionIndex = math.clamp(crateSelectionIndex, 1, math.max(#crateCaseIds, 1))
 
 	resolveCrateUiRefs()

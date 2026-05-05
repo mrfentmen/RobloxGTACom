@@ -167,16 +167,64 @@ local function rebuildClockLabelCache()
 	end
 end
 
+local CLOCK_TEXT_LIGHT = Color3.fromRGB(255, 255, 255)
+local CLOCK_TEXT_DARK = Color3.fromRGB(0, 0, 0)
+
+local function getLuminance(color)
+	return color.R * 0.2126 + color.G * 0.7152 + color.B * 0.0722
+end
+
+local function resolveClockTextOverride(label)
+	local node = label
+	while node do
+		if node:GetAttribute("ClockTextColorMode") ~= nil then
+			local mode = string.lower(tostring(node:GetAttribute("ClockTextColorMode")))
+			if mode == "white" then
+				return CLOCK_TEXT_LIGHT
+			elseif mode == "black" then
+				return CLOCK_TEXT_DARK
+			elseif mode == "auto" then
+				return nil
+			end
+		end
+		node = node.Parent
+	end
+	return nil
+end
+
+local function resolveClockTextColor(label)
+	local overrideColor = resolveClockTextOverride(label)
+	if overrideColor then
+		return overrideColor
+	end
+	local node = label
+	while node and node ~= phoneModelFrame do
+		node = node.Parent
+		if node and node:IsA("GuiObject") and node.Visible and node.BackgroundTransparency < 0.95 then
+			if getLuminance(node.BackgroundColor3) < 0.5 then
+				return CLOCK_TEXT_LIGHT
+			end
+			return CLOCK_TEXT_DARK
+		end
+	end
+	return CLOCK_TEXT_LIGHT
+end
+
 local function applyClockText(clockText)
-	if clockText == lastClockText then return end
-	lastClockText = clockText
+	local textChanged = clockText ~= lastClockText
+	if textChanged then
+		lastClockText = clockText
+	end
 	if #clockLabelCache == 0 then
 		rebuildClockLabelCache()
 	end
 	for i = #clockLabelCache, 1, -1 do
 		local label = clockLabelCache[i]
 		if label and label.Parent then
-			label.Text = clockText
+			if textChanged then
+				label.Text = clockText
+			end
+			label.TextColor3 = resolveClockTextColor(label)
 		else
 			table.remove(clockLabelCache, i)
 		end
@@ -1429,7 +1477,7 @@ applyPhoneCommunicationState = function(snapshot)
 		applyToggleVisual(toggleBlockMessages, blockMessagesEnabled, false)
 		applyToggleVisual(toggleVerification,  verified,            true)
 		if verificationBadge and verificationBadge:IsA("GuiObject") then
-			verificationBadge.Visible = verified
+			verificationBadge.Visible = true
 		end
 
 		if toggleBlockCalls then
@@ -1488,6 +1536,11 @@ applyPhoneCommunicationState = function(snapshot)
 
 	local callInfo          = typeof(snapshot) == "table" and typeof(snapshot.call) == "table" and snapshot.call or nil
 	local callStatus        = callInfo and callInfo.status or "idle"
+	local callActive = callStatus == "connected" or callStatus == "ringing" or callStatus == "dialing"
+	local onHomeApp = normalizeApp(snapshot and snapshot.activeApp) == "home"
+	local canShowNavButtons = showPhoneModel and not callActive and not onHomeApp
+	setTaggedGuiVisible(TAG_PHONE_BACK_BUTTON, canShowNavButtons)
+	setTaggedGuiVisible(TAG_PHONE_HOME_BUTTON, canShowNavButtons)
 
 	-- [CALL-DIAG] Log call state on every snapshot
 	if PHONEPANELS_VERBOSE_LOGS then
@@ -1507,8 +1560,6 @@ applyPhoneCommunicationState = function(snapshot)
 		or (activeTargetUserId and ("User " .. tostring(activeTargetUserId)))
 		or "No Contact"
 	local phoneAppOpen = normalizeApp(snapshot and snapshot.activeApp) == "phone"
-
-	local callActive = callStatus == "connected" or callStatus == "ringing" or callStatus == "dialing"
 	if callActive and not phoneAppOpen then
 		phoneAppOpen = true
 		if phoneGui and not phoneGui.Enabled then phoneGui.Enabled = true end

@@ -267,19 +267,17 @@ local function renderQuestItems(questFrame, questViewFrame, navFrames, snapshot)
 			end
 			local fill = timelineCountdown:FindFirstChild("Fill")
 			if fill and fill:IsA("GuiObject") then
-				fill.Visible = not questState.locked and not complete
-				if not questState.locked then
-					local displayRatio = complete and 1 or ratio
-					fill.AnchorPoint = Vector2.new(0, 0.5)
-					fill.Position = UDim2.new(0, 0, 0.5, 0)
-					fill.Size = UDim2.new(displayRatio, 0, 1, 0)
-				end
+				fill.Visible = not complete
+				local displayRatio = complete and 1 or ratio
+				fill.AnchorPoint = Vector2.new(0, 0.5)
+				fill.Position = UDim2.new(0, 0, 0.5, 0)
+				fill.Size = UDim2.new(displayRatio, 0, 1, 0)
 			end
 
 			local textLabel = timelineCountdown:FindFirstChild("TextLabel")
 			if textLabel and textLabel:IsA("TextLabel") then
 				if questState.locked then
-					textLabel.Text = questState.lockedReason or "Locked"
+					textLabel.Text = string.format("%d / %d (%s)", progress, goal, questState.lockedReason or "Locked")
 				elseif complete then
 					textLabel.Text = "Complete!"
 				else

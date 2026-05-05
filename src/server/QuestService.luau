@@ -497,12 +497,12 @@ local function matchesFilters(objective, eventData)
 	return true
 end
 
-local function advanceQuestProgress(player, questId, delta)
+local function advanceQuestProgress(player, questId, delta, allowInactive, ignoreJobLock)
 	local data = playerData[player]
 	if not data then
 		return
 	end
-	if not isQuestActive(data, questId) then
+	if not allowInactive and not isQuestActive(data, questId) then
 		return
 	end
 	if data.completed[questId] then
@@ -514,8 +514,14 @@ local function advanceQuestProgress(player, questId, delta)
 		return
 	end
 
-	local locked = isQuestLocked(player, quest)
-	if locked then
+	if not ignoreJobLock then
+		local locked = isQuestLocked(player, quest)
+		if locked then
+			return
+		end
+	end
+
+	if typeof(quest.objective) ~= "table" then
 		return
 	end
 
@@ -536,25 +542,23 @@ function QuestService.NotifyObjectiveEvent(player, eventType, eventData)
 		return
 	end
 
-	local activeQuestIds = getActiveQuestIds(data)
-	if #activeQuestIds == 0 then
-		return
-	end
-
 	local changed = false
-	for _, questId in ipairs(activeQuestIds) do
+	for questId, quest in pairs(QuestConfig.Quests) do
+		if data.completed[questId] then
+			continue
+		end
 		local quest = QuestConfig.getQuest(questId)
 		local objective = quest and quest.objective
 		if objective then
 			if objective.type == "count" and objective.event == eventType and matchesFilters(objective, eventData) then
 				local before = data.progressByQuest[questId] or 0
-				advanceQuestProgress(player, questId, 1)
+				advanceQuestProgress(player, questId, 1, true, true)
 				if (data.progressByQuest[questId] or 0) ~= before then
 					changed = true
 				end
 			elseif objective.type == "time" and eventType == "time_tick" then
 				local before = data.progressByQuest[questId] or 0
-				advanceQuestProgress(player, questId, 1)
+				advanceQuestProgress(player, questId, 1, true, true)
 				if (data.progressByQuest[questId] or 0) ~= before then
 					changed = true
 				end

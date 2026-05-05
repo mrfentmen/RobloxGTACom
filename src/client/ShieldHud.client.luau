@@ -72,8 +72,8 @@ local function setShieldHudVisible(isVisible)
 end
 
 local function refreshShieldBars()
-	local shieldFraction, currentShield = getShieldSnapshot()
-	setShieldHudVisible(currentShield > 0)
+	local shieldFraction = getShieldSnapshot()
+	setShieldHudVisible(true)
 	applyShieldFraction(shieldFraction)
 end
 
