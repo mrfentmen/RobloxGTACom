@@ -32,7 +32,14 @@ local FALLBACK_X_MIN = -885
 local FALLBACK_X_MAX = 1397
 local FALLBACK_Z_MIN = -728
 local FALLBACK_Z_MAX = 1162
-local DEFAULT_MAP_ZOOM = 1.85
+local DEFAULT_MAP_ZOOM = 4.0
+local DEFAULT_MAP_U_OFFSET = 0.005
+local DEFAULT_MAP_V_OFFSET = 0.045
+local DEFAULT_MAP_U_SCALE = 1
+local DEFAULT_MAP_V_SCALE = 1
+local DEFAULT_MAP_YAW_OFFSET_DEG = 0
+local DEFAULT_SPAWN_TARGET_U = 0.56
+local DEFAULT_SPAWN_TARGET_V = 0.56
 
 local MAP_UPDATE_INTERVAL = 1 / 20
 
@@ -46,6 +53,37 @@ local lastMapUpdateAt = 0
 local trackedMapGuiVisibility = setmetatable({}, { __mode = "k" })
 local renderConnection: RBXScriptConnection? = nil
 local visibleMapCount = 0
+
+type MapCalibration = {
+	zoomScale: number,
+	uOffset: number,
+	vOffset: number,
+	uScale: number,
+	vScale: number,
+	yawOffsetDeg: number,
+}
+
+local function readNumberAttribute(source: Instance?, attrName: string, defaultValue: number): number
+	if not source then
+		return defaultValue
+	end
+	local value = tonumber(source:GetAttribute(attrName))
+	if value == nil then
+		return defaultValue
+	end
+	return value
+end
+
+local function buildCalibration(source: Instance?): MapCalibration
+	return {
+		zoomScale = math.max(1, readNumberAttribute(source, "MinimapZoom", DEFAULT_MAP_ZOOM)),
+		uOffset = readNumberAttribute(source, "MinimapUOffset", DEFAULT_MAP_U_OFFSET),
+		vOffset = readNumberAttribute(source, "MinimapVOffset", DEFAULT_MAP_V_OFFSET),
+		uScale = math.max(0.25, readNumberAttribute(source, "MinimapUScale", DEFAULT_MAP_U_SCALE)),
+		vScale = math.max(0.25, readNumberAttribute(source, "MinimapVScale", DEFAULT_MAP_V_SCALE)),
+		yawOffsetDeg = readNumberAttribute(source, "MinimapYawOffsetDeg", DEFAULT_MAP_YAW_OFFSET_DEG),
+	}
+end
 
 local function isFadeGhostInstance(instance: Instance?): boolean
 local cursor = instance
@@ -70,15 +108,35 @@ return character:FindFirstChild("HumanoidRootPart") :: BasePart?
 end
 
 local function resolveContainer(mapGui: Instance): GuiObject?
-if mapGui:IsA("GuiObject") then
-return mapGui :: GuiObject
-end
-for _, desc in ipairs(mapGui:GetDescendants()) do
-if (desc:IsA("Frame") or desc:IsA("ViewportFrame") or desc:IsA("ScrollingFrame")) and desc:IsA("GuiObject") then
-return desc :: GuiObject
-end
-end
-return nil
+	local function isMapLikeName(name: string): boolean
+		local lower = string.lower(name)
+		return string.find(lower, "map", 1, true) ~= nil
+			or string.find(lower, "mini", 1, true) ~= nil
+			or string.find(lower, "viewport", 1, true) ~= nil
+	end
+
+	if mapGui:IsA("GuiObject") and isMapLikeName(mapGui.Name) then
+		return mapGui :: GuiObject
+	end
+
+	for _, desc in ipairs(mapGui:GetDescendants()) do
+		if desc:IsA("GuiObject")
+			and (desc:IsA("Frame") or desc:IsA("ViewportFrame") or desc:IsA("ScrollingFrame") or desc:IsA("ImageLabel") or desc:IsA("ImageButton"))
+			and isMapLikeName(desc.Name)
+		then
+			return desc :: GuiObject
+		end
+	end
+
+	if mapGui:IsA("GuiObject") then
+		return mapGui :: GuiObject
+	end
+	for _, desc in ipairs(mapGui:GetDescendants()) do
+		if (desc:IsA("Frame") or desc:IsA("ViewportFrame") or desc:IsA("ScrollingFrame")) and desc:IsA("GuiObject") then
+			return desc :: GuiObject
+		end
+	end
+	return nil
 end
 
 local function resolvePlayerArrow(mapGui: Instance?): GuiObject?
@@ -154,7 +212,7 @@ local function findMiniMarkerFolder(): Instance?
 	return nil
 end
 
-local function resolveMiniMarkerTransform(): (CFrame?, number?, number?, number?)
+local function resolveMiniMarkerTransform(): (CFrame?, number?, number?, Instance?)
 	local folder = findMiniMarkerFolder()
 	if not folder then
 		return nil, nil, nil, nil
@@ -181,15 +239,21 @@ local function resolveMiniMarkerTransform(): (CFrame?, number?, number?, number?
 	end
 	rightVector = rightVector.Unit
 	southVector = southVector.Unit
+	local upVector = Vector3.yAxis
+	local backVector = -southVector
+	local correctedRight = backVector:Cross(upVector)
+	if correctedRight.Magnitude > 0.001 then
+		rightVector = correctedRight.Unit
+		backVector = upVector:Cross(rightVector).Unit
+	end
 
 	local centerPos = cityCenter and cityCenter.Position or ((northWest.Position + northEast.Position + southWest.Position + southEast.Position) * 0.25)
 	centerPos = Vector3.new(centerPos.X, 0, centerPos.Z)
 
-	local refCFrame = CFrame.lookAt(centerPos, centerPos + southVector, Vector3.yAxis)
+	local refCFrame = CFrame.fromMatrix(centerPos, rightVector, upVector, backVector)
 	local sizeX = math.max(1, (planarDistance(northWest.Position, northEast.Position) + planarDistance(southWest.Position, southEast.Position)) * 0.5)
 	local sizeZ = math.max(1, (planarDistance(northWest.Position, southWest.Position) + planarDistance(northEast.Position, southEast.Position)) * 0.5)
-	local zoom = tonumber(folder:GetAttribute("MinimapZoom")) or (cityCenter and tonumber(cityCenter:GetAttribute("MinimapZoom"))) or DEFAULT_MAP_ZOOM
-	return refCFrame, sizeX, sizeZ, zoom
+	return refCFrame, sizeX, sizeZ, cityCenter or folder
 end
 
 local function resolveImageIdFromInstance(instance: Instance?): string?
@@ -242,10 +306,57 @@ local function findReplicatedMapImageId(): string?
 	return nil
 end
 
-local function getReferenceTransform(): (BasePart?, CFrame, number, number, string, number)
-local markerCFrame, markerSizeX, markerSizeZ, markerZoom = resolveMiniMarkerTransform()
+local function findSpawnWorldPosition(): Vector3?
+	if localPlayer.RespawnLocation and localPlayer.RespawnLocation:IsA("SpawnLocation") then
+		return localPlayer.RespawnLocation.Position
+	end
+
+	local characterRoot = getHumanoidRootPart()
+	local bestPos = nil
+	local bestDistance = math.huge
+	for _, desc in ipairs(workspace:GetDescendants()) do
+		if desc:IsA("SpawnLocation") then
+			if characterRoot then
+				local dist = (desc.Position - characterRoot.Position).Magnitude
+				if dist < bestDistance then
+					bestDistance = dist
+					bestPos = desc.Position
+				end
+			elseif not bestPos then
+				bestPos = desc.Position
+			end
+		end
+	end
+	return bestPos
+end
+
+local function applySpawnAnchorCalibration(refCFrame: CFrame, sizeX: number, sizeZ: number, calibration: MapCalibration, source: Instance?): MapCalibration
+	local spawnPos = findSpawnWorldPosition()
+	if not spawnPos then
+		return calibration
+	end
+
+	local targetU = math.clamp(readNumberAttribute(source, "MinimapSpawnU", DEFAULT_SPAWN_TARGET_U), 0, 1)
+	local targetV = math.clamp(readNumberAttribute(source, "MinimapSpawnV", DEFAULT_SPAWN_TARGET_V), 0, 1)
+
+	local localPos = refCFrame:PointToObjectSpace(spawnPos)
+	local u = math.clamp((localPos.X / math.max(sizeX, 0.001)) + 0.5, 0, 1)
+	local v = math.clamp(0.5 - (localPos.Z / math.max(sizeZ, 0.001)), 0, 1)
+
+	local calibratedU = ((u - 0.5) * calibration.uScale) + 0.5 + calibration.uOffset
+	local calibratedV = ((v - 0.5) * calibration.vScale) + 0.5 + calibration.vOffset
+	calibration.uOffset = math.clamp(calibration.uOffset + (targetU - calibratedU), -1, 1)
+	calibration.vOffset = math.clamp(calibration.vOffset + (targetV - calibratedV), -1, 1)
+
+	return calibration
+end
+
+local function getReferenceTransform(): (BasePart?, CFrame, number, number, string, MapCalibration)
+local markerCFrame, markerSizeX, markerSizeZ, markerCalibrationSource = resolveMiniMarkerTransform()
 if markerCFrame and markerSizeX and markerSizeZ then
-	return nil, markerCFrame, markerSizeX, markerSizeZ, findReplicatedMapImageId() or MAP_IMAGE_ID, markerZoom or DEFAULT_MAP_ZOOM
+	local calibration = buildCalibration(markerCalibrationSource)
+	calibration = applySpawnAnchorCalibration(markerCFrame, markerSizeX, markerSizeZ, calibration, markerCalibrationSource)
+	return nil, markerCFrame, markerSizeX, markerSizeZ, findReplicatedMapImageId() or MAP_IMAGE_ID, calibration
 end
 local part = findReferencePart()
 local replicatedImageId = findReplicatedMapImageId()
@@ -269,15 +380,18 @@ end
 if type(imgId) ~= "string" or imgId == "" then
 imgId = MAP_IMAGE_ID
 end
-local zoom = tonumber(part:GetAttribute("MinimapZoom")) or DEFAULT_MAP_ZOOM
-return part, part.CFrame, part.Size.X, part.Size.Z, imgId, zoom
+local calibration = buildCalibration(part)
+calibration = applySpawnAnchorCalibration(part.CFrame, part.Size.X, part.Size.Z, calibration, part)
+return part, part.CFrame, part.Size.X, part.Size.Z, imgId, calibration
 end
 
 local xCenter = (FALLBACK_X_MIN + FALLBACK_X_MAX) * 0.5
 local zCenter = (FALLBACK_Z_MIN + FALLBACK_Z_MAX) * 0.5
 local sizeX = math.max(1, FALLBACK_X_MAX - FALLBACK_X_MIN)
 local sizeZ = math.max(1, FALLBACK_Z_MAX - FALLBACK_Z_MIN)
-return nil, CFrame.new(xCenter, 0, zCenter), sizeX, sizeZ, replicatedImageId or MAP_IMAGE_ID, DEFAULT_MAP_ZOOM
+local fallbackCalibration = buildCalibration(nil)
+fallbackCalibration = applySpawnAnchorCalibration(CFrame.new(xCenter, 0, zCenter), sizeX, sizeZ, fallbackCalibration, nil)
+return nil, CFrame.new(xCenter, 0, zCenter), sizeX, sizeZ, replicatedImageId or MAP_IMAGE_ID, fallbackCalibration
 end
 
 local function ensureMapImage(container: GuiObject): ImageLabel
@@ -329,6 +443,15 @@ local v = 0.5 - (localPos.Z / math.max(sizeZ, 0.001))
 return math.clamp(u, 0, 1), math.clamp(v, 0, 1)
 end
 
+local function applyUvCalibration(u: number, v: number, calibration: MapCalibration?): (number, number)
+	if not calibration then
+		return u, v
+	end
+	local calibratedU = ((u - 0.5) * calibration.uScale) + 0.5 + calibration.uOffset
+	local calibratedV = ((v - 0.5) * calibration.vScale) + 0.5 + calibration.vOffset
+	return math.clamp(calibratedU, 0, 1), math.clamp(calibratedV, 0, 1)
+end
+
 local function layoutMapImage(mapImage: ImageLabel, container: GuiObject, sizeX: number, sizeZ: number, focusU: number?, focusV: number?, zoomScale: number?): (number, number, number, number)
 	local abs = container.AbsoluteSize
 	if abs.X <= 0 or abs.Y <= 0 then
@@ -337,15 +460,26 @@ local function layoutMapImage(mapImage: ImageLabel, container: GuiObject, sizeX:
 		return 0, 0, 0, 0
 	end
 	local zoom = math.max(1, zoomScale or DEFAULT_MAP_ZOOM)
-	local imageWidth = abs.X * zoom
-	local imageHeight = abs.Y * zoom
+	local worldAspect = math.max(sizeX, 0.001) / math.max(sizeZ, 0.001)
+	local containerAspect = abs.X / abs.Y
+	local baseWidthScale = 1
+	local baseHeightScale = 1
+	if worldAspect > containerAspect then
+		baseWidthScale = worldAspect / containerAspect
+	else
+		baseHeightScale = containerAspect / worldAspect
+	end
+	local imageWidthScale = baseWidthScale * zoom
+	local imageHeightScale = baseHeightScale * zoom
 	local u = math.clamp(focusU or 0.5, 0, 1)
 	local v = math.clamp(focusV or 0.5, 0, 1)
-	local left = (abs.X * 0.5) - (u * imageWidth)
-	local top = (abs.Y * 0.5) - (v * imageHeight)
-	mapImage.Size = UDim2.fromOffset(imageWidth, imageHeight)
-	mapImage.Position = UDim2.fromOffset(left, top)
-	return left, top, imageWidth, imageHeight
+	local leftScale = 0.5 - (u * imageWidthScale)
+	local topScale = 0.5 - (v * imageHeightScale)
+	mapImage.AnchorPoint = Vector2.new(0, 0)
+	mapImage.Rotation = 0
+	mapImage.Size = UDim2.fromScale(imageWidthScale, imageHeightScale)
+	mapImage.Position = UDim2.fromScale(leftScale, topScale)
+	return leftScale, topScale, imageWidthScale, imageHeightScale
 end
 
 local function ensureMiniMapForGui(mapGui: Instance?)
@@ -364,13 +498,13 @@ local mapImage = ensureMapImage(container)
 local dot = ensureCenterDot(container)
 local arrow = resolvePlayerArrow(mapGui)
 
-local _, refCFrame, sizeX, sizeZ, imageId, zoomScale = getReferenceTransform()
+local _, refCFrame, sizeX, sizeZ, imageId, calibration = getReferenceTransform()
 mapImage.Image = imageId
 mapImage.Visible = true
 mapImage.ImageTransparency = 0
 mapImage.BackgroundTransparency = 1
 
-local mapYawDeg = math.deg(select(2, refCFrame:ToOrientation()))
+local mapYawDeg = math.deg(select(2, refCFrame:ToOrientation())) + calibration.yawOffsetDeg
 
 local state = {
 container = container,
@@ -381,7 +515,7 @@ refCFrame = refCFrame,
 sizeX = sizeX,
 sizeZ = sizeZ,
 mapYawDeg = mapYawDeg,
-	zoomScale = zoomScale,
+	calibration = calibration,
 }
 sharedMapState = state
 activeMapGui = mapGui
@@ -389,7 +523,8 @@ activeMapGui = mapGui
 local rootPart = getHumanoidRootPart()
 if rootPart then
 local u, v = worldToPlaneUV(rootPart.Position, state.refCFrame, state.sizeX, state.sizeZ)
-		layoutMapImage(state.mapImage, state.container, state.sizeX, state.sizeZ, u, v, state.zoomScale)
+	u, v = applyUvCalibration(u, v, state.calibration)
+		layoutMapImage(state.mapImage, state.container, state.sizeX, state.sizeZ, u, v, state.calibration.zoomScale)
 end
 state.dot.Position = UDim2.fromScale(0.5, 0.5)
 end
@@ -411,7 +546,8 @@ return
 end
 
 local u, v = worldToPlaneUV(rootPart.Position, state.refCFrame, state.sizeX, state.sizeZ)
-	layoutMapImage(state.mapImage, state.container, state.sizeX, state.sizeZ, u, v, state.zoomScale)
+	local calibratedU, calibratedV = applyUvCalibration(u, v, state.calibration)
+	layoutMapImage(state.mapImage, state.container, state.sizeX, state.sizeZ, calibratedU, calibratedV, state.calibration.zoomScale)
 	state.dot.Position = UDim2.fromScale(0.5, 0.5)
 
 local arrow = state.playerArrow

@@ -363,6 +363,23 @@ local function setupQuestGui(questGui)
 	local codesBtn = rootFrame:FindFirstChild("CodesButton")
 	local questBtn = rootFrame:FindFirstChild("QuestButton")
 
+	local function ensureGuiObjectVisible(instance)
+		local current = instance
+		while current and current ~= rootFrame do
+			if current:IsA("GuiObject") then
+				current.Visible = true
+			end
+			current = current.Parent
+		end
+	end
+
+	local function switchView(targetFrame)
+		showOnly(targetFrame, navFrames)
+		ensureGuiObjectVisible(closeBtn)
+		ensureGuiObjectVisible(codesBtn)
+		ensureGuiObjectVisible(questBtn)
+	end
+
 	if closeBtn then
 		closeBtn.Activated:Connect(function()
 			questGui.Enabled = false
@@ -371,13 +388,13 @@ local function setupQuestGui(questGui)
 
 	if codesBtn then
 		codesBtn.Activated:Connect(function()
-			showOnly(codesFrame, navFrames)
+			switchView(codesFrame)
 		end)
 	end
 
 	if questBtn then
 		questBtn.Activated:Connect(function()
-			showOnly(questHomepage, navFrames)
+			switchView(questHomepage)
 		end)
 	end
 
@@ -385,7 +402,7 @@ local function setupQuestGui(questGui)
 		local codesClose = codesFrame:FindFirstChild("CloseButton")
 		if codesClose then
 			codesClose.Activated:Connect(function()
-				showOnly(questHomepage, navFrames)
+				switchView(questHomepage)
 			end)
 		end
 
@@ -432,7 +449,7 @@ local function setupQuestGui(questGui)
 		local viewClose = questViewFrame:FindFirstChild("CloseButton") or questViewFrame:FindFirstChild("BackButton")
 		if viewClose then
 			viewClose.Activated:Connect(function()
-				showOnly(questHomepage, navFrames)
+				switchView(questHomepage)
 			end)
 		end
 	end
@@ -466,7 +483,7 @@ local function setupQuestGui(questGui)
 
 	questGui:GetPropertyChangedSignal("Enabled"):Connect(function()
 		if questGui.Enabled then
-			showOnly(questHomepage, navFrames)
+			switchView(questHomepage)
 			local latest = getSnapshotFn:InvokeServer()
 			markActiveQuestsSeen(latest)
 			render(latest)

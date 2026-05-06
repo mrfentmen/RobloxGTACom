@@ -13,6 +13,7 @@ local Players          = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CollectionService = game:GetService("CollectionService")
 local UserInputService  = game:GetService("UserInputService")
+local RunService        = game:GetService("RunService")
 
 local JobConfig  = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("JobConfig"))
 local JobRemotes = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("JobRemotes"))
@@ -445,6 +446,7 @@ local function setupLevelsGuiFlow(levelsGui)
 	local isDraggingMilestone = false
 	local milestoneThumb = nil
 	local milestoneDragInput = nil
+	local milestoneDragRenderConnection = nil
 
 	local function setPage(showProgression)
 		if levelsFrame:IsA("GuiObject") then
@@ -603,9 +605,12 @@ local function setupLevelsGuiFlow(levelsGui)
 
 	local function updateProgressFill(snapshot)
 		if not (progressionFill and progressionFill:IsA("GuiObject")) then return end
+		local ratio = selectedDisplayLevel
+			and getTrackRatioForLevel(math.max(1, selectedDisplayLevel))
+			or 0
 		progressionFill.AnchorPoint = Vector2.new(0, 0.5)
 		progressionFill.Position    = UDim2.new(0, 0, 0.5, 0)
-		progressionFill.Size = UDim2.new(0, 0, progressionFill.Size.Y.Scale, progressionFill.Size.Y.Offset)
+		progressionFill.Size = UDim2.new(ratio, 0, progressionFill.Size.Y.Scale, progressionFill.Size.Y.Offset)
 	end
 
 	local function setCurrentJobIcon(jobId)
@@ -750,13 +755,14 @@ local function setupLevelsGuiFlow(levelsGui)
 		selectedDisplayLevel = math.max(1, math.floor(tonumber(level) or 1))
 		selectedMilestoneLevel = getNearestMilestone(selectedDisplayLevel)
 		setMilestoneThumbPosition(selectedDisplayLevel)
+		updateProgressFill(currentJobSnapshot)
 		if showDetails then
 			local startRange, endRange = getMilestoneRange(selectedDisplayLevel)
 			updateGoalDetails(currentJobSnapshot, startRange, endRange, selectedDisplayLevel)
 		end
 	end
 
-	local function setMilestoneFromPointer(pointerX, showDetails)
+	local function setMilestoneFromPointer(pointerX, showDetails, snapToNotch)
 		if not progressionBg or not progressionBg:IsA("GuiObject") then
 			return
 		end
@@ -769,8 +775,30 @@ local function setupLevelsGuiFlow(levelsGui)
 			return
 		end
 		local ratio = math.clamp((pointerX - absPos.X) / absSize.X, 0, 1)
-		local targetLevel = math.floor((ratio * math.max(1, (JobConfig.MAX_LEVEL or 40) - 1)) + 1.5)
-		setSelectedMilestone(targetLevel, showDetails)
+		local rawLevel = math.floor((ratio * math.max(1, (JobConfig.MAX_LEVEL or 40) - 1)) + 1.5)
+
+		if not snapToNotch then
+			setSelectedMilestone(rawLevel, showDetails)
+			return
+		end
+
+		-- On release: snap to nearest ProgressionGoal dot by actual screen X position.
+		local bestLevel = nil
+		local bestDist = math.huge
+		for _, child in ipairs(progressionBg:GetChildren()) do
+			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
+				local startRange, endRange = extractGoalRange(child.Name)
+				if startRange then
+					local dotX = child.AbsolutePosition.X + child.AbsoluteSize.X * 0.5
+					local dist = math.abs(pointerX - dotX)
+					if dist < bestDist then
+						bestDist = dist
+						bestLevel = getMilestoneForRange(startRange, endRange)
+					end
+				end
+			end
+		end
+		setSelectedMilestone(bestLevel or getNearestMilestone(rawLevel), showDetails)
 	end
 
 	local function applyLevels(snapshot)
@@ -818,27 +846,68 @@ local function setupLevelsGuiFlow(levelsGui)
 
 	if progressionBg then
 		progressionBg.Active = true
-		progressionBg.InputBegan:Connect(function(input)
-			if not selectedJobId then return end
-			if input.UserInputType == Enum.UserInputType.MouseButton1
-				or input.UserInputType == Enum.UserInputType.Touch then
-				isDraggingMilestone = true
-				milestoneDragInput = input
-				setMilestoneFromPointer(input.Position.X, true)
+		local milestoneHandle = ensureMilestoneThumb()
+		if milestoneHandle and milestoneHandle:IsA("GuiObject") then
+			milestoneHandle.Active = true
+		end
+
+		local function stopMilestoneDrag()
+			isDraggingMilestone = false
+			milestoneDragInput = nil
+			if milestoneDragRenderConnection then
+				milestoneDragRenderConnection:Disconnect()
+				milestoneDragRenderConnection = nil
 			end
+		end
+
+		local function getPointerX(input)
+			if input.UserInputType == Enum.UserInputType.Touch then
+				return input.Position.X
+			end
+			return UserInputService:GetMouseLocation().X
+		end
+
+		local function startMilestoneDrag(input)
+			if not selectedJobId then return end
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1
+				and input.UserInputType ~= Enum.UserInputType.Touch then
+				return
+			end
+			isDraggingMilestone = true
+			milestoneDragInput = input
+			setMilestoneFromPointer(getPointerX(input), false, false)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 then
+				if milestoneDragRenderConnection then
+					milestoneDragRenderConnection:Disconnect()
+				end
+				milestoneDragRenderConnection = RunService.RenderStepped:Connect(function()
+					if not isDraggingMilestone then return end
+					setMilestoneFromPointer(UserInputService:GetMouseLocation().X, false, false)
+				end)
+			end
+		end
+
+		progressionBg.InputBegan:Connect(function(input)
+			startMilestoneDrag(input)
 		end)
+		if milestoneHandle and milestoneHandle:IsA("GuiObject") then
+			milestoneHandle.InputBegan:Connect(function(input)
+				startMilestoneDrag(input)
+			end)
+		end
 
 		UserInputService.InputChanged:Connect(function(input)
 			if not isDraggingMilestone or not milestoneDragInput then return end
-			if input == milestoneDragInput then
-				setMilestoneFromPointer(input.Position.X, true)
+			if input == milestoneDragInput and input.UserInputType == Enum.UserInputType.Touch then
+				setMilestoneFromPointer(input.Position.X, false, false)
 			end
 		end)
 
 		UserInputService.InputEnded:Connect(function(input)
 			if input == milestoneDragInput then
-				isDraggingMilestone = false
-				milestoneDragInput = nil
+				local releaseX = getPointerX(input)
+				setMilestoneFromPointer(releaseX, true, true)
+				stopMilestoneDrag()
 			end
 		end)
 
@@ -907,6 +976,10 @@ local function setupLevelsGuiFlow(levelsGui)
 		selectedDisplayLevel = nil
 		isDraggingMilestone = false
 		milestoneDragInput = nil
+		if milestoneDragRenderConnection then
+			milestoneDragRenderConnection:Disconnect()
+			milestoneDragRenderConnection = nil
+		end
 		setPage(false)
 		setDetailPanelVisible(false)
 		setMilestoneThumbPosition(1)
