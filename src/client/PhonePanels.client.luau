@@ -47,6 +47,7 @@ local TAG_MESSENGER_GUI         = "MessengerGUI"
 local TAG_SETTINGS_BUTTON       = "SettingsButton"
 local TAG_SETTINGS_GUI          = "SettingsGUI"
 local TAG_MARKET_HOME_BUTTON    = "MarketHome"
+local TAG_REALTY_MARKET_BUTTON  = "RealtyMarket"
 local TAG_REALTY_GUI            = "RealtyGUI"
 local TAG_MAP_GUI_BUTTON        = "MapGUIButton"
 local TAG_INOUTCALLS_BUTTON     = "InOutCallsButton"
@@ -105,6 +106,7 @@ local buildMessagesList
 local buildInOutCallsList
 local applyPhoneCommunicationState
 local openMessengerForTarget
+local applyClockColorForApp
 
 -- ── Utility helpers ───────────────────────────────────────────────────────────
 local function fireAction(action, extra)
@@ -117,13 +119,18 @@ local function normalizeApp(appId)
 	return string.lower(tostring(appId or "home"))
 end
 
-local function openApp(appId)
-	marketRealtyOpen = false
+local function openApp(appId, options)
+	local preserveRealty = typeof(options) == "table" and options.preserveRealty == true
+	if not preserveRealty then
+		marketRealtyOpen = false
+	end
+	applyClockColorForApp(appId, nil)
 	fireAction("OpenApp", { appId = normalizeApp(appId) })
 end
 
 local function goPhoneHome()
 	marketRealtyOpen = false
+	applyClockColorForApp("home", nil)
 	fireAction("ReturnHome")
 end
 
@@ -157,57 +164,85 @@ local function setTaggedGuiVisible(tagName, visible)
 	end
 end
 
+local function setPhoneNavButtonsVisible(visible)
+	setTaggedGuiVisible(TAG_PHONE_BACK_BUTTON, visible)
+	setTaggedGuiVisible(TAG_PHONE_HOME_BUTTON, visible)
+	if not (phoneGui and phoneGui:IsA("ScreenGui")) then
+		return
+	end
+	for _, desc in ipairs(phoneGui:GetDescendants()) do
+		if (desc.Name == "BackButton" or desc.Name == "GoBack" or desc.Name == "HomeButton" or desc.Name == "GoHome")
+			and desc:IsA("GuiObject")
+		then
+			desc.Visible = visible
+		end
+	end
+end
+
+local function isClockTextGui(instance)
+	return instance
+		and (instance:IsA("TextLabel") or instance:IsA("TextButton") or instance:IsA("TextBox"))
+end
+
 local function rebuildClockLabelCache()
 	clockLabelCache = {}
 	if not phoneModelFrame then return end
 	for _, desc in ipairs(phoneModelFrame:GetDescendants()) do
-		if desc.Name == "Time" and desc:IsA("TextLabel") then
+		if desc.Name == "Time" and isClockTextGui(desc) then
 			table.insert(clockLabelCache, desc)
 		end
 	end
 end
 
 local CLOCK_TEXT_LIGHT = Color3.fromRGB(255, 255, 255)
-local CLOCK_TEXT_DARK = Color3.fromRGB(0, 0, 0)
+local CLOCK_TEXT_DARK  = Color3.fromRGB(0, 0, 0)
+local currentClockTextColor = CLOCK_TEXT_LIGHT
 
-local function getLuminance(color)
-	return color.R * 0.2126 + color.G * 0.7152 + color.B * 0.0722
-end
-
-local function resolveClockTextOverride(label)
-	local node = label
-	while node do
-		if node:GetAttribute("ClockTextColorMode") ~= nil then
-			local mode = string.lower(tostring(node:GetAttribute("ClockTextColorMode")))
-			if mode == "white" then
-				return CLOCK_TEXT_LIGHT
-			elseif mode == "black" then
-				return CLOCK_TEXT_DARK
-			elseif mode == "auto" then
-				return nil
-			end
+applyClockColorForApp = function(appId, snap)
+	if phoneModelFrame then
+		local function isVisiblePanel(panelName)
+			local panel = phoneModelFrame:FindFirstChild(panelName)
+			return panel and panel:IsA("GuiObject") and panel.Visible or false
 		end
-		node = node.Parent
-	end
-	return nil
-end
 
-local function resolveClockTextColor(label)
-	local overrideColor = resolveClockTextOverride(label)
-	if overrideColor then
-		return overrideColor
+		if isVisiblePanel("Realty") or isVisiblePanel("Settings") or isVisiblePanel("Contacts")
+			or isVisiblePanel("Messages") or isVisiblePanel("Calls") or isVisiblePanel("BlockUser")
+		then
+			currentClockTextColor = CLOCK_TEXT_DARK
+		elseif isVisiblePanel("Home") or isVisiblePanel("Map") or isVisiblePanel("MiniMap")
+			or isVisiblePanel("StartCall") or isVisiblePanel("Calling") or isVisiblePanel("Messenger")
+		then
+			currentClockTextColor = CLOCK_TEXT_LIGHT
+		else
+	local app = normalizeApp(appId)
+	local callInfo2 = typeof(snap) == "table" and typeof(snap.call) == "table" and snap.call or nil
+	local callStatus2 = callInfo2 and callInfo2.status or "idle"
+	local callActive2 = callStatus2 == "connected" or callStatus2 == "ringing" or callStatus2 == "dialing"
+	if app == "home" then
+		currentClockTextColor = marketRealtyOpen and CLOCK_TEXT_DARK or CLOCK_TEXT_LIGHT
+	elseif app == "map" then
+		currentClockTextColor = CLOCK_TEXT_LIGHT
+	elseif app == "phone" then
+		currentClockTextColor = callActive2 and CLOCK_TEXT_LIGHT or CLOCK_TEXT_DARK
+	elseif app == "messenger" then
+		local uid = typeof(snap) == "table" and snap.activeConversationUserId or nil
+		local hasConvo = typeof(uid) == "number" and uid ~= 0
+		currentClockTextColor = hasConvo and CLOCK_TEXT_LIGHT or CLOCK_TEXT_DARK
+	else
+		currentClockTextColor = CLOCK_TEXT_DARK
 	end
-	local node = label
-	while node and node ~= phoneModelFrame do
-		node = node.Parent
-		if node and node:IsA("GuiObject") and node.Visible and node.BackgroundTransparency < 0.95 then
-			if getLuminance(node.BackgroundColor3) < 0.5 then
-				return CLOCK_TEXT_LIGHT
-			end
-			return CLOCK_TEXT_DARK
+		end
+	else
+		currentClockTextColor = CLOCK_TEXT_LIGHT
+	end
+	for i = #clockLabelCache, 1, -1 do
+		local label = clockLabelCache[i]
+		if label and label.Parent then
+			label.TextColor3 = currentClockTextColor
+		else
+			table.remove(clockLabelCache, i)
 		end
 	end
-	return CLOCK_TEXT_LIGHT
 end
 
 local function applyClockText(clockText)
@@ -224,7 +259,7 @@ local function applyClockText(clockText)
 			if textChanged then
 				label.Text = clockText
 			end
-			label.TextColor3 = resolveClockTextColor(label)
+			label.TextColor3 = currentClockTextColor
 		else
 			table.remove(clockLabelCache, i)
 		end
@@ -352,7 +387,20 @@ local function applyToggleVisual(toggleButton, enabled, locked)
 	local onColor  = Color3.fromRGB(78, 198, 106)
 	local offColor = Color3.fromRGB(132, 140, 156)
 	local lockTint = locked and 0.25 or 0
-	if toggleButton:IsA("GuiButton") then toggleButton.AutoButtonColor = false end
+	toggleButton:SetAttribute("ToggleVisualEnabled", enabled)
+	toggleButton:SetAttribute("ToggleVisualLocked", locked)
+	local function disableButtonHover(button)
+		if not (button and button:IsA("GuiButton")) then return end
+		button.AutoButtonColor = false
+		if button:IsA("ImageButton") then
+			if button.HoverImage ~= "" then button.HoverImage = button.Image end
+			if button.PressedImage ~= "" then button.PressedImage = button.Image end
+		end
+	end
+	disableButtonHover(toggleButton)
+	for _, desc in ipairs(toggleButton:GetDescendants()) do
+		disableButtonHover(desc)
+	end
 	local function findTogglePart(candidates)
 		for _, name in ipairs(candidates) do
 			local found = toggleButton:FindFirstChild(name, true)
@@ -362,23 +410,82 @@ local function applyToggleVisual(toggleButton, enabled, locked)
 		end
 		return nil
 	end
+	local function tintImages(root, color)
+		if not root then return end
+		for _, desc in ipairs(root:GetDescendants()) do
+			if desc:IsA("ImageLabel") or desc:IsA("ImageButton") then
+				desc.ImageColor3 = color
+			end
+		end
+	end
+	local function ensureRuntimeFill(track)
+		if not (track and track:IsA("GuiObject")) then return nil end
+		local runtimeFill = track:FindFirstChild("RuntimeToggleFill")
+		if runtimeFill and runtimeFill:IsA("Frame") then
+			return runtimeFill
+		end
+		runtimeFill = Instance.new("Frame")
+		runtimeFill.Name = "RuntimeToggleFill"
+		runtimeFill.BorderSizePixel = 0
+		runtimeFill.BackgroundColor3 = onColor
+		runtimeFill.AnchorPoint = Vector2.new(0, 0.5)
+		runtimeFill.Position = UDim2.new(0, 0, 0.5, 0)
+		runtimeFill.Size = UDim2.new(0, 0, 1, 0)
+		runtimeFill.ZIndex = math.max(1, track.ZIndex)
+		runtimeFill.Parent = track
+		local fillCorner = Instance.new("UICorner")
+		fillCorner.CornerRadius = UDim.new(1, 0)
+		fillCorner.Parent = runtimeFill
+		return runtimeFill
+	end
 	local function applyTrackVisual(track: Instance?)
 		if not (track and track:IsA("GuiObject")) then return end
-		track.BackgroundColor3 = enabled and onColor or offColor
+		track.BackgroundColor3 = offColor
 		track.BackgroundTransparency = lockTint
+		tintImages(track, offColor)
 		local trackStroke = track:FindFirstChildOfClass("UIStroke")
 		if trackStroke then
 			trackStroke.Color = enabled and Color3.fromRGB(40, 140, 62) or Color3.fromRGB(86, 91, 102)
 			trackStroke.Transparency = lockTint
 		end
+		local runtimeFill = ensureRuntimeFill(track)
+		if runtimeFill then
+			runtimeFill.BackgroundColor3 = onColor
+			runtimeFill.BackgroundTransparency = enabled and lockTint or 1
+			runtimeFill.Size = UDim2.new(enabled and 1 or 0, 0, 1, 0)
+			runtimeFill.ZIndex = math.max(1, track.ZIndex)
+		end
+	end
+	local function applyFillVisual(fill: Instance?)
+		if not (fill and fill:IsA("GuiObject")) then return end
+		fill.BackgroundColor3 = onColor
+		fill.BackgroundTransparency = 1
+		tintImages(fill, onColor)
+		fill.Visible = false
+		if fill ~= toggleButton then
+			local currentSize = fill.Size
+			fill.AnchorPoint = Vector2.new(0, currentSize.Y.Scale > 0 and fill.AnchorPoint.Y or 0)
+			fill.Position = UDim2.new(0, 0, fill.Position.Y.Scale, fill.Position.Y.Offset)
+			fill.Size = UDim2.new(enabled and 1 or 0, 0, currentSize.Y.Scale ~= 0 and currentSize.Y.Scale or 1, currentSize.Y.Offset)
+		end
+		local fillStroke = fill:FindFirstChildOfClass("UIStroke")
+		if fillStroke then
+			fillStroke.Color = Color3.fromRGB(40, 140, 62)
+			fillStroke.Transparency = enabled and lockTint or 1
+		end
 	end
 
-	local nestedTrack = findTogglePart({ "BG", "Background", "Track", "ToggleTrack", "Bar", "Rail" })
+	local nestedTrack = findTogglePart({ "BG", "Background", "Track", "ToggleTrack", "Bar", "Rail", "Slider", "Switch", "ToggleBG" })
+	local fill = findTogglePart({ "Fill", "On", "ActiveFill", "Progress", "Selected", "Enabled", "ToggleFill" })
 	local track = nestedTrack or toggleButton
 	applyTrackVisual(track)
 	if nestedTrack and nestedTrack ~= toggleButton then
 		applyTrackVisual(nestedTrack)
 	end
+	if fill then
+		applyFillVisual(fill)
+	end
+	tintImages(toggleButton, enabled and onColor or offColor)
 
 	local stroke = track:FindFirstChildOfClass("UIStroke") or toggleButton:FindFirstChildOfClass("UIStroke")
 	if stroke then
@@ -402,6 +509,24 @@ local function applyToggleVisual(toggleButton, enabled, locked)
 		if handleStroke then
 			handleStroke.Color = enabled and Color3.fromRGB(225, 255, 231) or Color3.fromRGB(214, 220, 229)
 			handleStroke.Transparency = lockTint
+		end
+	end
+	if not toggleButton:GetAttribute("ToggleVisualRefreshBound") then
+		toggleButton:SetAttribute("ToggleVisualRefreshBound", true)
+		local function refreshFromAttributes()
+			local attrEnabled = toggleButton:GetAttribute("ToggleVisualEnabled") == true
+			local attrLocked = toggleButton:GetAttribute("ToggleVisualLocked") == true
+			applyToggleVisual(toggleButton, attrEnabled, attrLocked)
+		end
+		if toggleButton:IsA("GuiButton") then
+			toggleButton.MouseLeave:Connect(refreshFromAttributes)
+			toggleButton.SelectionLost:Connect(refreshFromAttributes)
+		end
+		for _, desc in ipairs(toggleButton:GetDescendants()) do
+			if desc:IsA("GuiButton") then
+				desc.MouseLeave:Connect(refreshFromAttributes)
+				desc.SelectionLost:Connect(refreshFromAttributes)
+			end
 		end
 	end
 end
@@ -1438,6 +1563,30 @@ applyPhoneCommunicationState = function(snapshot)
 	updateMessageCountBadge(snapshot)
 	local showPhoneModel = typeof(snapshot) == "table" and snapshot.isOpen == true
 
+	-- Clock text colour: white on dark panels, black on light panels
+	do
+		local app = normalizeApp(snapshot and snapshot.activeApp)
+		local callInfo2 = typeof(snapshot) == "table" and typeof(snapshot.call) == "table" and snapshot.call or nil
+		local callStatus2 = callInfo2 and callInfo2.status or "idle"
+		local callActive2 = callStatus2 == "connected" or callStatus2 == "ringing" or callStatus2 == "dialing"
+		if app == "home" then
+			currentClockTextColor = marketRealtyOpen and CLOCK_TEXT_DARK or CLOCK_TEXT_LIGHT
+		elseif app == "map" then
+			currentClockTextColor = CLOCK_TEXT_LIGHT
+		elseif app == "phone" then
+			currentClockTextColor = callActive2 and CLOCK_TEXT_LIGHT or CLOCK_TEXT_DARK
+		elseif app == "messenger" then
+			local hasConvo = isValidUserId(normalizeUserId(snapshot and snapshot.activeConversationUserId))
+				or isValidUserId(selectedContactUserId)
+			currentClockTextColor = hasConvo and CLOCK_TEXT_LIGHT or CLOCK_TEXT_DARK
+		else
+			-- contacts, settings, and anything else → black
+			currentClockTextColor = CLOCK_TEXT_DARK
+		end
+	end
+
+	-- Clock colour sync (call state may have changed since client tap)
+	applyClockColorForApp(snapshot and snapshot.activeApp or "home", snapshot)
 	-- Clock text across all phone panels
 	local clockText = typeof(snapshot) == "table" and typeof(snapshot.clockText) == "string"
 		and snapshot.clockText or ""
@@ -1538,9 +1687,8 @@ applyPhoneCommunicationState = function(snapshot)
 	local callStatus        = callInfo and callInfo.status or "idle"
 	local callActive = callStatus == "connected" or callStatus == "ringing" or callStatus == "dialing"
 	local onHomeApp = normalizeApp(snapshot and snapshot.activeApp) == "home"
-	local canShowNavButtons = showPhoneModel and not callActive and not onHomeApp
-	setTaggedGuiVisible(TAG_PHONE_BACK_BUTTON, canShowNavButtons)
-	setTaggedGuiVisible(TAG_PHONE_HOME_BUTTON, canShowNavButtons)
+	local canShowNavButtons = showPhoneModel and not callActive and (not onHomeApp or marketRealtyOpen)
+	setPhoneNavButtonsVisible(canShowNavButtons)
 
 	-- [CALL-DIAG] Log call state on every snapshot
 	if PHONEPANELS_VERBOSE_LOGS then
@@ -1962,13 +2110,15 @@ task.spawn(function()
 	local rootFrame = phoneGui:WaitForChild("Frame")
 	local model     = rootFrame:WaitForChild("PhoneModel")
 	phoneModelFrame = model
+
 	rebuildClockLabelCache()
 	model.DescendantAdded:Connect(function(desc)
-		if desc.Name == "Time" and desc:IsA("TextLabel") then
+		if desc.Name == "Time" and isClockTextGui(desc) then
 			table.insert(clockLabelCache, desc)
 			if lastClockText ~= nil then
 				desc.Text = lastClockText
 			end
+			desc.TextColor3 = currentClockTextColor
 		end
 	end)
 
@@ -2020,9 +2170,12 @@ task.spawn(function()
 	end
 
 	local function wireAnyTaggedGuiButton(tag, callback)
+		if tag == "RealtyMarket" or tag == "SettingsGUIButton" then
+			return
+		end
 		local count = 0
 		for _, instance in ipairs(CollectionService:GetTagged(tag)) do
-			if instance:IsA("GuiObject") then
+			if instance:IsA("GuiObject") and instance:IsDescendantOf(playerGui) then
 				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CustomUIButton] Wiring existing button tag=%s instance=%s", tag, instance:GetFullName())) end
 				connectButton(instance, callback)
 				count += 1
@@ -2032,7 +2185,7 @@ task.spawn(function()
 			if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CustomUIButton] WARNING: no existing buttons found for tag=%s", tag)) end
 		end
 		CollectionService:GetInstanceAddedSignal(tag):Connect(function(instance)
-			if instance:IsA("GuiObject") then
+			if instance:IsA("GuiObject") and instance:IsDescendantOf(playerGui) then
 				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CustomUIButton] Wiring new button tag=%s instance=%s", tag, instance:GetFullName())) end
 				connectButton(instance, callback)
 			end
@@ -2052,11 +2205,14 @@ task.spawn(function()
 		openApp("messenger")
 	end)
 	wire(TAG_SETTINGS_BUTTON, function() openApp("settings") end)
-	wire(TAG_MARKET_HOME_BUTTON, function()
+	local function openRealtyPanelFromPhone()
 		marketRealtyOpen = true
-		openApp("home")
+		openApp("home", { preserveRealty = true })
 		if currentSnapshot then applyPhoneCommunicationState(currentSnapshot) end
-	end)
+	end
+
+	wire(TAG_MARKET_HOME_BUTTON, openRealtyPanelFromPhone)
+	wire(TAG_REALTY_MARKET_BUTTON, openRealtyPanelFromPhone)
 	wire(TAG_MAP_GUI_BUTTON, function() openApp("map") end)
 	wire(TAG_INOUTCALLS_BUTTON, function()
 		callsSubviewMode = "inout"
@@ -2091,60 +2247,61 @@ task.spawn(function()
 	local function setAnyTaggedUiVisible(tag: string, visible: boolean)
 		local count = 0
 		for _, inst in ipairs(CollectionService:GetTagged(tag)) do
+			if not inst:IsDescendantOf(playerGui) then
+				continue
+			end
 			if inst:IsA("ScreenGui") then
-				print(string.format("[CustomUIButton] Setting ScreenGui tag=%s instance=%s visible=%s", tag, inst:GetFullName(), tostring(visible)))
+				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CustomUIButton] Setting ScreenGui tag=%s instance=%s visible=%s", tag, inst:GetFullName(), tostring(visible))) end
 				inst.Enabled = visible
 				count += 1
 			elseif inst:IsA("LayerCollector") then
-				print(string.format("[CustomUIButton] Setting LayerCollector tag=%s instance=%s visible=%s", tag, inst:GetFullName(), tostring(visible)))
+				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CustomUIButton] Setting LayerCollector tag=%s instance=%s visible=%s", tag, inst:GetFullName(), tostring(visible))) end
 				inst.Enabled = visible
 				count += 1
 			elseif inst:IsA("GuiObject") then
-				print(string.format("[CustomUIButton] Setting GuiObject tag=%s instance=%s visible=%s", tag, inst:GetFullName(), tostring(visible)))
+				if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CustomUIButton] Setting GuiObject tag=%s instance=%s visible=%s", tag, inst:GetFullName(), tostring(visible))) end
 				inst.Visible = visible
 				count += 1
 			end
 		end
 		if count == 0 then
-			print(string.format("[CustomUIButton] WARNING: no instances found with tag=%s", tag))
+			if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CustomUIButton] WARNING: no PlayerGui instances found with tag=%s", tag)) end
 		end
 	end
 
 	local function anyTaggedUiVisible(tag: string): boolean
 		local foundInstances = {}
 		for _, inst in ipairs(CollectionService:GetTagged(tag)) do
+			if not inst:IsDescendantOf(playerGui) then
+				continue
+			end
 			if inst:IsA("ScreenGui") or inst:IsA("LayerCollector") then
 				if inst.Enabled then
-					print(string.format("[CustomUIButton] Found visible instance tag=%s name=%s (Enabled=true)", tag, inst:GetFullName()))
+					if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CustomUIButton] Found visible instance tag=%s name=%s (Enabled=true)", tag, inst:GetFullName())) end
 					return true
 				end
 			elseif inst:IsA("GuiObject") then
 				if inst.Visible then
-					print(string.format("[CustomUIButton] Found visible instance tag=%s name=%s (Visible=true)", tag, inst:GetFullName()))
+					if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CustomUIButton] Found visible instance tag=%s name=%s (Visible=true)", tag, inst:GetFullName())) end
 					return true
 				end
 			end
 			table.insert(foundInstances, { name = inst:GetFullName(), class = inst.ClassName })
 		end
-		print(string.format("[CustomUIButton] No visible instances for tag=%s (found %d total)", tag, #foundInstances))
-		for _, info in ipairs(foundInstances) do
-			print(string.format("  -> %s (%s)", info.name, info.class))
+		if PHONEPANELS_VERBOSE_LOGS then
+			print(string.format("[CustomUIButton] No visible instances for tag=%s (found %d in PlayerGui)", tag, #foundInstances))
+			for _, info in ipairs(foundInstances) do
+				print(string.format("  -> %s (%s)", info.name, info.class))
+			end
 		end
 		return false
 	end
 
-	wireAnyTaggedGuiButton("RealtyMarket", function()
-		print("[CustomUIButton] RealtyMarket button CLICKED")
-		local anyVisible = anyTaggedUiVisible("RealtyGUI")
-		print(string.format("[CustomUIButton] RealtyMarket toggle: anyVisible=%s -> setting to %s", tostring(anyVisible), tostring(not anyVisible)))
-		setAnyTaggedUiVisible("RealtyGUI", not anyVisible)
-	end)
-
 	-- ── SettingsGUIButton → show/hide tagged FolderSettingsGUI ───────────────
 	wireAnyTaggedGuiButton("SettingsGUIButton", function()
-		print("[CustomUIButton] SettingsGUIButton CLICKED")
+		if PHONEPANELS_VERBOSE_LOGS then print("[CustomUIButton] SettingsGUIButton CLICKED") end
 		local anyVisible = anyTaggedUiVisible("FolderSettingsGUI")
-		print(string.format("[CustomUIButton] SettingsGUI toggle: anyVisible=%s -> setting to %s", tostring(anyVisible), tostring(not anyVisible)))
+		if PHONEPANELS_VERBOSE_LOGS then print(string.format("[CustomUIButton] SettingsGUI toggle: anyVisible=%s -> setting to %s", tostring(anyVisible), tostring(not anyVisible))) end
 		setAnyTaggedUiVisible("FolderSettingsGUI", not anyVisible)
 	end)
 
@@ -2221,5 +2378,5 @@ task.spawn(function()
 		onSnapshot(snapshot)
 	end
 
-	print("[PhonePanels] Ready")
+	print(string.format("[PhonePanels] Ready v2-nav-time-fix path=%s", script:GetFullName()))
 end)

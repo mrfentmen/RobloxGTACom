@@ -38,6 +38,7 @@ local TAG_MESSAGES_GUI = "MessagesGUI"
 local TAG_MESSENGER_GUI = "MessengerGUI"
 local TAG_SETTINGS_GUI = "SettingsGUI"
 local TAG_MAP_GUI = "MapGUI"
+local TAG_REALTY_GUI = "RealtyGUI"
 
 local localPlayer = Players.LocalPlayer
 local playerGui   = localPlayer:WaitForChild("PlayerGui")
@@ -67,6 +68,9 @@ local lastKnownActiveApp = "home"
 local lastDiagnosticsHeartbeatAt = 0
 local lastDiagnosticsSnapshotAt = 0
 local lastMessengerFrameLogKey = ""
+local chromeEnforcerBound = false
+local CLOCK_TEXT_LIGHT = Color3.fromRGB(255, 255, 255)
+local CLOCK_TEXT_DARK = Color3.fromRGB(0, 0, 0)
 
 -- ============================================================================
 -- Helpers
@@ -111,6 +115,31 @@ local function setGuiVisible(instance, visible)
 	elseif instance:IsA("GuiObject") then
 		instance.Visible = visible
 	end
+end
+
+local function isAnyTaggedUiVisible(tagName)
+	for _, tagged in ipairs(CollectionService:GetTagged(tagName)) do
+		if tagged:IsDescendantOf(playerGui) then
+			if tagged:IsA("ScreenGui") then
+				if tagged.Enabled then
+					return true
+				end
+			elseif tagged:IsA("GuiObject") then
+				if tagged.Visible then
+					return true
+				end
+			elseif tagged:IsA("LayerCollector") then
+				if tagged.Enabled then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function isClockTextGui(instance)
+	return instance and (instance:IsA("TextLabel") or instance:IsA("TextButton") or instance:IsA("TextBox"))
 end
 
 local function normalizeAppId(appId)
@@ -184,7 +213,7 @@ local function getActivePanelName(activeApp)
 		return "Messenger"
 	end
 	if app == "map" then
-		return "Map"
+		return "MiniMap"
 	end
 	if app == "phone" then
 		return "Calls"
@@ -193,6 +222,34 @@ local function getActivePanelName(activeApp)
 		return "Settings"
 	end
 	return "Home"
+end
+
+local function applySharedTimeColor(targetPanelName, snapshot)
+	if not phoneModelFrame then
+		return
+	end
+	local callInfo = typeof(snapshot) == "table" and typeof(snapshot.call) == "table" and snapshot.call or nil
+	local callActive = callInfo and callInfo.status ~= "idle"
+	local hasConversation = typeof(snapshot) == "table" and normalizeUserId(snapshot.activeConversationUserId) ~= nil
+	local realtyPanel = phoneModelFrame:FindFirstChild("Realty")
+	local realtyVisible = realtyPanel and realtyPanel:IsA("GuiObject") and realtyPanel.Visible
+	local desiredColor = CLOCK_TEXT_DARK
+
+	if targetPanelName == "Home" and not realtyVisible
+		or targetPanelName == "MiniMap"
+		or targetPanelName == "StartCall"
+		or targetPanelName == "Calling"
+		or (targetPanelName == "Messenger" and hasConversation)
+		or (targetPanelName == "Calls" and callActive)
+	then
+		desiredColor = CLOCK_TEXT_LIGHT
+	end
+
+	for _, desc in ipairs(phoneModelFrame:GetDescendants()) do
+		if desc.Name == "Time" and isClockTextGui(desc) then
+			desc.TextColor3 = desiredColor
+		end
+	end
 end
 
 local function applyPhoneVisualState(snapshot)
@@ -234,30 +291,39 @@ local function applyPhoneVisualState(snapshot)
 	-- Panel switching
 	if phoneModelFrame then
 		local foundAnyPanel   = false
+		local inCall = callInfo and callInfo.status ~= "idle"
+		local onHomePanel = targetPanelName == "Home"
+		local realtyOverlayVisible = showPhoneModel and isAnyTaggedUiVisible(TAG_REALTY_GUI)
+		local suppressNavForHome = onHomePanel and not realtyOverlayVisible
 		for _, child in ipairs(phoneModelFrame:GetChildren()) do
 			if child:IsA("GuiObject") then
 				local name = child.Name
-				if name == "Bg" or name == "Frame" then
+				if CollectionService:HasTag(child, "PhoneBackButton") or CollectionService:HasTag(child, "PhoneHomeButton") then
+					child.Visible = showPhoneModel and not inCall and not suppressNavForHome
+				elseif name == "Bg" or name == "Frame" then
 					child.Visible = showPhoneModel
 				elseif name == "Home" or name == "Contacts" or name == "Messenger"
-					or name == "Messages" or name == "Map" or name == "Phone"
+					or name == "Messages" or name == "Map" or name == "MiniMap" or name == "Phone"
 					or name == "Calls" or name == "Calling" or name == "Settings"
 					or name == "BlockUser" or name == "StartCall"
 				then
 					local isMessengerList = targetPanelName == "Messenger" and not hasActiveConversation and name == "Messages"
 					local isMessengerThread = targetPanelName == "Messenger" and hasActiveConversation and name == "Messenger"
+					local isMapPanel = targetPanelName == "MiniMap" and (name == "MiniMap" or name == "Map")
+					local isHomeUnderRealty = targetPanelName == "Home" and name == "Home" and realtyOverlayVisible
 					local shouldShow = showPhoneModel and (
 						(targetPanelName ~= "Messenger" and name == targetPanelName)
+						or isMapPanel
 						or isMessengerList
 						or isMessengerThread
 						or (targetPanelName == "Calls" and (name == "Calls" or name == "Calling" or name == "Phone" or name == "StartCall"))
-					)
+					) and not isHomeUnderRealty
 					child.Visible  = shouldShow
 					foundAnyPanel  = foundAnyPanel or shouldShow
 				end
 			end
 		end
-		if showPhoneModel and not foundAnyPanel then
+		if showPhoneModel and not foundAnyPanel and not realtyOverlayVisible then
 			local homePanel = phoneModelFrame:FindFirstChild("Home")
 			if homePanel and homePanel:IsA("GuiObject") then homePanel.Visible = true end
 		end
@@ -267,7 +333,6 @@ local function applyPhoneVisualState(snapshot)
 		if targetPanelName == "Calls" then
 			local callsContainer = phoneModelFrame:FindFirstChild("Calls")
 			local startCallContainer = phoneModelFrame:FindFirstChild("StartCall")
-			local inCall = callInfo and callInfo.status ~= "idle"
 			if callsContainer and callsContainer:IsA("GuiObject") then
 				callsContainer.Visible = showPhoneModel and not inCall
 			end
@@ -276,6 +341,8 @@ local function applyPhoneVisualState(snapshot)
 			end
 		end
 	end
+
+	applySharedTimeColor(targetPanelName, snapshot)
 
 	-- Tagged overlay GUIs
 	local app = normalizeAppId(snapshot.activeApp)
@@ -479,6 +546,21 @@ task.spawn(function()
 	phoneModelFrame = phoneModel
 	phoneAppGrid    = appGrid
 
+	if not chromeEnforcerBound then
+		chromeEnforcerBound = true
+		local elapsed = 0
+		RunService.RenderStepped:Connect(function(dt)
+			elapsed += dt
+			if elapsed < 0.1 then
+				return
+			end
+			elapsed = 0
+			if phoneGui and typeof(currentSnapshot) == "table" then
+				applyPhoneVisualState(currentSnapshot)
+			end
+		end)
+	end
+
 	if currentSnapshot then
 		applyPhoneVisualState(currentSnapshot)
 	else
@@ -498,5 +580,5 @@ task.spawn(function()
 		fireAction("RequestSync")
 	end
 	
-	print("[Cellphone] Ready")
+	print("[Cellphone] Ready chrome-enforcer-v1")
 end)
