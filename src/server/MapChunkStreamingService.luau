@@ -26,6 +26,7 @@ local MapChunkStreamingService = {}
 
 local CONFIG = {
 	EnableAttribute = "EnableChunkRuntimeStreaming",
+	StatsAttributePrefix = "ChunkStream_",
 	CityAssetsFolderName = "CityAssets",
 	ChunkNamePattern = "Chunk_",
 	StorageRootName = "StreamedMapChunks",
@@ -59,6 +60,20 @@ local type ChunkRecord = {
 local running = false
 local chunkRecords: { ChunkRecord } = {}
 local chunkByFolder: { [Instance]: ChunkRecord } = {}
+
+local function setStat(name: string, value: any)
+	workspace:SetAttribute(CONFIG.StatsAttributePrefix .. name, value)
+end
+
+local function publishStats(playersCount: number, loadedFolders: number, storedFolders: number, loadedThisTick: number, unloadedThisTick: number)
+	setStat("Enabled", true)
+	setStat("Players", playersCount)
+	setStat("TotalChunks", #chunkRecords)
+	setStat("LoadedFolders", loadedFolders)
+	setStat("StoredFolders", storedFolders)
+	setStat("LastLoads", loadedThisTick)
+	setStat("LastUnloads", unloadedThisTick)
+end
 
 local function getCityAssetsFolder(): Folder?
 	local folder = workspace:FindFirstChild(CONFIG.CityAssetsFolderName)
@@ -186,23 +201,41 @@ local function isWithinRadius(chunkX: number, chunkZ: number, positions: { { x: 
 	return false
 end
 
-local function loadStreamFolder(record: ChunkRecord, folder: Folder)
+local function loadStreamFolder(record: ChunkRecord, folder: Folder): boolean
 	if folder.Parent == record.chunkFolder then
-		return
+		return false
 	end
 	folder.Parent = record.chunkFolder
+	return true
 end
 
-local function unloadStreamFolder(record: ChunkRecord, folder: Folder)
+local function unloadStreamFolder(record: ChunkRecord, folder: Folder): boolean
 	if folder.Parent == record.storageChunkFolder then
-		return
+		return false
 	end
 	folder.Parent = record.storageChunkFolder
+	return true
 end
 
 local function updateStreaming()
 	local playerChunks = getPlayerChunkPositions()
+	local loadedFolders = 0
+	local storedFolders = 0
+	local loadedThisTick = 0
+	local unloadedThisTick = 0
+
 	if #playerChunks == 0 then
+		for _, record in ipairs(chunkRecords) do
+			refreshStreamFolders(record)
+			for _, folder in ipairs(record.streamFolders) do
+				if folder.Parent == record.chunkFolder then
+					loadedFolders += 1
+				elseif folder.Parent == record.storageChunkFolder then
+					storedFolders += 1
+				end
+			end
+		end
+		publishStats(0, loadedFolders, storedFolders, 0, 0)
 		return
 	end
 
@@ -214,12 +247,24 @@ local function updateStreaming()
 
 		for _, folder in ipairs(record.streamFolders) do
 			if shouldLoad then
-				loadStreamFolder(record, folder)
+				if loadStreamFolder(record, folder) then
+					loadedThisTick += 1
+				end
 			elseif canUnload then
-				unloadStreamFolder(record, folder)
+				if unloadStreamFolder(record, folder) then
+					unloadedThisTick += 1
+				end
+			end
+
+			if folder.Parent == record.chunkFolder then
+				loadedFolders += 1
+			elseif folder.Parent == record.storageChunkFolder then
+				storedFolders += 1
 			end
 		end
 	end
+
+	publishStats(#playerChunks, loadedFolders, storedFolders, loadedThisTick, unloadedThisTick)
 end
 
 local function discoverChunks(storageRoot: Folder)
@@ -246,6 +291,7 @@ function MapChunkStreamingService.Init()
 	end
 
 	if workspace:GetAttribute(CONFIG.EnableAttribute) ~= true then
+		setStat("Enabled", false)
 		print("[MapChunkStreamingService] Disabled. Set workspace attribute EnableChunkRuntimeStreaming = true to run.")
 		return
 	end
@@ -258,6 +304,7 @@ function MapChunkStreamingService.Init()
 	end
 
 	discoverChunks(storageRoot :: Folder)
+	publishStats(0, 0, 0, 0, 0)
 
 	running = true
 	print(string.format("[MapChunkStreamingService] Active with %d chunk(s)", #chunkRecords))
