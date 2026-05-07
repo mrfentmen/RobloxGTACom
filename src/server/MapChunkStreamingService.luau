@@ -1,0 +1,276 @@
+--[[
+MapChunkStreamingService
+
+Runtime server-side chunk content streaming based on player location.
+
+Expected hierarchy:
+Workspace
+  CityAssets
+    <AnyDistrict>
+      Chunk_*_z*
+        Buildings
+        Roads
+        Props
+        Gameplay
+
+Safe defaults:
+- Roads + Gameplay remain loaded.
+- Buildings + Props can be streamed by distance.
+- Service only runs when workspace attribute EnableChunkRuntimeStreaming = true.
+]]
+
+local Players = game:GetService("Players")
+local ServerStorage = game:GetService("ServerStorage")
+
+local MapChunkStreamingService = {}
+
+local CONFIG = {
+	EnableAttribute = "EnableChunkRuntimeStreaming",
+	CityAssetsFolderName = "CityAssets",
+	ChunkNamePattern = "Chunk_",
+	StorageRootName = "StreamedMapChunks",
+	ChunkSize = 512,
+	LoadRadiusInChunks = 1,
+	UnloadRadiusInChunks = 2,
+	UpdateIntervalSeconds = 1.0,
+
+	-- Keep these categories in workspace at all times.
+	AlwaysLoadedCategories = {
+		Roads = true,
+		Gameplay = true,
+	},
+
+	-- Only these categories are candidates for runtime unload/load.
+	StreamedCategories = {
+		Buildings = true,
+		Props = true,
+	},
+}
+
+local type ChunkRecord = {
+	chunkFolder: Folder,
+	districtFolder: Folder,
+	x: number,
+	z: number,
+	streamFolders: { Folder },
+	storageChunkFolder: Folder,
+}
+
+local running = false
+local chunkRecords: { ChunkRecord } = {}
+local chunkByFolder: { [Instance]: ChunkRecord } = {}
+
+local function getCityAssetsFolder(): Folder?
+	local folder = workspace:FindFirstChild(CONFIG.CityAssetsFolderName)
+	if folder and folder:IsA("Folder") then
+		return folder
+	end
+	return nil
+end
+
+local function parseChunkCoordinates(chunkName: string): (number?, number?)
+	local xStr, zStr = string.match(chunkName, "_(-?%d+)_z(-?%d+)$")
+	if not xStr or not zStr then
+		return nil, nil
+	end
+	return tonumber(xStr), tonumber(zStr)
+end
+
+local function ensureStoragePath(storageRoot: Folder, districtName: string, chunkName: string): Folder
+	local districtFolder = storageRoot:FindFirstChild(districtName)
+	if not districtFolder then
+		districtFolder = Instance.new("Folder")
+		districtFolder.Name = districtName
+		districtFolder.Parent = storageRoot
+	end
+
+	local chunkFolder = districtFolder:FindFirstChild(chunkName)
+	if chunkFolder and chunkFolder:IsA("Folder") then
+		return chunkFolder
+	end
+
+	local created = Instance.new("Folder")
+	created.Name = chunkName
+	created.Parent = districtFolder
+	return created
+end
+
+local function isChunkFolder(folder: Instance): boolean
+	if not folder:IsA("Folder") then
+		return false
+	end
+	return string.find(folder.Name, "^" .. CONFIG.ChunkNamePattern) ~= nil
+end
+
+local function shouldStreamCategory(categoryFolder: Instance): boolean
+	if not categoryFolder:IsA("Folder") then
+		return false
+	end
+	if CONFIG.AlwaysLoadedCategories[categoryFolder.Name] then
+		return false
+	end
+	return CONFIG.StreamedCategories[categoryFolder.Name] == true
+end
+
+local function registerChunk(storageRoot: Folder, districtFolder: Folder, chunkFolder: Folder)
+	if chunkByFolder[chunkFolder] then
+		return
+	end
+
+	local x, z = parseChunkCoordinates(chunkFolder.Name)
+	if x == nil or z == nil then
+		warn("[MapChunkStreamingService] Skipping chunk with unparseable coordinates: " .. chunkFolder:GetFullName())
+		return
+	end
+
+	local streamFolders = {}
+	for _, child in ipairs(chunkFolder:GetChildren()) do
+		if shouldStreamCategory(child) then
+			table.insert(streamFolders, child)
+		end
+	end
+
+	local storageChunkFolder = ensureStoragePath(storageRoot, districtFolder.Name, chunkFolder.Name)
+
+	local record: ChunkRecord = {
+		chunkFolder = chunkFolder,
+		districtFolder = districtFolder,
+		x = x,
+		z = z,
+		streamFolders = streamFolders,
+		storageChunkFolder = storageChunkFolder,
+	}
+
+	table.insert(chunkRecords, record)
+	chunkByFolder[chunkFolder] = record
+end
+
+local function refreshStreamFolders(record: ChunkRecord)
+	local existing: { [Instance]: boolean } = {}
+	for _, folder in ipairs(record.streamFolders) do
+		existing[folder] = true
+	end
+
+	for _, child in ipairs(record.chunkFolder:GetChildren()) do
+		if shouldStreamCategory(child) and not existing[child] then
+			table.insert(record.streamFolders, child)
+		end
+	end
+end
+
+local function getPlayerChunkPositions(): { { x: number, z: number } }
+	local result = {}
+	for _, player in ipairs(Players:GetPlayers()) do
+		local character = player.Character
+		if not character then
+			continue
+		end
+		local root = character:FindFirstChild("HumanoidRootPart")
+		if root and root:IsA("BasePart") then
+			local x = math.floor(root.Position.X / CONFIG.ChunkSize)
+			local z = math.floor(root.Position.Z / CONFIG.ChunkSize)
+			table.insert(result, { x = x, z = z })
+		end
+	end
+	return result
+end
+
+local function isWithinRadius(chunkX: number, chunkZ: number, positions: { { x: number, z: number } }, radius: number): boolean
+	for _, pos in ipairs(positions) do
+		local dx = math.abs(chunkX - pos.x)
+		local dz = math.abs(chunkZ - pos.z)
+		if math.max(dx, dz) <= radius then
+			return true
+		end
+	end
+	return false
+end
+
+local function loadStreamFolder(record: ChunkRecord, folder: Folder)
+	if folder.Parent == record.chunkFolder then
+		return
+	end
+	folder.Parent = record.chunkFolder
+end
+
+local function unloadStreamFolder(record: ChunkRecord, folder: Folder)
+	if folder.Parent == record.storageChunkFolder then
+		return
+	end
+	folder.Parent = record.storageChunkFolder
+end
+
+local function updateStreaming()
+	local playerChunks = getPlayerChunkPositions()
+	if #playerChunks == 0 then
+		return
+	end
+
+	for _, record in ipairs(chunkRecords) do
+		refreshStreamFolders(record)
+
+		local shouldLoad = isWithinRadius(record.x, record.z, playerChunks, CONFIG.LoadRadiusInChunks)
+		local canUnload = not isWithinRadius(record.x, record.z, playerChunks, CONFIG.UnloadRadiusInChunks)
+
+		for _, folder in ipairs(record.streamFolders) do
+			if shouldLoad then
+				loadStreamFolder(record, folder)
+			elseif canUnload then
+				unloadStreamFolder(record, folder)
+			end
+		end
+	end
+end
+
+local function discoverChunks(storageRoot: Folder)
+	local cityAssets = getCityAssetsFolder()
+	if not cityAssets then
+		warn("[MapChunkStreamingService] Workspace.CityAssets not found; service idle")
+		return
+	end
+
+	for _, district in ipairs(cityAssets:GetChildren()) do
+		if district:IsA("Folder") then
+			for _, child in ipairs(district:GetChildren()) do
+				if isChunkFolder(child) and child:IsA("Folder") then
+					registerChunk(storageRoot, district, child)
+				end
+			end
+		end
+	end
+end
+
+function MapChunkStreamingService.Init()
+	if running then
+		return
+	end
+
+	if workspace:GetAttribute(CONFIG.EnableAttribute) ~= true then
+		print("[MapChunkStreamingService] Disabled. Set workspace attribute EnableChunkRuntimeStreaming = true to run.")
+		return
+	end
+
+	local storageRoot = ServerStorage:FindFirstChild(CONFIG.StorageRootName)
+	if not storageRoot then
+		storageRoot = Instance.new("Folder")
+		storageRoot.Name = CONFIG.StorageRootName
+		storageRoot.Parent = ServerStorage
+	end
+
+	discoverChunks(storageRoot :: Folder)
+
+	running = true
+	print(string.format("[MapChunkStreamingService] Active with %d chunk(s)", #chunkRecords))
+
+	task.spawn(function()
+		while running do
+			local ok, err = pcall(updateStreaming)
+			if not ok then
+				warn("[MapChunkStreamingService] update error: " .. tostring(err))
+			end
+			task.wait(CONFIG.UpdateIntervalSeconds)
+		end
+	end)
+end
+
+return MapChunkStreamingService

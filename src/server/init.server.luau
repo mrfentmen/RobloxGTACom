@@ -15,11 +15,13 @@ local WeaponCaseDebugService = require(script:WaitForChild("WeaponCaseDebugServi
 local QuestService = require(script:WaitForChild("QuestService"))
 local CodeService = require(script:WaitForChild("CodeService"))
 local CarService = require(script:WaitForChild("CarService"))
+local MapChunkStreamingService = require(script:WaitForChild("MapChunkStreamingService"))
 require(script:WaitForChild("AmmoManagerInit"))
 require(script:WaitForChild("AmmoPickup"))
 
 task.spawn(MapOptimizer.Init)    -- background: must not delay PhoneService or other Init calls
 task.spawn(SoundSanitizer.Init)  -- background: clears invalid SoundIds once at startup
+task.spawn(MapChunkStreamingService.Init) -- optional runtime chunk load/unload (requires workspace attribute)
 InventoryService.Init()
 MoneyService.Init()
 DownedService.Init()

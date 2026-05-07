@@ -567,6 +567,40 @@ local function setupLevelsGuiFlow(levelsGui)
 		return math.clamp((math.max(1, level) - 1) / math.max(1, maxLevel - 1), 0, 1)
 	end
 
+	local function getVisualRatioForMilestone(level)
+		if not progressionBg or not progressionBg:IsA("GuiObject") then
+			return nil
+		end
+		local targetLevel = math.max(1, math.floor(tonumber(level) or 1))
+		if targetLevel ~= getNearestMilestone(targetLevel) then
+			return nil
+		end
+		local absPos = progressionBg.AbsolutePosition
+		local absSize = progressionBg.AbsoluteSize
+		if absSize.X <= 0 then
+			return nil
+		end
+		for _, child in ipairs(progressionBg:GetChildren()) do
+			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
+				local startRange, endRange = extractGoalRange(child.Name)
+				if startRange then
+					local milestone = getMilestoneForRange(startRange, endRange)
+					if milestone == targetLevel then
+						local centerX = (child.AbsolutePosition.X + child.AbsoluteSize.X * 0.5) - absPos.X
+						return math.clamp(centerX / absSize.X, 0, 1)
+					end
+				end
+			end
+		end
+		return nil
+	end
+
+	local function getDisplayRatioForLevel(level)
+		local parsedLevel = math.max(1, math.floor(tonumber(level) or 1))
+		local visualRatio = getVisualRatioForMilestone(parsedLevel)
+		return visualRatio or getTrackRatioForLevel(parsedLevel)
+	end
+
 	local function extractGoalRange(goalName)
 		if typeof(goalName) ~= "string" then return nil, nil end
 		local token = string.match(goalName, "^ProgressionGoal(.+)$")
@@ -606,7 +640,7 @@ local function setupLevelsGuiFlow(levelsGui)
 	local function updateProgressFill(snapshot)
 		if not (progressionFill and progressionFill:IsA("GuiObject")) then return end
 		local ratio = selectedDisplayLevel
-			and getTrackRatioForLevel(math.max(1, selectedDisplayLevel))
+			and getDisplayRatioForLevel(selectedDisplayLevel)
 			or 0
 		progressionFill.AnchorPoint = Vector2.new(0, 0.5)
 		progressionFill.Position    = UDim2.new(0, 0, 0.5, 0)
@@ -647,7 +681,7 @@ local function setupLevelsGuiFlow(levelsGui)
 		if not milestoneThumb or not milestoneThumb:IsA("GuiObject") then
 			return
 		end
-		local ratio = getTrackRatioForLevel(math.max(1, tonumber(level) or 1))
+		local ratio = getDisplayRatioForLevel(level)
 		milestoneThumb.AnchorPoint = Vector2.new(0.5, 0.5)
 		milestoneThumb.Position = UDim2.new(ratio, 0, 0.5, 0)
 	end
