@@ -122,8 +122,25 @@ RunService.RenderStepped:Connect(function(deltaTime)
 	end
 
 	local streamEnabled = workspace:GetAttribute(STREAM_STATS_PREFIX .. "Enabled")
+	local engineStreamingEnabled = workspace.StreamingEnabled
+
+	if streamEnabled == nil then
+		if engineStreamingEnabled then
+			chunkLabel.Text = "Chunks: waiting for runtime chunk stats..."
+			chunkLabel.TextColor3 = Color3.fromRGB(149, 196, 255)
+		else
+			chunkLabel.Text = "Chunks: engine streaming disabled"
+			chunkLabel.TextColor3 = Color3.fromRGB(178, 182, 191)
+		end
+		return
+	end
+
 	if streamEnabled ~= true then
-		chunkLabel.Text = "Chunks: runtime streaming disabled"
+		if engineStreamingEnabled then
+			chunkLabel.Text = "Chunks: runtime chunk service disabled"
+		else
+			chunkLabel.Text = "Chunks: engine + runtime streaming disabled"
+		end
 		chunkLabel.TextColor3 = Color3.fromRGB(178, 182, 191)
 		return
 	end

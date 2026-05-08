@@ -83,6 +83,7 @@ local messagesFilter                  = "all"
 local inOutCallsDirty                 = true
 local inOutCallsFilter                = "all"
 local lastUnreadTotal                 = 0
+local lastIncomingMessageSignature    = ""
 local messageNotificationToken        = 0
 local isConsole                       = GuiService:IsTenFootInterface()
 local taggedButtonConnections         = setmetatable({}, { __mode = "k" })
@@ -1268,33 +1269,80 @@ local function updatePhoneNotifications(snapshot)
 	end
 
 	local unreadTotal = 0
+	local newestIncomingMessage = nil
 	for _, convo in ipairs((snapshot and snapshot.conversations) or {}) do
-		unreadTotal += math.max(0, tonumber(convo.unread) or 0)
+		if typeof(convo) == "table" then
+			unreadTotal += math.max(0, tonumber(convo.unread) or 0)
+
+			local newestIncomingInConvo = nil
+			local messages = convo.messages
+			if typeof(messages) == "table" then
+				for index = #messages, 1, -1 do
+					local message = messages[index]
+					if typeof(message) == "table" then
+						local fromUserId = tonumber(message.fromUserId)
+						if fromUserId and fromUserId ~= localPlayer.UserId then
+							newestIncomingInConvo = {
+								stamp = tonumber(message.sentAt) or tonumber(message.createdAt) or tonumber(convo.lastSentAt) or 0,
+								otherUserId = convo.otherUserId,
+								otherDisplayName = convo.otherDisplayName,
+								otherName = convo.otherName,
+								text = tostring(message.text or ""),
+							}
+							break
+						end
+					end
+				end
+			end
+
+			if newestIncomingInConvo and (not newestIncomingMessage or newestIncomingInConvo.stamp > newestIncomingMessage.stamp) then
+				newestIncomingMessage = newestIncomingInConvo
+			end
+		end
+	end
+
+	local incomingSignature = ""
+	if newestIncomingMessage then
+		incomingSignature = table.concat({
+			tostring(newestIncomingMessage.otherUserId),
+			tostring(newestIncomingMessage.stamp),
+			newestIncomingMessage.text,
+		}, "|")
 	end
 
 	local messageFrame = notificationsRoot:FindFirstChild("Message")
 	if messageFrame and messageFrame:IsA("GuiObject") then
-		if unreadTotal > lastUnreadTotal then
+		local unreadIncreased = unreadTotal > lastUnreadTotal
+		local incomingChanged = incomingSignature ~= "" and incomingSignature ~= lastIncomingMessageSignature
+		if unreadIncreased or incomingChanged then
 			local senderName = "New message"
-			for _, convo in ipairs((snapshot and snapshot.conversations) or {}) do
-				if (tonumber(convo.unread) or 0) > 0 then
-					senderName = convo.otherDisplayName or convo.otherName or senderName
-					if isValidUserId(convo.otherUserId) then
-						attachUserIdToGoToMessengerButtons(messageFrame, convo.otherUserId)
+			local senderUserId = nil
+			if newestIncomingMessage then
+				senderName = newestIncomingMessage.otherDisplayName or newestIncomingMessage.otherName or senderName
+				senderUserId = newestIncomingMessage.otherUserId
+			else
+				for _, convo in ipairs((snapshot and snapshot.conversations) or {}) do
+					if (tonumber(convo.unread) or 0) > 0 then
+						senderName = convo.otherDisplayName or convo.otherName or senderName
+						senderUserId = convo.otherUserId
+						break
 					end
-					local pfp = messageFrame:FindFirstChild("PFP")
-					if pfp and (pfp:IsA("ImageLabel") or pfp:IsA("ImageButton")) and isValidUserId(convo.otherUserId) then
-						local captured = pfp
-						local otherUserId = convo.otherUserId
-						task.spawn(function()
-							local ok, thumb = pcall(function()
-								return Players:GetUserThumbnailAsync(otherUserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
-							end)
-							if ok and thumb then captured.Image = thumb end
-						end)
-					end
-					break
 				end
+			end
+
+			if isValidUserId(senderUserId) then
+				attachUserIdToGoToMessengerButtons(messageFrame, senderUserId)
+			end
+			local pfp = messageFrame:FindFirstChild("PFP")
+			if pfp and (pfp:IsA("ImageLabel") or pfp:IsA("ImageButton")) and isValidUserId(senderUserId) then
+				local captured = pfp
+				local otherUserId = senderUserId
+				task.spawn(function()
+					local ok, thumb = pcall(function()
+						return Players:GetUserThumbnailAsync(otherUserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+					end)
+					if ok and thumb then captured.Image = thumb end
+				end)
 			end
 			local messageLabel = messageFrame:FindFirstChild("Userismessageingyou")
 			if messageLabel and messageLabel:IsA("TextLabel") then
@@ -1311,6 +1359,7 @@ local function updatePhoneNotifications(snapshot)
 	end
 
 	lastUnreadTotal = unreadTotal
+	lastIncomingMessageSignature = incomingSignature
 end
 
 -- ── Console on-screen keyboard ────────────────────────────────────────────────

@@ -165,7 +165,14 @@ localPlayer:GetAttributeChangedSignal("IsBlocking"):Connect(updateBlockIndicator
 localPlayer:GetAttributeChangedSignal("BlockHitsRemaining"):Connect(updateBlockIndicator)
 localPlayer:GetAttributeChangedSignal("BlockCooldownRemaining"):Connect(onCooldownAttributeChanged)
 
-RunService.RenderStepped:Connect(function()
+local INDICATOR_UPDATE_INTERVAL = 0.1
+local indicatorUpdateElapsed = INDICATOR_UPDATE_INTERVAL
+RunService.RenderStepped:Connect(function(deltaTime)
+indicatorUpdateElapsed += deltaTime
+if indicatorUpdateElapsed < INDICATOR_UPDATE_INTERVAL then
+return
+end
+indicatorUpdateElapsed = 0
 updateBlockIndicator()
 end)
 

@@ -12,6 +12,7 @@ local MONEY_TARGET_NAMES = { "MoneyAmount", "CashAmount", "CashValue", "CashValu
 local remoteFolder = ReplicatedStorage:WaitForChild(MoneyRemotes.FolderName)
 local getSnapshotRemote = remoteFolder:WaitForChild(MoneyRemotes.GetSnapshot)
 local updatedRemote = remoteFolder:WaitForChild(MoneyRemotes.Updated)
+local WARN_WHEN_TARGET_MISSING = false
 
 local lastWalletMoney = 0
 local warnedMissingTarget = false
@@ -72,10 +73,13 @@ local function collectTargets()
 	return targets
 end
 
-local function updateMoneyDisplays()
+local function updateMoneyDisplays(startupCall: boolean?)
 	local targets = collectTargets()
 	if #targets == 0 then
-		if not warnedMissingTarget then
+		-- Suppress the warning during the initial call: the target GUI may simply
+		-- not have loaded yet. Reactive listeners (DescendantAdded /
+		-- GetInstanceAddedSignal) will call this again when it appears.
+		if WARN_WHEN_TARGET_MISSING and not startupCall and not warnedMissingTarget then
 			warn("[MoneyHud] No PlayerGui money text target was found (checked MoneyAmount/CashAmount/CashValue tags, names, and attributes)")
 			warnedMissingTarget = true
 		end
@@ -127,7 +131,19 @@ local ok, snapshot = pcall(function()
 end)
 
 if ok then
-	applySnapshot(snapshot)
+	task.defer(function()
+		-- Pass startupCall=true so the first attempt never warns when no
+		-- target is found — the GUI may simply not exist in this place yet.
+		local targets = collectTargets()
+		if #targets > 0 then
+			applySnapshot(snapshot)
+		else
+			-- Store the value anyway so reactive listeners can apply it later.
+			if typeof(snapshot) == "table" then
+				lastWalletMoney = math.max(0, math.floor(snapshot.walletMoney or 0))
+			end
+		end
+	end)
 else
 	warn("[MoneyHud] Failed to fetch initial money snapshot")
 end

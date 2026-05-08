@@ -602,9 +602,17 @@ if backpack then
 	end)
 end
 
--- Crosshair: set gun cursor immediately on equip, clear on unequip
+-- Crosshair: poll at a lower rate to avoid scanning equipped tools every frame.
 local GUN_CURSOR_ICON = "rbxassetid://251497633"
-RunService.Heartbeat:Connect(function()
+local CURSOR_UPDATE_INTERVAL = 0.1
+local cursorUpdateElapsed = CURSOR_UPDATE_INTERVAL
+RunService.Heartbeat:Connect(function(deltaTime)
+	cursorUpdateElapsed += deltaTime
+	if cursorUpdateElapsed < CURSOR_UPDATE_INTERVAL then
+		return
+	end
+	cursorUpdateElapsed = 0
+
 	local _, category = getEquippedToolAndCategory()
 	if category then
 		if mouse.Icon ~= GUN_CURSOR_ICON then

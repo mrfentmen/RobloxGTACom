@@ -11,7 +11,7 @@ local CONFIG = {
 	DRY_RUN = true,
 	CHUNK_SIZE = 512,
 	DISTRICT_PATH = { "CityAssets", "MidClassDistrict" },
-	PROCESS_HOMES = false,
+	PROCESS_HOMES = true,
 	CHUNK_PREFIX = "Chunk_MC_",
 }
 
@@ -91,6 +91,15 @@ local function classifyCategory(instance: Instance, sourceFolderName: string): s
 		or string.find(loweredName, "street")
 		or string.find(loweredName, "sidewalk")
 		or string.find(loweredName, "curb")
+		or string.find(loweredName, "lane")
+		or string.find(loweredName, "turn")
+		or string.find(loweredName, "intersection")
+		or string.find(loweredName, "junction")
+		or string.find(loweredName, "roundabout")
+		or string.find(loweredName, "tunnel")
+		or string.find(loweredName, "bridge")
+		or string.find(loweredName, "avenue")
+		or string.find(loweredName, "boulevard")
 	then
 		return "Roads"
 	end
@@ -105,9 +114,11 @@ local function classifyCategory(instance: Instance, sourceFolderName: string): s
 	end
 
 	if loweredSource == "buildings"
+		or loweredSource == "homes"
 		or string.find(loweredName, "building")
 		or string.find(loweredName, "shop")
 		or string.find(loweredName, "house")
+		or string.find(loweredName, "mansion")
 		or string.find(loweredName, "apartment")
 		or string.find(loweredName, "office")
 	then
@@ -198,6 +209,44 @@ local function moveDistrictContent()
 					moved += 1
 				end
 			end
+		end
+	end
+
+	-- Also catch loose models/parts sitting directly at the district root
+	-- (not inside any named sub-folder), common in pre-split scenes.
+	for _, child in ipairs(district:GetChildren()) do
+		if child:IsA("Folder") then
+			continue -- sub-folders are handled above
+		end
+		if isInsideExistingChunk(child) then
+			skippedAlreadyChunked += 1
+			continue
+		end
+
+		local position = getRepresentativePosition(child)
+		if not position then
+			skippedNoPosition += 1
+			continue
+		end
+
+		local chunkName = getChunkName(position)
+		local category = classifyCategory(child, "root")
+
+		local footprint = getModelFootprint(child)
+		if footprint and (footprint.X > CONFIG.CHUNK_SIZE * 0.8 or footprint.Z > CONFIG.CHUNK_SIZE * 0.8) then
+			child:SetAttribute("NeedsManualSplit", true)
+			flaggedLarge += 1
+		end
+
+		if CONFIG.DRY_RUN then
+			print(string.format("[DRY-RUN ROOT] %s -> %s/%s", child:GetFullName(), chunkName, category))
+			createdChunks[chunkName] = true
+			moved += 1
+		else
+			local chunkFolders = ensureChunkFolders(district, chunkName)
+			child.Parent = chunkFolders[category]
+			createdChunks[chunkName] = true
+			moved += 1
 		end
 	end
 

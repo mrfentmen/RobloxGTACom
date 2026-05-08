@@ -212,7 +212,9 @@ task.spawn(function()
 	bindTaggedGuiOpen("EmotesButton", "EmotesGUI")
 	bindTaggedGuiClose("CloseEmotes", "EmotesGUI")
 	bindTaggedGuiOpen("QuestButton", "QuestGUI")
-	bindTaggedGuiOpen("SettingGUIButton", "SettingsGUI")
+	bindTaggedGuiOpen("SettingGUIButton", "SettingsGUI")       -- phone settings
+	bindTaggedGuiOpen("GameSettingsButton", "GameSettingsGUI") -- game/start-menu settings
+	bindTaggedGuiClose("CloseGameSettings", "GameSettingsGUI")
 
 	print("[PhoneHud] Ready")
 end)

@@ -226,7 +226,7 @@ local function showOnly(targetFrame, frames)
 	end
 end
 
-local function renderQuestItems(questFrame, questViewFrame, navFrames, snapshot)
+local function renderQuestItems(questFrame, questViewFrame, navFrames, snapshot, switchView)
 	local scrollingFrame = findFirstDescendantByName(questFrame, "ScrollingFrame")
 	local template = scrollingFrame and findFirstDescendantByName(scrollingFrame, "QuestItemTemplate")
 	if not scrollingFrame or not template then
@@ -336,7 +336,11 @@ local function renderQuestItems(questFrame, questViewFrame, navFrames, snapshot)
 					rewardAmount.Text = formatMoney(questState.rewardMoney)
 				end
 
-				showOnly(questViewFrame, navFrames)
+				if switchView then
+					switchView(questViewFrame)
+				else
+					showOnly(questViewFrame, navFrames)
+				end
 			end)
 		end
 	end
@@ -363,21 +367,11 @@ local function setupQuestGui(questGui)
 	local codesBtn = rootFrame:FindFirstChild("CodesButton")
 	local questBtn = rootFrame:FindFirstChild("QuestButton")
 
-	local function ensureGuiObjectVisible(instance)
-		local current = instance
-		while current and current ~= rootFrame do
-			if current:IsA("GuiObject") then
-				current.Visible = true
-			end
-			current = current.Parent
-		end
-	end
-
 	local function switchView(targetFrame)
 		showOnly(targetFrame, navFrames)
-		ensureGuiObjectVisible(closeBtn)
-		ensureGuiObjectVisible(codesBtn)
-		ensureGuiObjectVisible(questBtn)
+		if closeBtn then closeBtn.Visible = true end
+		if codesBtn then codesBtn.Visible = true end
+		if questBtn then questBtn.Visible = true end
 	end
 
 	if closeBtn then
@@ -462,7 +456,7 @@ local function setupQuestGui(questGui)
 		if questGui.Enabled then
 			markActiveQuestsSeen(snapshot)
 		end
-		renderQuestItems(questHomepage, questViewFrame, navFrames, snapshot)
+		renderQuestItems(questHomepage, questViewFrame, navFrames, snapshot, switchView)
 		updateVisitNpcListeners(snapshot.activeQuests or {})
 		updateQuestBadges()
 	end

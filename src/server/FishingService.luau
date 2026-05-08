@@ -159,9 +159,13 @@ local function ensureTaggedRodTools(player)
 end
 
 local function inferAreaType(instance)
-	local explicitType = instance:GetAttribute("FishingAreaType")
-	if typeof(explicitType) == "string" then
-		return FishingConfig.normalizeAreaType(explicitType)
+	local current = instance
+	while current and current ~= workspace do
+		local explicitType = current:GetAttribute("FishingAreaType")
+		if typeof(explicitType) == "string" then
+			return FishingConfig.normalizeAreaType(explicitType)
+		end
+		current = current.Parent
 	end
 
 	local foldedName = string.lower(instance.Name)
@@ -174,17 +178,51 @@ local function inferAreaType(instance)
 	return "low"
 end
 
+local function hasFishingAreaMarker(part)
+	local current = part
+	while current and current ~= workspace do
+		if current:GetAttribute("IsFishingArea") == true then
+			return true
+		end
+		local lowerName = string.lower(current.Name)
+		if lowerName == "fishingarea" or string.find(lowerName, "fishing_area", 1, true) then
+			return true
+		end
+		current = current.Parent
+	end
+	return false
+end
+
+local function registerFishingAreaPart(instance)
+	if not instance:IsA("BasePart") then
+		return
+	end
+	CollectionService:AddTag(instance, FishingConfig.Tags.Area)
+	instance:SetAttribute("FishingAreaType", inferAreaType(instance))
+	if not instance.CanQuery then
+		instance.CanQuery = true
+	end
+end
+
 local function ensureAreaTags()
 	for _, instance in ipairs(workspace:GetDescendants()) do
-		if instance:IsA("BasePart") then
-			local attr = instance:GetAttribute("IsFishingArea")
-			local lowerName = string.lower(instance.Name)
-			if attr == true or lowerName == "fishingarea" or string.find(lowerName, "fishing_area", 1, true) then
-				CollectionService:AddTag(instance, FishingConfig.Tags.Area)
-				instance:SetAttribute("FishingAreaType", inferAreaType(instance))
-			end
+		if instance:IsA("BasePart") and hasFishingAreaMarker(instance) then
+			registerFishingAreaPart(instance)
 		end
 	end
+
+	for _, instance in ipairs(CollectionService:GetTagged(FishingConfig.Tags.Area)) do
+		if instance:IsA("BasePart") then
+			registerFishingAreaPart(instance)
+		end
+	end
+end
+
+local function onFishingAreaTagged(instance)
+	if not instance:IsA("BasePart") then
+		return
+	end
+	registerFishingAreaPart(instance)
 end
 
 local function getAreaType(areaPart)
@@ -331,7 +369,9 @@ local function validateCast(player, payload)
 		return false, "Bad cast target"
 	end
 
-	if (targetPosition - root.Position).Magnitude > FishingConfig.MAX_CAST_DISTANCE then
+	local delta = targetPosition - root.Position
+	local horizontalDistance = Vector3.new(delta.X, 0, delta.Z).Magnitude
+	if horizontalDistance > FishingConfig.MAX_CAST_DISTANCE then
 		return false, "Cast too far"
 	end
 
@@ -512,6 +552,12 @@ end
 
 function FishingService.Init()
 	ensureAreaTags()
+	CollectionService:GetInstanceAddedSignal(FishingConfig.Tags.Area):Connect(onFishingAreaTagged)
+	workspace.DescendantAdded:Connect(function(instance)
+		if instance:IsA("BasePart") and hasFishingAreaMarker(instance) then
+			registerFishingAreaPart(instance)
+		end
+	end)
 
 	local folder = ReplicatedStorage:FindFirstChild(FishingRemotes.FolderName)
 	if folder and not folder:IsA("Folder") then

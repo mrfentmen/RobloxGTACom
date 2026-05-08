@@ -95,12 +95,97 @@ return safePosition >= minBound and safePosition <= maxBound
 end
 
 local DEBUG_FISHING_PULL = false
+local DEBUG_FISHING_TOUCH = true
+
+local touchDebugConnections = {}
+local activeTouchPairs = setmetatable({}, { __mode = "k" })
 
 local function debugPull(...)
 if not DEBUG_FISHING_PULL then
 return
 end
 warn("[FishingClient]", ...)
+end
+
+local function debugTouch(...)
+	if not DEBUG_FISHING_TOUCH then
+		return
+	end
+	warn("[FishingTouch]", ...)
+end
+
+local function isFishingAreaPart(part)
+	if not part or not part:IsA("BasePart") then
+		return false
+	end
+	if CollectionService:HasTag(part, FishingConfig.Tags.Area) then
+		return true
+	end
+	if part:GetAttribute("IsFishingArea") == true then
+		return true
+	end
+	local lowered = string.lower(part.Name)
+	return lowered == "fishingarea" or string.find(lowered, "fishing_area", 1, true) ~= nil
+end
+
+local function disconnectTouchDebugConnections()
+	for _, connection in ipairs(touchDebugConnections) do
+		connection:Disconnect()
+	end
+	table.clear(touchDebugConnections)
+	activeTouchPairs = setmetatable({}, { __mode = "k" })
+end
+
+local function connectBodyPartTouchDebug(bodyPart)
+	if not bodyPart or not bodyPart:IsA("BasePart") then
+		return
+	end
+
+	table.insert(touchDebugConnections, bodyPart.Touched:Connect(function(other)
+		if not isFishingAreaPart(other) then
+			return
+		end
+		local touchedAreas = activeTouchPairs[bodyPart]
+		if not touchedAreas then
+			touchedAreas = setmetatable({}, { __mode = "k" })
+			activeTouchPairs[bodyPart] = touchedAreas
+		end
+		if touchedAreas[other] then
+			return
+		end
+		touchedAreas[other] = true
+		debugTouch("ENTER", bodyPart:GetFullName(), "->", other:GetFullName(), "CanTouch=", tostring(other.CanTouch), "CanCollide=", tostring(other.CanCollide), "CanQuery=", tostring(other.CanQuery))
+	end))
+
+	table.insert(touchDebugConnections, bodyPart.TouchEnded:Connect(function(other)
+		if not isFishingAreaPart(other) then
+			return
+		end
+		local touchedAreas = activeTouchPairs[bodyPart]
+		if touchedAreas and touchedAreas[other] then
+			touchedAreas[other] = nil
+			debugTouch("EXIT", bodyPart:GetFullName(), "->", other:GetFullName())
+		end
+	end))
+end
+
+local function wireCharacterTouchDebug(character)
+	disconnectTouchDebugConnections()
+	if not character then
+		return
+	end
+
+	for _, desc in ipairs(character:GetDescendants()) do
+		if desc:IsA("BasePart") then
+			connectBodyPartTouchDebug(desc)
+		end
+	end
+
+	table.insert(touchDebugConnections, character.DescendantAdded:Connect(function(desc)
+		if desc:IsA("BasePart") then
+			connectBodyPartTouchDebug(desc)
+		end
+	end))
 end
 
 local function isTextGuiObject(gui)
@@ -845,7 +930,9 @@ end
 end
 
 if not resolveFishingMiniGameGui() then
-warn("FishingMiniGame tag not found under PlayerGui")
+-- FishingMiniGame GUI may not be in PlayerGui yet at startup; the
+-- GetInstanceAddedSignal and DescendantAdded connections below will
+-- pick it up once it appears. No action needed here.
 end
 
 CollectionService:GetInstanceAddedSignal("FishingMiniGame"):Connect(function(instance)
@@ -994,11 +1081,18 @@ else
 targetPosition = clampToAreaSurface(area, targetPosition)
 end
 
-if (targetPosition - castOrigin).Magnitude > FishingConfig.MAX_CAST_DISTANCE then
 local toTarget = targetPosition - castOrigin
-local direction = toTarget.Magnitude > 0.001 and toTarget.Unit or fallbackDirection
-targetPosition = castOrigin + direction * FishingConfig.MAX_CAST_DISTANCE
-targetPosition = clampToAreaSurface(area, targetPosition)
+local horizontal = Vector3.new(toTarget.X, 0, toTarget.Z)
+if horizontal.Magnitude > FishingConfig.MAX_CAST_DISTANCE then
+	local fallbackHorizontal = Vector3.new(fallbackDirection.X, 0, fallbackDirection.Z)
+	local direction = horizontal.Magnitude > 0.001 and horizontal.Unit
+		or (fallbackHorizontal.Magnitude > 0.001 and fallbackHorizontal.Unit or Vector3.new(0, 0, -1))
+	targetPosition = Vector3.new(
+		castOrigin.X + direction.X * FishingConfig.MAX_CAST_DISTANCE,
+		targetPosition.Y,
+		castOrigin.Z + direction.Z * FishingConfig.MAX_CAST_DISTANCE
+	)
+	targetPosition = clampToAreaSurface(area, targetPosition)
 end
 
 waitingForBite = true
@@ -1095,6 +1189,7 @@ end
 end)
 
 localPlayer.CharacterRemoving:Connect(function()
+	disconnectTouchDebugConnections()
 clearLureVisuals()
 refreshHudVisibility()
 end)
@@ -1103,6 +1198,7 @@ local function wireCharacterHudUpdates(character)
 if not character then
 return
 end
+wireCharacterTouchDebug(character)
 character.ChildAdded:Connect(refreshHudVisibility)
 character.ChildRemoved:Connect(refreshHudVisibility)
 refreshHudVisibility()
@@ -1117,3 +1213,15 @@ wireCharacterHudUpdates(localPlayer.Character)
 else
 refreshHudVisibility()
 end
+-- Fishing area parts must have CanQuery = true so mouse.Hit raycasts land on them.
+-- CanCollide can be false (lets players swim through) without affecting clickability,
+-- but some Studio workflows also zero out CanQuery — this corrects that.
+local function ensureFishingAreaQueryable(part)
+	if part:IsA("BasePart") and not part.CanQuery then
+		part.CanQuery = true
+	end
+end
+for _, area in ipairs(CollectionService:GetTagged(FishingConfig.Tags.Area)) do
+	ensureFishingAreaQueryable(area)
+end
+CollectionService:GetInstanceAddedSignal(FishingConfig.Tags.Area):Connect(ensureFishingAreaQueryable)

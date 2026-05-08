@@ -91,6 +91,15 @@ local function inferCategoryByName(instanceName: string): string?
 		or string.find(lowered, "street")
 		or string.find(lowered, "sidewalk")
 		or string.find(lowered, "curb")
+		or string.find(lowered, "lane")
+		or string.find(lowered, "turn")
+		or string.find(lowered, "intersection")
+		or string.find(lowered, "junction")
+		or string.find(lowered, "roundabout")
+		or string.find(lowered, "tunnel")
+		or string.find(lowered, "bridge")
+		or string.find(lowered, "avenue")
+		or string.find(lowered, "boulevard")
 	then
 		return "Roads"
 	end
@@ -123,6 +132,11 @@ local function inferCategoryByName(instanceName: string): string?
 		or string.find(lowered, "nature")
 		or string.find(lowered, "bench")
 		or string.find(lowered, "lamp")
+		or string.find(lowered, "fish")
+		or string.find(lowered, "lake")
+		or string.find(lowered, "trailer")
+		or string.find(lowered, "forest")
+		or string.find(lowered, "rock")
 	then
 		return "Props"
 	end

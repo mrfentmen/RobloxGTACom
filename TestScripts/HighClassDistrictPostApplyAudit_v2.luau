@@ -76,6 +76,17 @@ local function inferCategoryByName(instanceName: string): string?
 		or string.find(lowered, "street")
 		or string.find(lowered, "sidewalk")
 		or string.find(lowered, "curb")
+		or string.find(lowered, "lane")
+		or string.find(lowered, "turn")
+		or string.find(lowered, "slip")
+		or string.find(lowered, "ramp")
+		or string.find(lowered, "intersection")
+		or string.find(lowered, "junction")
+		or string.find(lowered, "roundabout")
+		or string.find(lowered, "tunnel")
+		or string.find(lowered, "bridge")
+		or string.find(lowered, "avenue")
+		or string.find(lowered, "boulevard")
 	then
 		return "Roads"
 	end
@@ -89,6 +100,9 @@ local function inferCategoryByName(instanceName: string): string?
 	end
 
 	if string.find(lowered, "building")
+		or string.find(lowered, "house")
+		or string.find(lowered, "mansion")
+		or string.find(lowered, "mansoin")
 		or string.find(lowered, "hospital")
 		or string.find(lowered, "apartment")
 		or string.find(lowered, "club")
@@ -107,6 +121,10 @@ local function inferCategoryByName(instanceName: string): string?
 		or string.find(lowered, "nature")
 		or string.find(lowered, "bench")
 		or string.find(lowered, "lamp")
+		or string.find(lowered, "statue")
+		or string.find(lowered, "union")
+		or string.find(lowered, "beach")
+		or string.find(lowered, "yacht")
 	then
 		return "Props"
 	end
@@ -229,6 +247,28 @@ local function auditAndOptionallyFix()
 	local moved = 0
 	local unknown = 0
 
+	local function evaluateAndMaybeFix(instance: Instance, categoryFolder: Folder, chunkFolder: Folder)
+		checked += 1
+		local inferred = inferCategoryByName(instance.Name)
+		if inferred == nil then
+			unknown += 1
+			print(string.format("[AMBIGUOUS] %s has ambiguous name for category inference", instance:GetFullName()))
+			return
+		end
+
+		if inferred ~= categoryFolder.Name then
+			suspicious += 1
+			print(string.format("[AUDIT] %s appears in %s but looks like %s", instance:GetFullName(), categoryFolder.Name, inferred))
+
+			if CONFIG.AUTO_FIX then
+				local target = ensureCategoryFolder(chunkFolder, inferred)
+				instance.Parent = target
+				moved += 1
+				print(string.format("[FIX] moved to %s", target:GetFullName()))
+			end
+		end
+	end
+
 	for _, maybeChunk in ipairs(district:GetChildren()) do
 		if isChunkFolder(maybeChunk) then
 			chunks += 1
@@ -236,20 +276,11 @@ local function auditAndOptionallyFix()
 			for _, categoryFolder in ipairs(maybeChunk:GetChildren()) do
 				if categoryFolder:IsA("Folder") and CATEGORIES[categoryFolder.Name] then
 					for _, child in ipairs(categoryFolder:GetChildren()) do
-						checked += 1
-						local inferred = inferCategoryByName(child.Name)
-						if inferred == nil then
-							unknown += 1
-							print(string.format("[AMBIGUOUS] %s has ambiguous name for category inference", child:GetFullName()))
-						elseif inferred ~= categoryFolder.Name then
-							suspicious += 1
-							print(string.format("[AUDIT] %s appears in %s but looks like %s", child:GetFullName(), categoryFolder.Name, inferred))
+						evaluateAndMaybeFix(child, categoryFolder, maybeChunk)
 
-							if CONFIG.AUTO_FIX then
-								local target = ensureCategoryFolder(maybeChunk, inferred)
-								child.Parent = target
-								moved += 1
-								print(string.format("[FIX] moved to %s", target:GetFullName()))
+						if child:IsA("Folder") then
+							for _, nested in ipairs(child:GetChildren()) do
+								evaluateAndMaybeFix(nested, categoryFolder, maybeChunk)
 							end
 						end
 					end

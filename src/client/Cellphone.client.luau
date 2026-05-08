@@ -117,6 +117,31 @@ local function setGuiVisible(instance, visible)
 	end
 end
 
+local function getPhoneModelFrames()
+	local results = {}
+	local seen = {}
+
+	local function addModel(instance)
+		if not instance or seen[instance] then
+			return
+		end
+		if instance:IsA("GuiObject") and (not phoneRootFrame or instance:IsDescendantOf(phoneRootFrame)) then
+			seen[instance] = true
+			table.insert(results, instance)
+		end
+	end
+
+	addModel(phoneModelFrame)
+	if phoneRootFrame then
+		addModel(phoneRootFrame:FindFirstChild("PhoneModel"))
+	end
+	for _, tagged in ipairs(CollectionService:GetTagged("PhoneModel")) do
+		addModel(tagged)
+	end
+
+	return results
+end
+
 local function isAnyTaggedUiVisible(tagName)
 	for _, tagged in ipairs(CollectionService:GetTagged(tagName)) do
 		if tagged:IsDescendantOf(playerGui) then
@@ -262,8 +287,8 @@ local function applyPhoneVisualState(snapshot)
 		if candidate and candidate:IsA("GuiObject") then phoneRootFrame = candidate end
 	end
 	if not phoneModelFrame and phoneRootFrame then
-		local candidate = phoneRootFrame:FindFirstChild("PhoneModel")
-		if candidate and candidate:IsA("GuiObject") then phoneModelFrame = candidate end
+		local modelFrames = getPhoneModelFrames()
+		phoneModelFrame = modelFrames[1]
 	end
 	if not phoneAppGrid and phoneModelFrame then
 		local candidate = phoneModelFrame:FindFirstChild("Frame")
@@ -280,10 +305,16 @@ local function applyPhoneVisualState(snapshot)
 	local uiEnabled      = isOpen or isIncomingRinging == true
 	local showPhoneModel = isOpen
 	local targetPanelName = getActivePanelName(snapshot.activeApp)
+	local phoneModelFrames = getPhoneModelFrames()
+	if not phoneModelFrame then
+		phoneModelFrame = phoneModelFrames[1]
+	end
 
 	phoneGui.Enabled = uiEnabled
 	setGuiObjectVisible(phoneRootFrame,  uiEnabled)
-	setGuiObjectVisible(phoneModelFrame, showPhoneModel)
+	for _, frame in ipairs(phoneModelFrames) do
+		setGuiObjectVisible(frame, showPhoneModel)
+	end
 	setGuiObjectVisible(phoneAppGrid,    showPhoneModel)
 
 	if not uiEnabled then return end

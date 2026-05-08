@@ -567,6 +567,17 @@ local function setupLevelsGuiFlow(levelsGui)
 		return math.clamp((math.max(1, level) - 1) / math.max(1, maxLevel - 1), 0, 1)
 	end
 
+	local function extractGoalRange(goalName)
+		if typeof(goalName) ~= "string" then return nil, nil end
+		local token = string.match(goalName, "^ProgressionGoal(.+)$")
+		if not token then return nil, nil end
+		local s, e = string.match(token, "^(%d+)%-(%d+)$")
+		if s and e then return tonumber(s), tonumber(e) end
+		local single = tonumber(token)
+		if single then return single, single end
+		return nil, nil
+	end
+
 	local function getVisualRatioForMilestone(level)
 		if not progressionBg or not progressionBg:IsA("GuiObject") then
 			return nil
@@ -599,17 +610,6 @@ local function setupLevelsGuiFlow(levelsGui)
 		local parsedLevel = math.max(1, math.floor(tonumber(level) or 1))
 		local visualRatio = getVisualRatioForMilestone(parsedLevel)
 		return visualRatio or getTrackRatioForLevel(parsedLevel)
-	end
-
-	local function extractGoalRange(goalName)
-		if typeof(goalName) ~= "string" then return nil, nil end
-		local token = string.match(goalName, "^ProgressionGoal(.+)$")
-		if not token then return nil, nil end
-		local s, e = string.match(token, "^(%d+)%-(%d+)$")
-		if s and e then return tonumber(s), tonumber(e) end
-		local single = tonumber(token)
-		if single then return single, single end
-		return nil, nil
 	end
 
 	local function getCurrentLevel(snapshot, jobId)
