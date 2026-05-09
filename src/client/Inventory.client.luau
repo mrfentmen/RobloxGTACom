@@ -488,8 +488,9 @@ local function applyItemVisuals(root, itemId, ratio, durability)
 	if liveImage and (liveImage:IsA("ImageLabel") or liveImage:IsA("ImageButton")) then
 		if imageId ~= "" then
 			liveImage.Image = imageId
+			liveImage.ImageTransparency = 0
+			liveImage.Visible = true
 		end
-		liveImage.Visible = true
 	end
 
 	if durability <= 0 then

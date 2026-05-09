@@ -562,6 +562,15 @@ local function setupLevelsGuiFlow(levelsGui)
 		return getNearestMilestone(getRequiredLevelForRange(startRange, endRange))
 	end
 
+	local function isConfiguredMilestone(level)
+		for _, milestone in ipairs(milestoneLevels) do
+			if milestone == level then
+				return true
+			end
+		end
+		return false
+	end
+
 	local function getTrackRatioForLevel(level)
 		local maxLevel = math.max(1, JobConfig.MAX_LEVEL or 40)
 		return math.clamp((math.max(1, level) - 1) / math.max(1, maxLevel - 1), 0, 1)
@@ -576,6 +585,57 @@ local function setupLevelsGuiFlow(levelsGui)
 		local single = tonumber(token)
 		if single then return single, single end
 		return nil, nil
+	end
+
+	local function getValidGoalData(goalName)
+		local startRange, endRange = extractGoalRange(goalName)
+		if not startRange then
+			return nil, nil, nil
+		end
+		-- Ignore any goal before the first milestone notch (e.g. 0-4).
+		if startRange < milestoneLevels[1] then
+			return nil, nil, nil
+		end
+		local milestone = getMilestoneForRange(startRange, endRange)
+		if not isConfiguredMilestone(milestone) then
+			return nil, nil, nil
+		end
+		return startRange, endRange, milestone
+	end
+
+	local function layoutMilestoneGoals()
+		if not progressionBg then return end
+		local goalsByMilestone = {}
+		for _, child in ipairs(progressionBg:GetChildren()) do
+			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
+				local _, _, milestone = getValidGoalData(child.Name)
+				if milestone and not goalsByMilestone[milestone] then
+					goalsByMilestone[milestone] = child
+					child.Visible = true
+				else
+					child.Visible = false
+				end
+			end
+		end
+
+		local orderedGoals = {}
+		for _, milestone in ipairs(milestoneLevels) do
+			local goal = goalsByMilestone[milestone]
+			if goal then
+				table.insert(orderedGoals, goal)
+			end
+		end
+
+		local count = #orderedGoals
+		if count == 0 then
+			return
+		end
+
+		for index, goal in ipairs(orderedGoals) do
+			local ratio = (count == 1) and 0 or ((index - 1) / (count - 1))
+			goal.AnchorPoint = Vector2.new(0.5, 0.5)
+			goal.Position = UDim2.new(ratio, 0, 0.5, 0)
+		end
 	end
 
 	local function getVisualRatioForMilestone(level)
@@ -593,9 +653,8 @@ local function setupLevelsGuiFlow(levelsGui)
 		end
 		for _, child in ipairs(progressionBg:GetChildren()) do
 			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
-				local startRange, endRange = extractGoalRange(child.Name)
-				if startRange then
-					local milestone = getMilestoneForRange(startRange, endRange)
+				local _, _, milestone = getValidGoalData(child.Name)
+				if milestone then
 					if milestone == targetLevel then
 						local centerX = (child.AbsolutePosition.X + child.AbsoluteSize.X * 0.5) - absPos.X
 						return math.clamp(centerX / absSize.X, 0, 1)
@@ -625,7 +684,7 @@ local function setupLevelsGuiFlow(levelsGui)
 		local level = getCurrentLevel(snapshot, selectedJobId)
 		for _, child in ipairs(progressionBg:GetChildren()) do
 			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
-				local startRange, endRange = extractGoalRange(child.Name)
+				local startRange, endRange = getValidGoalData(child.Name)
 				if startRange then
 					local met = level >= endRange
 					local unmetIcon = child:FindFirstChild("ProgressionGoalUnmet")
@@ -821,13 +880,13 @@ local function setupLevelsGuiFlow(levelsGui)
 		local bestDist = math.huge
 		for _, child in ipairs(progressionBg:GetChildren()) do
 			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
-				local startRange, endRange = extractGoalRange(child.Name)
+				local startRange, endRange, milestone = getValidGoalData(child.Name)
 				if startRange then
 					local dotX = child.AbsolutePosition.X + child.AbsoluteSize.X * 0.5
 					local dist = math.abs(pointerX - dotX)
 					if dist < bestDist then
 						bestDist = dist
-						bestLevel = getMilestoneForRange(startRange, endRange)
+						bestLevel = milestone
 					end
 				end
 			end
@@ -853,6 +912,7 @@ local function setupLevelsGuiFlow(levelsGui)
 
 	levelsGuiRefreshers[levelsGui] = applyLevels
 	applyLevels(currentJobSnapshot)
+	layoutMilestoneGoals()
 	ensureMilestoneThumb()
 
 	local function bindRowToProgression(rowName)
@@ -966,14 +1026,14 @@ local function setupLevelsGuiFlow(levelsGui)
 
 		for _, child in ipairs(progressionBg:GetChildren()) do
 			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
-				local startRange, endRange = extractGoalRange(child.Name)
+				local startRange, endRange, milestone = getValidGoalData(child.Name)
 				if startRange then
 					local capturedStart, capturedEnd = startRange, endRange
+					local capturedMilestone = milestone
 					connectButton(child, function()
 						if not selectedJobId then return end
-						local milestone = getMilestoneForRange(capturedStart, capturedEnd)
-						setSelectedMilestone(milestone, false)
-						updateGoalDetails(currentJobSnapshot, capturedStart, capturedEnd, milestone)
+						setSelectedMilestone(capturedMilestone, false)
+						updateGoalDetails(currentJobSnapshot, capturedStart, capturedEnd, capturedMilestone)
 					end)
 				end
 			end

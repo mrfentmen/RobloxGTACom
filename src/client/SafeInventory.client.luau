@@ -238,6 +238,7 @@ local function createItemEntry(parent, template, itemId, amount, actionName)
 		end
 		if itemImageId ~= "" then
 			itemImage.Image = itemImageId
+			itemImage.ImageTransparency = 0
 			itemImage.ImageColor3 = Color3.fromRGB(255, 255, 255)
 		else
 			itemImage.ImageColor3 = InventoryConfig.getDropColor(itemId)

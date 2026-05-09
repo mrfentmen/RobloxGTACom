@@ -11,6 +11,7 @@ local JobConfig = require(ReplicatedStorage.Shared.JobConfig)
 local JobRemotes = require(ReplicatedStorage.Shared.JobRemotes)
 
 local localPlayer = Players.LocalPlayer
+local FPS_HUD_ATTRIBUTE_NAME = "EnableTempPerfHud"
 
 if not RunService:IsStudio() and not AdminConfig.isAdmin(localPlayer.UserId) then
 	return
@@ -187,6 +188,7 @@ end)
 createLabel(generalPage, "Target Player", 6)
 local targetBox = createTextBox(generalPage, "me", 10, 28, 400)
 targetBox.Text = "me"
+local fpsDebugButton = createButton(generalPage, "FPS HUD: ON", 415, 28, 85, themeColor(47, 155, 91))
 
 createLabel(generalPage, "Spawn Item", 68)
 local itemBox = createTextBox(generalPage, "item id", 10, 90, 250)
@@ -316,6 +318,25 @@ local function sendMoneyAction(payload)
 	moneyActionRemote:FireServer(payload)
 	statusLabel.Text = "Sent: " .. payload.action
 end
+
+local function isFpsHudEnabled()
+	return workspace:GetAttribute(FPS_HUD_ATTRIBUTE_NAME) ~= false
+end
+
+local function refreshFpsHudButton()
+	local enabled = isFpsHudEnabled()
+	fpsDebugButton.Text = enabled and "FPS HUD: ON" or "FPS HUD: OFF"
+	fpsDebugButton.BackgroundColor3 = enabled and themeColor(47, 155, 91) or themeColor(170, 58, 58)
+end
+
+refreshFpsHudButton()
+workspace:GetAttributeChangedSignal(FPS_HUD_ATTRIBUTE_NAME):Connect(refreshFpsHudButton)
+
+fpsDebugButton.MouseButton1Click:Connect(function()
+	local enabled = not isFpsHudEnabled()
+	workspace:SetAttribute(FPS_HUD_ATTRIBUTE_NAME, enabled)
+	statusLabel.Text = enabled and "Temp FPS HUD opened" or "Temp FPS HUD closed"
+end)
 
 spawnItemButton.MouseButton1Click:Connect(function()
 	local itemId = string.lower(itemBox.Text)

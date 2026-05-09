@@ -606,6 +606,14 @@ local function getAreaType(areaPart)
 return FishingConfig.normalizeAreaType(areaPart:GetAttribute("FishingAreaType"))
 end
 
+local function horizontalDistanceToArea(areaPart, worldPosition)
+	local localPoint = areaPart.CFrame:PointToObjectSpace(worldPosition)
+	local half = areaPart.Size * 0.5
+	local dx = math.max(0, math.abs(localPoint.X) - half.X)
+	local dz = math.max(0, math.abs(localPoint.Z) - half.Z)
+	return math.sqrt((dx * dx) + (dz * dz))
+end
+
 local function nearestValidArea()
 local root = getRoot()
 if not root then
@@ -616,7 +624,7 @@ local best = nil
 local bestDistance = math.huge
 for _, item in ipairs(CollectionService:GetTagged(FishingConfig.Tags.Area)) do
 if item:IsA("BasePart") then
-local distance = (item.Position - root.Position).Magnitude
+local distance = horizontalDistanceToArea(item, root.Position)
 if distance <= FishingConfig.START_DISTANCE and distance < bestDistance then
 local areaType = getAreaType(item)
 if fishingLevel >= FishingConfig.getAreaUnlockLevel(areaType) then

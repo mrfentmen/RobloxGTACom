@@ -22,6 +22,90 @@ local playerOwnedHome  = {}   -- userId   -> home instance
 local playerSavedData  = {}   -- userId   -> {tier, safeSnapshot} | false
 local claimConnections = {}   -- home     -> RBXScriptConnection
 
+local function normalizeDistrict(value)
+	if typeof(value) ~= "string" then
+		return nil
+	end
+	local token = string.lower(value)
+	if token == "low" or token == "lowclass" or token == "low_class" then
+		return "low"
+	end
+	if token == "middle" or token == "mid" or token == "midclass" or token == "mid_class" then
+		return "middle"
+	end
+	if token == "high" or token == "highclass" or token == "high_class" then
+		return "high"
+	end
+	return nil
+end
+
+local function getHomeDistrict(home)
+	return normalizeDistrict(home:GetAttribute("BurglaryAreaType"))
+		or normalizeDistrict(home:GetAttribute("District"))
+		or normalizeDistrict(home:GetAttribute("AreaType"))
+		or normalizeDistrict(home:GetAttribute("PropertyTier"))
+		or "low"
+end
+
+local function isHomeDoorCandidate(descendant)
+	if not descendant:IsA("BasePart") then
+		return false
+	end
+	if CollectionService:HasTag(descendant, BurglaryConfig.Tags.Door)
+		or CollectionService:HasTag(descendant, BurglaryConfig.Tags.TestDoor)
+		or descendant:GetAttribute("IsBurglaryDoor") == true
+		or descendant:GetAttribute("IsHomeDoor") == true then
+		return true
+	end
+
+	local name = string.lower(descendant.Name)
+	if string.find(name, "door", 1, true)
+		and not string.find(name, "doormat", 1, true)
+		and not string.find(name, "doorbell", 1, true)
+		and descendant.Size.Y >= 3 then
+		return true
+	end
+
+	return false
+end
+
+local function shouldSyncOwnershipToDescendant(descendant)
+	if CollectionService:HasTag(descendant, BurglaryConfig.Tags.TestDoor)
+		or CollectionService:HasTag(descendant, BurglaryConfig.Tags.TestSafe) then
+		return false
+	end
+	return CollectionService:HasTag(descendant, BurglaryConfig.Tags.Door)
+		or CollectionService:HasTag(descendant, BurglaryConfig.Tags.Safe)
+		or CollectionService:HasTag(descendant, BurglaryConfig.Tags.Register)
+		or descendant:GetAttribute("IsBurglaryDoor") == true
+end
+
+local function configureHomeForBurglary(home)
+	local district = getHomeDistrict(home)
+	home:SetAttribute("IsRobbableHome", true)
+	home:SetAttribute("HomeDistrict", district)
+	home:SetAttribute("BurglaryAreaType", district)
+	home:SetAttribute("RequirePurchaseForOwnership", true)
+
+	for _, descendant in ipairs(home:GetDescendants()) do
+		descendant:SetAttribute("HomeDistrict", district)
+		if descendant:GetAttribute("BurglaryAreaType") == nil then
+			descendant:SetAttribute("BurglaryAreaType", district)
+		end
+
+		if isHomeDoorCandidate(descendant) then
+			descendant:SetAttribute("IsBurglaryDoor", true)
+			descendant:SetAttribute("RequirePurchaseForOwnership", true)
+			descendant:SetAttribute("IsHomeDoor", true)
+			if descendant:IsA("BasePart") then
+				-- Keep doors physically blocking by default; owner/open-door scripts can still open them.
+				descendant.CanCollide = true
+				descendant.CanQuery = true
+			end
+		end
+	end
+end
+
 -- Helpers
 
 local function getHomeId(home)
@@ -55,15 +139,10 @@ local function clearOwnership(home)
 	home:SetAttribute("OwnerUserId", 0)
 	home:SetAttribute("OwnerName",   "")
 	for _, d in ipairs(home:GetDescendants()) do
-		if not CollectionService:HasTag(d, BurglaryConfig.Tags.TestDoor)
-		and not CollectionService:HasTag(d, BurglaryConfig.Tags.TestSafe) then
-			if CollectionService:HasTag(d, BurglaryConfig.Tags.Door)
-			or CollectionService:HasTag(d, BurglaryConfig.Tags.Safe)
-			or CollectionService:HasTag(d, BurglaryConfig.Tags.Register) then
-				d:SetAttribute("owner",       0)
-				d:SetAttribute("OwnerUserId", 0)
-				d:SetAttribute("OwnerName",   "")
-			end
+		if shouldSyncOwnershipToDescendant(d) then
+			d:SetAttribute("owner",       0)
+			d:SetAttribute("OwnerUserId", 0)
+			d:SetAttribute("OwnerName",   "")
 		end
 	end
 end
@@ -73,15 +152,10 @@ local function applyOwnership(home, userId, userName)
 	home:SetAttribute("OwnerUserId", userId)
 	home:SetAttribute("OwnerName",   userName or "")
 	for _, d in ipairs(home:GetDescendants()) do
-		if not CollectionService:HasTag(d, BurglaryConfig.Tags.TestDoor)
-		and not CollectionService:HasTag(d, BurglaryConfig.Tags.TestSafe) then
-			if CollectionService:HasTag(d, BurglaryConfig.Tags.Door)
-			or CollectionService:HasTag(d, BurglaryConfig.Tags.Safe)
-			or CollectionService:HasTag(d, BurglaryConfig.Tags.Register) then
-				d:SetAttribute("owner",       userId)
-				d:SetAttribute("OwnerUserId", userId)
-				d:SetAttribute("OwnerName",   userName or "")
-			end
+		if shouldSyncOwnershipToDescendant(d) then
+			d:SetAttribute("owner",       userId)
+			d:SetAttribute("OwnerUserId", userId)
+			d:SetAttribute("OwnerName",   userName or "")
 		end
 	end
 end
@@ -305,6 +379,7 @@ function PropertyOwnershipService.Init()
 	-- Run before BurglaryService so owner attributes are set first
 	for _, home in ipairs(CollectionService:GetTagged(MARKET_TAG)) do
 		task.spawn(function()
+			configureHomeForBurglary(home)
 			local homeId      = getHomeId(home)
 			local ownerUserId = loadPropOwnership(homeId)  -- yields
 			if ownerUserId then
@@ -322,6 +397,7 @@ function PropertyOwnershipService.Init()
 
 	CollectionService:GetInstanceAddedSignal(MARKET_TAG):Connect(function(home)
 		task.spawn(function()
+			configureHomeForBurglary(home)
 			local homeId      = getHomeId(home)
 			local ownerUserId = loadPropOwnership(homeId)  -- yields
 			if ownerUserId then

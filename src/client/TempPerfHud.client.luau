@@ -13,10 +13,6 @@ if SHOW_IN_STUDIO_ONLY and not RunService:IsStudio() then
 	return
 end
 
-if workspace:GetAttribute(HUD_ATTRIBUTE_NAME) == false then
-	return
-end
-
 local playerGui = localPlayer:WaitForChild("PlayerGui")
 
 local gui = Instance.new("ScreenGui")
@@ -24,7 +20,12 @@ gui.Name = "TempPerfHud"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = false
 gui.DisplayOrder = 9999
+gui.Enabled = workspace:GetAttribute(HUD_ATTRIBUTE_NAME) ~= false
 gui.Parent = playerGui
+
+workspace:GetAttributeChangedSignal(HUD_ATTRIBUTE_NAME):Connect(function()
+	gui.Enabled = workspace:GetAttribute(HUD_ATTRIBUTE_NAME) ~= false
+end)
 
 local panel = Instance.new("Frame")
 panel.Name = "Panel"

@@ -236,15 +236,26 @@ local function isWithinAreaHorizontal(areaPart, position)
 	return math.abs(localPoint.X) <= halfSize.X and math.abs(localPoint.Z) <= halfSize.Z
 end
 
-local function findNearestFishingArea(rootPosition)
+local function horizontalDistanceToArea(areaPart, worldPosition)
+	local localPoint = areaPart.CFrame:PointToObjectSpace(worldPosition)
+	local halfSize = areaPart.Size * 0.5
+	local dx = math.max(0, math.abs(localPoint.X) - halfSize.X)
+	local dz = math.max(0, math.abs(localPoint.Z) - halfSize.Z)
+	return math.sqrt((dx * dx) + (dz * dz))
+end
+
+local function findNearestFishingArea(rootPosition, fishingLevel)
 	local best = nil
 	local bestDistance = math.huge
 	for _, instance in ipairs(CollectionService:GetTagged(FishingConfig.Tags.Area)) do
 		if instance:IsA("BasePart") then
-			local distance = (instance.Position - rootPosition).Magnitude
+			local areaType = getAreaType(instance)
+			if fishingLevel >= FishingConfig.getAreaUnlockLevel(areaType) then
+			local distance = horizontalDistanceToArea(instance, rootPosition)
 			if distance <= FishingConfig.START_DISTANCE and distance < bestDistance then
 				best = instance
 				bestDistance = distance
+			end
 			end
 		end
 	end
@@ -354,15 +365,12 @@ local function validateCast(player, payload)
 		return false, "Rod level locked"
 	end
 
-	local areaPart = findNearestFishingArea(root.Position)
+	local areaPart = findNearestFishingArea(root.Position, fishingLevel)
 	if not areaPart then
 		return false, "Move closer to a fishing area"
 	end
 
 	local areaType = getAreaType(areaPart)
-	if fishingLevel < FishingConfig.getAreaUnlockLevel(areaType) then
-		return false, "Area is level locked"
-	end
 
 	local targetPosition = payload.targetPosition
 	if typeof(targetPosition) ~= "Vector3" then
@@ -376,7 +384,7 @@ local function validateCast(player, payload)
 	end
 
 	if not isWithinAreaHorizontal(areaPart, targetPosition) then
-		return false, "Cast inside the fishing area"
+		return false, "Cast inside a fishing area"
 	end
 
 	return true, nil, rodTool, rodItemId, areaType
