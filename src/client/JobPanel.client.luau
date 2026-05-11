@@ -551,11 +551,11 @@ local function setupLevelsGuiFlow(levelsGui)
 		return startRange, endRange
 	end
 
-	local function getRequiredLevelForRange(_, endRange)
-		if endRange >= 40 then
-			return 40
+	local function getRequiredLevelForRange(startRange, endRange)
+		if typeof(startRange) == "number" and startRange >= 5 then
+			return math.floor(startRange)
 		end
-		return math.max(1, endRange + 1)
+		return math.max(5, endRange + 1)
 	end
 
 	local function getMilestoneForRange(startRange, endRange)
@@ -603,8 +603,90 @@ local function setupLevelsGuiFlow(levelsGui)
 		return startRange, endRange, milestone
 	end
 
+	local function ensureFirstMilestoneGoal()
+		if not progressionBg then
+			return
+		end
+
+		local hasLevelFiveGoal = false
+		local templateGoal = nil
+		for _, child in ipairs(progressionBg:GetChildren()) do
+			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
+				if not templateGoal then
+					templateGoal = child
+				end
+				local _, _, milestone = getValidGoalData(child.Name)
+				if milestone == 5 then
+					hasLevelFiveGoal = true
+					break
+				end
+			end
+		end
+
+		if hasLevelFiveGoal or not templateGoal then
+			return
+		end
+
+		local clonedGoal = templateGoal:Clone()
+		clonedGoal.Name = "ProgressionGoal5-9"
+		clonedGoal.Visible = true
+
+		local unmetIcon = clonedGoal:FindFirstChild("ProgressionGoalUnmet")
+		local metIcon = clonedGoal:FindFirstChild("ProgressionGoalmet")
+		if unmetIcon and unmetIcon:IsA("GuiObject") then
+			unmetIcon.Visible = true
+		end
+		if metIcon and metIcon:IsA("GuiObject") then
+			metIcon.Visible = false
+		end
+
+		clonedGoal.Parent = progressionBg
+	end
+
+	local function ensureFinalMilestoneGoal()
+		if not progressionBg then
+			return
+		end
+
+		local hasLevelFortyGoal = false
+		local templateGoal = progressionBg:FindFirstChild("ProgressionGoal35-40")
+		for _, child in ipairs(progressionBg:GetChildren()) do
+			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
+				if not templateGoal then
+					templateGoal = child
+				end
+				local _, _, milestone = getValidGoalData(child.Name)
+				if milestone == 40 then
+					hasLevelFortyGoal = true
+					break
+				end
+			end
+		end
+
+		if hasLevelFortyGoal or not templateGoal then
+			return
+		end
+
+		local clonedGoal = templateGoal:Clone()
+		clonedGoal.Name = "ProgressionGoal40"
+		clonedGoal.Visible = true
+
+		local unmetIcon = clonedGoal:FindFirstChild("ProgressionGoalUnmet")
+		local metIcon = clonedGoal:FindFirstChild("ProgressionGoalmet")
+		if unmetIcon and unmetIcon:IsA("GuiObject") then
+			unmetIcon.Visible = true
+		end
+		if metIcon and metIcon:IsA("GuiObject") then
+			metIcon.Visible = false
+		end
+
+		clonedGoal.Parent = progressionBg
+	end
+
 	local function layoutMilestoneGoals()
 		if not progressionBg then return end
+		ensureFirstMilestoneGoal()
+		ensureFinalMilestoneGoal()
 		local goalsByMilestone = {}
 		for _, child in ipairs(progressionBg:GetChildren()) do
 			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
@@ -686,7 +768,8 @@ local function setupLevelsGuiFlow(levelsGui)
 			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
 				local startRange, endRange = getValidGoalData(child.Name)
 				if startRange then
-					local met = level >= endRange
+					local requiredLevel = getRequiredLevelForRange(startRange, endRange)
+					local met = level >= requiredLevel
 					local unmetIcon = child:FindFirstChild("ProgressionGoalUnmet")
 					local metIcon   = child:FindFirstChild("ProgressionGoalmet")
 					if unmetIcon and unmetIcon:IsA("GuiObject") then unmetIcon.Visible = not met end

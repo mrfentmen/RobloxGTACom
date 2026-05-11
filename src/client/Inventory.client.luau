@@ -87,6 +87,7 @@ local selectedItemAmount = 0
 local itemsBlocker = nil
 local cachedToolImagesByItemId = {}
 local renderVehicles = nil
+local resolveImageId
 
 local MAX_EQUIPPED_TOOL_SLOTS = 4
 
@@ -199,6 +200,24 @@ local function getToolImageForItem(itemId)
 	return ""
 end
 
+local function getFishTemplateImage(itemId)
+	if InventoryConfig.getCategory(itemId) ~= "fish" then
+		return ""
+	end
+
+	local inventoryResources = ReplicatedStorage:FindFirstChild("InventoryResources")
+	if not inventoryResources then
+		return ""
+	end
+
+	local fishTemplate = inventoryResources:FindFirstChild("FishTemplate", true)
+	if not fishTemplate then
+		return ""
+	end
+
+	return resolveImageId(fishTemplate)
+end
+
 local function getLiveToolDurability(itemId)
 	local function readFromContainer(container)
 		if not container then
@@ -281,6 +300,153 @@ local function findAnyDescendantByNames(root, names)
 	end
 
 	return nil
+end
+
+local function findFirstImageGuiObject(root)
+	if not root then
+		return nil
+	end
+
+	if root:IsA("ImageLabel") or root:IsA("ImageButton") then
+		return root
+	end
+
+	for _, descendant in ipairs(root:GetDescendants()) do
+		if descendant:IsA("ImageLabel") or descendant:IsA("ImageButton") then
+			return descendant
+		end
+	end
+
+	return nil
+end
+
+local function normalizeAssetId(raw)
+	if typeof(raw) ~= "string" then
+		return ""
+	end
+	if raw == "" then
+		return ""
+	end
+	if string.find(raw, "rbxassetid://", 1, true) == 1 then
+		return raw
+	end
+	if tonumber(raw) ~= nil then
+		return "rbxassetid://" .. raw
+	end
+	return raw
+end
+
+resolveImageId = function(instance)
+	if not instance then
+		return ""
+	end
+
+	if instance:IsA("Tool") and typeof(instance.TextureId) == "string" and instance.TextureId ~= "" then
+		return normalizeAssetId(instance.TextureId)
+	end
+
+	if (instance:IsA("ImageLabel") or instance:IsA("ImageButton")) and typeof(instance.Image) == "string" and instance.Image ~= "" then
+		return normalizeAssetId(instance.Image)
+	end
+
+	for _, descendant in ipairs(instance:GetDescendants()) do
+		if descendant:IsA("Decal") or descendant:IsA("Texture") then
+			if typeof(descendant.Texture) == "string" and descendant.Texture ~= "" then
+				return normalizeAssetId(descendant.Texture)
+			end
+		elseif descendant:IsA("SpecialMesh") then
+			if typeof(descendant.TextureId) == "string" and descendant.TextureId ~= "" then
+				return normalizeAssetId(descendant.TextureId)
+			end
+		elseif descendant:IsA("ImageLabel") or descendant:IsA("ImageButton") then
+			if typeof(descendant.Image) == "string" and descendant.Image ~= "" then
+				return normalizeAssetId(descendant.Image)
+			end
+		end
+	end
+
+	return ""
+end
+
+local function buildFallbackItemTemplate()
+	local row = Instance.new("Frame")
+	row.Name = "Item"
+	row.BackgroundColor3 = Color3.fromRGB(28, 31, 38)
+	row.BorderSizePixel = 0
+	row.Size = UDim2.new(1, 0, 0, 72)
+	row.ClipsDescendants = true
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 10)
+	corner.Parent = row
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(62, 68, 82)
+	stroke.Thickness = 1
+	stroke.Transparency = 0.15
+	stroke.Parent = row
+
+	local image = Instance.new("ImageLabel")
+	image.Name = "ItemImage"
+	image.BackgroundTransparency = 1
+	image.Position = UDim2.new(0, 8, 0, 8)
+	image.Size = UDim2.new(0, 56, 0, 56)
+	image.ScaleType = Enum.ScaleType.Fit
+	image.ImageTransparency = 0
+	image.Parent = row
+
+	local nameLabel = Instance.new("TextLabel")
+	nameLabel.Name = "ItemName"
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.Position = UDim2.new(0, 72, 0, 10)
+	nameLabel.Size = UDim2.new(1, -160, 0, 24)
+	nameLabel.Font = Enum.Font.GothamSemibold
+	nameLabel.TextColor3 = Color3.fromRGB(245, 247, 250)
+	nameLabel.TextSize = 18
+	nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+	nameLabel.Text = "Item"
+	nameLabel.Parent = row
+
+	local amountLabel = Instance.new("TextLabel")
+	amountLabel.Name = "Amount"
+	amountLabel.BackgroundTransparency = 1
+	amountLabel.Position = UDim2.new(0, 72, 0, 36)
+	amountLabel.Size = UDim2.new(0, 120, 0, 18)
+	amountLabel.Font = Enum.Font.Gotham
+	amountLabel.TextColor3 = Color3.fromRGB(180, 186, 198)
+	amountLabel.TextSize = 14
+	amountLabel.TextXAlignment = Enum.TextXAlignment.Left
+	amountLabel.Text = "x1"
+	amountLabel.Parent = row
+
+	local durability = Instance.new("Frame")
+	durability.Name = "Durability"
+	durability.BackgroundTransparency = 1
+	durability.Position = UDim2.new(1, -72, 0, 14)
+	durability.Size = UDim2.new(0, 56, 0, 10)
+	durability.Parent = row
+
+	local fill = Instance.new("Frame")
+	fill.Name = "Fill"
+	fill.BackgroundColor3 = Color3.fromRGB(92, 208, 120)
+	fill.BorderSizePixel = 0
+	fill.Size = UDim2.fromScale(1, 1)
+	fill.Parent = durability
+
+	local fillCorner = Instance.new("UICorner")
+	fillCorner.CornerRadius = UDim.new(1, 0)
+	fillCorner.Parent = fill
+
+	local deadImage = Instance.new("Frame")
+	deadImage.Name = "deadItem"
+	deadImage.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+	deadImage.BackgroundTransparency = 0.45
+	deadImage.BorderSizePixel = 0
+	deadImage.Size = UDim2.fromScale(1, 1)
+	deadImage.Visible = false
+	deadImage.Parent = row
+
+	return row
 end
 
 local function toTitleCase(raw)
@@ -473,17 +639,39 @@ local function applyItemVisuals(root, itemId, ratio, durability)
 	end
 
 	local imageRoot = findAnyDescendantByNames(root, { "ItemBG", "ItemBg", "ItemFrame" }) or root
-	local liveImage = findAnyDescendantByNames(imageRoot, { "ItemImage", "itemImage" })
+	local liveImage = findAnyDescendantByNames(imageRoot, { "ItemImage", "itemImage", "Image", "Icon", "Thumbnail", "FishImage" })
 	if not liveImage then
-		liveImage = findAnyDescendantByNames(root, { "ItemImage", "itemImage" })
+		liveImage = findAnyDescendantByNames(root, { "ItemImage", "itemImage", "Image", "Icon", "Thumbnail", "FishImage" })
+	end
+	if not liveImage then
+		liveImage = findFirstImageGuiObject(imageRoot)
+	end
+	if not liveImage then
+		liveImage = findFirstImageGuiObject(root)
 	end
 	local deadImage = findAnyDescendantByNames(imageRoot, { "deadItem", "DeadItem", "deaditem" })
 	if not deadImage then
 		deadImage = findAnyDescendantByNames(root, { "deadItem", "DeadItem", "deaditem" })
 	end
-	local imageId = InventoryConfig.getImage(itemId)
+	local category = InventoryConfig.getCategory(itemId)
+	local imageId = ""
+	if category == "fish" then
+		imageId = getFishTemplateImage(itemId)
+	end
+	if imageId == "" then
+		imageId = InventoryConfig.getImage(itemId)
+	end
 	if imageId == "" then
 		imageId = getToolImageForItem(itemId)
+	end
+	if category == "fish" then
+		if imageId == "" then
+			warn(string.format("[InventoryUI] Fish image missing for %s: no imageId resolved", tostring(itemId)))
+		elseif not liveImage then
+			warn(string.format("[InventoryUI] Fish image target missing for %s: expected ItemImage under item template", tostring(itemId)))
+		elseif not (liveImage:IsA("ImageLabel") or liveImage:IsA("ImageButton")) then
+			warn(string.format("[InventoryUI] Fish image target for %s is %s (%s), not an ImageLabel/ImageButton", tostring(itemId), liveImage.Name, liveImage.ClassName))
+		end
 	end
 	if liveImage and (liveImage:IsA("ImageLabel") or liveImage:IsA("ImageButton")) then
 		if imageId ~= "" then
@@ -584,16 +772,17 @@ end
 local function updateItemFocusButtons(itemId)
 	local equipped = isItemEquipped(itemId)
 	local equippedCount = getEquippedCount()
+	local isFish = InventoryConfig.getCategory(itemId) == "fish"
 
 	if refs.equipButton and refs.equipButton:IsA("GuiObject") then
-		refs.equipButton.Visible = not equipped
+		refs.equipButton.Visible = (not isFish) and (not equipped)
 	end
 	if refs.unequipButton and refs.unequipButton:IsA("GuiObject") then
-		refs.unequipButton.Visible = equipped
+		refs.unequipButton.Visible = (not isFish) and equipped
 	end
 
 	if refs.equipButton and refs.equipButton:IsA("GuiButton") then
-		local canEquip = (not equipped) and (equippedCount < MAX_EQUIPPED_TOOL_SLOTS)
+		local canEquip = (not isFish) and (not equipped) and (equippedCount < MAX_EQUIPPED_TOOL_SLOTS)
 		refs.equipButton.Active = canEquip
 		refs.equipButton.AutoButtonColor = canEquip
 		if refs.equipButton:IsA("TextButton") then
@@ -648,16 +837,25 @@ local function wireItemRowClick(row, itemId, amount)
 end
 
 local function renderItems()
-	if not refs.itemsList or not refs.itemTemplate then
+	if not refs.itemsList then
 		return
 	end
 
-	refs.itemTemplate.Visible = false
+	local template = refs.itemTemplate
+	if not template then
+		template = buildFallbackItemTemplate()
+		refs.itemTemplate = template
+	end
+	if not template then
+		return
+	end
+
+	template.Visible = false
 	clearItemRows()
 
 	for itemId, amount in pairs(currentSnapshot.carried or {}) do
 		if amount > 0 then
-			local row = refs.itemTemplate:Clone()
+			local row = template:Clone()
 			row.Visible = true
 			row.Name = "Item_" .. itemId
 			row.Parent = refs.itemsList

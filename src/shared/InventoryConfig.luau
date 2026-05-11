@@ -178,7 +178,7 @@ InventoryConfig.Items = {
 	},
 	fish_small = {
 		displayName = "Small Fish",
-		imageId = "rbxassetid://9400392164",
+		imageId = "rbxassetid://5246846188",
 		dropColor = Color3.fromRGB(94, 154, 206),
 		itemType = "resource",
 		category = "fish",
@@ -187,7 +187,7 @@ InventoryConfig.Items = {
 	},
 	fish_medium = {
 		displayName = "Medium Fish",
-		imageId = "rbxassetid://9400392164",
+		imageId = "rbxassetid://5246846188",
 		dropColor = Color3.fromRGB(85, 141, 188),
 		itemType = "resource",
 		category = "fish",
@@ -196,7 +196,7 @@ InventoryConfig.Items = {
 	},
 	fish_big = {
 		displayName = "Big Fish",
-		imageId = "rbxassetid://9400392164",
+		imageId = "rbxassetid://5246846188",
 		dropColor = Color3.fromRGB(76, 128, 168),
 		itemType = "resource",
 		category = "fish",
@@ -205,7 +205,7 @@ InventoryConfig.Items = {
 	},
 	fish_rare = {
 		displayName = "Rare Fish",
-		imageId = "rbxassetid://9400392164",
+		imageId = "rbxassetid://5246846188",
 		dropColor = Color3.fromRGB(114, 109, 211),
 		itemType = "resource",
 		category = "fish",
@@ -214,7 +214,7 @@ InventoryConfig.Items = {
 	},
 	fish_golden = {
 		displayName = "Golden Fish",
-		imageId = "rbxassetid://9400392164",
+		imageId = "rbxassetid://5246846188",
 		dropColor = Color3.fromRGB(228, 186, 64),
 		itemType = "resource",
 		category = "fish",
@@ -223,7 +223,7 @@ InventoryConfig.Items = {
 	},
 	fish_mythical = {
 		displayName = "Mythical Fish",
-		imageId = "rbxassetid://9400392164",
+		imageId = "rbxassetid://5246846188",
 		dropColor = Color3.fromRGB(184, 94, 238),
 		itemType = "resource",
 		category = "fish",

@@ -309,20 +309,135 @@ local function resolveToolImageId(tool)
 	return ""
 end
 
+local function normalizeAssetId(raw)
+	if typeof(raw) ~= "string" then
+		return ""
+	end
+	if raw == "" then
+		return ""
+	end
+	if string.find(raw, "rbxassetid://", 1, true) == 1 then
+		return raw
+	end
+	if tonumber(raw) ~= nil then
+		return "rbxassetid://" .. raw
+	end
+	return raw
+end
+
+local function resolveImageId(instance)
+	if not instance then
+		return ""
+	end
+
+	if instance:IsA("Tool") then
+		local toolImage = resolveToolImageId(instance)
+		if toolImage ~= "" then
+			return normalizeAssetId(toolImage)
+		end
+	end
+
+	if instance:IsA("ImageLabel") or instance:IsA("ImageButton") then
+		if typeof(instance.Image) == "string" and instance.Image ~= "" then
+			return normalizeAssetId(instance.Image)
+		end
+	end
+
+	for _, descendant in ipairs(instance:GetDescendants()) do
+		if descendant:IsA("Decal") or descendant:IsA("Texture") then
+			if typeof(descendant.Texture) == "string" and descendant.Texture ~= "" then
+				return normalizeAssetId(descendant.Texture)
+			end
+		elseif descendant:IsA("SpecialMesh") then
+			if typeof(descendant.TextureId) == "string" and descendant.TextureId ~= "" then
+				return normalizeAssetId(descendant.TextureId)
+			end
+		elseif descendant:IsA("ImageLabel") or descendant:IsA("ImageButton") then
+			if typeof(descendant.Image) == "string" and descendant.Image ~= "" then
+				return normalizeAssetId(descendant.Image)
+			end
+		end
+	end
+
+	return ""
+end
+
+local function findInventoryResourceTemplate(itemId)
+	local inventoryResources = ServerStorage:FindFirstChild("InventoryResources")
+	if not inventoryResources then
+		return nil
+	end
+
+	local category = InventoryConfig.getCategory(itemId)
+	if category == "fish" then
+		local fishTemplate = inventoryResources:FindFirstChild("FishTemplate", true)
+		if fishTemplate then
+			return fishTemplate
+		end
+	end
+
+	local direct = inventoryResources:FindFirstChild(itemId, true)
+	if direct then
+		return direct
+	end
+
+	return nil
+end
+
+local function ensureReplicatedInventoryResources()
+	local sourceResources = ServerStorage:FindFirstChild("InventoryResources")
+	if not sourceResources then
+		return
+	end
+
+	local replicatedResources = ReplicatedStorage:FindFirstChild("InventoryResources")
+	if replicatedResources and not replicatedResources:IsA("Folder") then
+		replicatedResources:Destroy()
+		replicatedResources = nil
+	end
+	if not replicatedResources then
+		replicatedResources = Instance.new("Folder")
+		replicatedResources.Name = "InventoryResources"
+		replicatedResources.Parent = ReplicatedStorage
+	end
+
+	local fishTemplate = sourceResources:FindFirstChild("FishTemplate", true)
+	if fishTemplate then
+		local existing = replicatedResources:FindFirstChild("FishTemplate", true)
+		if existing then
+			existing:Destroy()
+		end
+
+		local ok, cloned = pcall(function()
+			return fishTemplate:Clone()
+		end)
+		if ok and cloned then
+			cloned.Name = "FishTemplate"
+			cloned.Parent = replicatedResources
+		end
+	end
+end
+
 local findToolByItemId -- forward declaration; assigned below
 local resolveToolTemplate -- forward declaration; assigned below
 
 local function getSnapshotItemImage(player, itemId)
 	local liveTool = findToolByItemId(player, itemId)
-	local liveImage = resolveToolImageId(liveTool)
+	local liveImage = resolveImageId(liveTool)
 	if liveImage ~= "" then
 		return liveImage
 	end
 
 	local template = resolveToolTemplate(itemId)
-	local templateImage = resolveToolImageId(template)
+	local templateImage = resolveImageId(template)
 	if templateImage ~= "" then
 		return templateImage
+	end
+
+	local resourceTemplate = findInventoryResourceTemplate(itemId)
+	local resourceImage = resolveImageId(resourceTemplate)
+	if resourceImage ~= "" then
+		return resourceImage
 	end
 
 	return ""
@@ -3901,6 +4016,7 @@ function InventoryService.Init()
 	rebuildWeaponCaseProductMap()
 	MarketplaceService.ProcessReceipt = processWeaponCaseReceipt
 	createRemotes()
+	ensureReplicatedInventoryResources()
 	CarService.SetInventoryChangedCallback(function(player)
 		pushUpdate(player)
 	end)
