@@ -94,7 +94,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "burglary",
 		maxStack = 20,
-		baseValue = 120,
+		baseValue = 150,
 	},
 	hackchip = {
 		displayName = "Hack Chip",
@@ -102,7 +102,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "hacking",
 		maxStack = 10,
-		baseValue = 2500,
+		baseValue = 250,
 	},
 	signalbooster = {
 		displayName = "Signal Booster",
@@ -110,7 +110,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "hacking",
 		maxStack = 10,
-		baseValue = 5000,
+		baseValue = 500,
 	},
 	decryptor = {
 		displayName = "Decryptor",
@@ -118,7 +118,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "hacking",
 		maxStack = 10,
-		baseValue = 9000,
+		baseValue = 1000,
 	},
 	quantumspike = {
 		displayName = "Quantum Spike",
@@ -126,7 +126,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "hacking",
 		maxStack = 10,
-		baseValue = 15000,
+		baseValue = 1500,
 	},
 	ultimatedeck = {
 		displayName = "Ultimate Deck",
@@ -134,7 +134,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "hacking",
 		maxStack = 10,
-		baseValue = 25000,
+		baseValue = 3000,
 	},
 	fishingrod_basic = {
 		displayName = "Basic Rod",
@@ -142,7 +142,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "fishing",
 		maxStack = 1,
-		baseValue = 350,
+		baseValue = 0,
 	},
 	fishingrod_2 = {
 		displayName = "Rod II",
@@ -150,7 +150,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "fishing",
 		maxStack = 1,
-		baseValue = 900,
+		baseValue = 2500,
 	},
 	fishingrod_3 = {
 		displayName = "Rod III",
@@ -158,7 +158,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "fishing",
 		maxStack = 1,
-		baseValue = 1700,
+		baseValue = 7500,
 	},
 	fishingrod_4 = {
 		displayName = "Rod IV",
@@ -166,7 +166,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "fishing",
 		maxStack = 1,
-		baseValue = 2900,
+		baseValue = 15000,
 	},
 	fishingrod_ultimate = {
 		displayName = "Ultimate Rod",
@@ -174,7 +174,7 @@ InventoryConfig.Items = {
 		itemType = "tool",
 		category = "fishing",
 		maxStack = 1,
-		baseValue = 4600,
+		baseValue = 40000,
 	},
 	fish_small = {
 		displayName = "Small Fish",

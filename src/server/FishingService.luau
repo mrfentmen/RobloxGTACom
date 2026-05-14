@@ -45,6 +45,14 @@ local function normalizedSigmoid(position, steepness)
 	return math.clamp((y - y0) / span, 0, 1)
 end
 
+local SIZE_MULTIPLIER_BY_SIZE_ID = {
+	small = 1,
+	healthy = 2,
+	large = 3,
+	huge = 4,
+	trophy = 5,
+}
+
 local function sendUpdate(player, payload)
 	remotes.updated:FireClient(player, payload)
 end
@@ -468,7 +476,8 @@ local function onClaim(player)
 		return
 	end
 
-	local granted = InventoryService.GrantCarriedItem(player, session.pendingReward.fishItemId, 1)
+	local fishSizeMultiplier = SIZE_MULTIPLIER_BY_SIZE_ID[session.pendingReward.sizeId] or 1
+	local granted = InventoryService.GrantCarriedItem(player, session.pendingReward.fishItemId, 1, fishSizeMultiplier)
 	if granted <= 0 then
 		sendUpdate(player, { action = "InventoryFull" })
 		clearSession(player)

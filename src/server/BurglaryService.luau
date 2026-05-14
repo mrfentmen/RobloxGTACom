@@ -36,6 +36,12 @@ local function now()
 return os.clock()
 end
 
+local function applyBurglaryPayoutBonus(player, amount)
+local level = JobService.GetJobLevel(player, "burglary")
+local bonusPercent = JobConfig.getPayoutBonusPercent("burglary", level)
+return math.max(0, math.floor((amount * (1 + (bonusPercent / 100))) + 0.5))
+end
+
 local function syncLog(...)
 if syncTraceEnabled then
 print(...)
@@ -336,7 +342,8 @@ baseMoney = previewTier and previewTier.money or (fallback.money or 0)
 end
 
 local zoneMultiplier = zone == "yellow" and 1.12 or 1.0
-local rewardMoney = math.max(0, math.floor((baseMoney * zoneMultiplier) + 0.5))
+local zoneMoney = math.max(0, math.floor((baseMoney * zoneMultiplier) + 0.5))
+local rewardMoney = applyBurglaryPayoutBonus(player, zoneMoney)
 local theftJobId = getTheftJobId()
 local xp = BurglaryConfig.XP[session.actionType] or 25
 local promptDelay = session.actionType == BurglaryConfig.ActionType.House and session.rng:NextNumber(2, 3) or 0

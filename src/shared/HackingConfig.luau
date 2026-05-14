@@ -58,28 +58,28 @@ HackingConfig.ToolsAreConsumable = true
 
 HackingConfig.RewardTiersByArea = {
 	low = {
-		{ id = "crumbs", money = 450, weight = 46 },
-		{ id = "cache", money = 620, weight = 34 },
-		{ id = "vault", money = 820, weight = 16 },
-		{ id = "jackpot", money = 1050, weight = 4 },
+		{ id = "crumbs", money = 400, weight = 46 },
+		{ id = "cache", money = 550, weight = 34 },
+		{ id = "vault", money = 700, weight = 16 },
+		{ id = "jackpot", money = 800, weight = 4 },
 	},
 	middle = {
-		{ id = "crumbs", money = 1150, weight = 44 },
-		{ id = "cache", money = 1500, weight = 34 },
-		{ id = "vault", money = 1900, weight = 17 },
-		{ id = "jackpot", money = 2450, weight = 5 },
+		{ id = "crumbs", money = 1200, weight = 44 },
+		{ id = "cache", money = 1450, weight = 34 },
+		{ id = "vault", money = 1650, weight = 17 },
+		{ id = "jackpot", money = 1800, weight = 5 },
 	},
 	high = {
-		{ id = "crumbs", money = 1850, weight = 42 },
+		{ id = "crumbs", money = 2000, weight = 42 },
 		{ id = "cache", money = 2500, weight = 34 },
-		{ id = "vault", money = 3350, weight = 18 },
-		{ id = "jackpot", money = 4350, weight = 6 },
+		{ id = "vault", money = 3000, weight = 18 },
+		{ id = "jackpot", money = 3500, weight = 6 },
 	},
 	bank = {
-		{ id = "crumbs", money = 5600, weight = 40 },
+		{ id = "crumbs", money = 6000, weight = 40 },
 		{ id = "cache", money = 7600, weight = 34 },
-		{ id = "vault", money = 9800, weight = 19 },
-		{ id = "jackpot", money = 12600, weight = 7 },
+		{ id = "vault", money = 9300, weight = 19 },
+		{ id = "jackpot", money = 11000, weight = 7 },
 	},
 }
 

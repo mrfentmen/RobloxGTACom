@@ -162,7 +162,39 @@ local function defaultData()
 		carried = {},
 		safe = {},
 		weaponMeta = {},
+		fishSizeMeta = {},
 	}
+end
+
+local function sanitizeFishSizeMeta(rawMeta, carriedMap)
+	local output = {}
+	if typeof(rawMeta) ~= "table" then
+		return output
+	end
+
+	for itemId, entries in pairs(rawMeta) do
+		if typeof(itemId) == "string" and InventoryConfig.getCategory(itemId) == "fish" and typeof(entries) == "table" then
+			local carriedAmount = clampAmountForItem(itemId, carriedMap[itemId] or 0)
+			if carriedAmount > 0 then
+				local queue = {}
+				for _, value in ipairs(entries) do
+					if #queue >= carriedAmount then
+						break
+					end
+					local multiplier = tonumber(value)
+					if multiplier then
+						multiplier = math.clamp(math.floor(multiplier), 1, 5)
+						table.insert(queue, multiplier)
+					end
+				end
+				if #queue > 0 then
+					output[itemId] = queue
+				end
+			end
+		end
+	end
+
+	return output
 end
 
 local function sanitizeWeaponMeta(rawMeta)
@@ -227,7 +259,92 @@ local function sanitizeData(rawData)
 	data.carried = sanitizeInventoryMap(rawData.carried)
 	data.safe = sanitizeInventoryMap(rawData.safe)
 	data.weaponMeta = sanitizeWeaponMeta(rawData.weaponMeta)
+	data.fishSizeMeta = sanitizeFishSizeMeta(rawData.fishSizeMeta, data.carried)
 	return data
+end
+
+local function ensureFishSizeQueue(state, itemId)
+	if not state or InventoryConfig.getCategory(itemId) ~= "fish" then
+		return nil
+	end
+	state.fishSizeMeta = state.fishSizeMeta or {}
+	local queue = state.fishSizeMeta[itemId]
+	if typeof(queue) ~= "table" then
+		queue = {}
+		state.fishSizeMeta[itemId] = queue
+	end
+	return queue
+end
+
+local function normalizeFishSizeQueueToCarried(state, itemId)
+	if not state or InventoryConfig.getCategory(itemId) ~= "fish" then
+		return
+	end
+	local queue = ensureFishSizeQueue(state, itemId)
+	if not queue then
+		return
+	end
+	local carriedAmount = clampAmountForItem(itemId, state.carried[itemId] or 0)
+	for i = #queue, 1, -1 do
+		if i > carriedAmount then
+			table.remove(queue, i)
+		else
+			local multiplier = tonumber(queue[i])
+			if not multiplier then
+				queue[i] = 1
+			else
+				queue[i] = math.clamp(math.floor(multiplier), 1, 5)
+			end
+		end
+	end
+	if #queue <= 0 then
+		state.fishSizeMeta[itemId] = nil
+	end
+end
+
+local function appendFishSizeEntries(state, itemId, count, multiplier)
+	if not state or InventoryConfig.getCategory(itemId) ~= "fish" then
+		return
+	end
+	local queue = ensureFishSizeQueue(state, itemId)
+	if not queue then
+		return
+	end
+	local amount = math.max(0, math.floor(tonumber(count) or 0))
+	if amount <= 0 then
+		return
+	end
+	local resolvedMultiplier = tonumber(multiplier)
+	if not resolvedMultiplier then
+		resolvedMultiplier = 1
+	end
+	resolvedMultiplier = math.clamp(math.floor(resolvedMultiplier), 1, 5)
+	for _ = 1, amount do
+		table.insert(queue, resolvedMultiplier)
+	end
+	normalizeFishSizeQueueToCarried(state, itemId)
+end
+
+local function popFishSizeEntries(state, itemId, count)
+	local multipliers = {}
+	if not state or InventoryConfig.getCategory(itemId) ~= "fish" then
+		return multipliers
+	end
+	local queue = ensureFishSizeQueue(state, itemId)
+	if not queue then
+		return multipliers
+	end
+	local amount = math.max(0, math.floor(tonumber(count) or 0))
+	for _ = 1, amount do
+		if #queue <= 0 then
+			break
+		end
+		table.insert(multipliers, table.remove(queue, 1))
+	end
+	if #queue <= 0 then
+		state.fishSizeMeta[itemId] = nil
+	end
+	return multipliers
 end
 
 local function keyForPlayer(player)
@@ -1086,7 +1203,7 @@ local function buildPlaceholderToolTemplate(itemId)
 	return tool
 end
 
-local function addStateCarriedItems(state, itemId, amount)
+local function addStateCarriedItems(state, itemId, amount, fishSizeMultiplier)
 	local addAmount = clampAmountForItem(itemId, amount)
 	if addAmount <= 0 then
 		return 0
@@ -1098,28 +1215,31 @@ local function addStateCarriedItems(state, itemId, amount)
 		return 0
 	end
 	state.carried[itemId] = nextAmount
+	appendFishSizeEntries(state, itemId, granted, fishSizeMultiplier)
 	return granted
 end
 
 local function removeStateCarriedItems(state, itemId, requestAmount)
 	local amount = clampAmountForItem(itemId, requestAmount)
 	if amount <= 0 then
-		return 0
+		return 0, {}
 	end
 
 	local have = clampAmountForItem(itemId, state.carried[itemId] or 0)
 	if have <= 0 then
-		return 0
+		return 0, {}
 	end
 
 	local removed = math.min(have, amount)
+	local removedFishMultipliers = popFishSizeEntries(state, itemId, removed)
 	have -= removed
 	if have > 0 then
 		state.carried[itemId] = have
 	else
 		state.carried[itemId] = nil
 	end
-	return removed
+	normalizeFishSizeQueueToCarried(state, itemId)
+	return removed, removedFishMultipliers
 end
 
 local function cleanupZeroQuantityItems(state)
@@ -1131,6 +1251,9 @@ local function cleanupZeroQuantityItems(state)
 		local clamped = clampAmountForItem(itemId, amount)
 		if clamped <= 0 then
 			state.carried[itemId] = nil
+			if state.fishSizeMeta then
+				state.fishSizeMeta[itemId] = nil
+			end
 		end
 	end
 end
@@ -1307,7 +1430,7 @@ local function giveToolItem(player, itemId, amount, weaponMeta, skipCarryCapacit
 	return granted + giveAmount
 end
 
-local function addCarriedItem(player, itemId, amount)
+local function addCarriedItem(player, itemId, amount, fishSizeMultiplier)
 	local state = getState(player)
 	if not state then
 		return 0
@@ -1323,7 +1446,7 @@ local function addCarriedItem(player, itemId, amount)
 		local granted = giveToolItem(player, itemId, addAmount, stateMeta)
 		local remaining = addAmount - granted
 		if remaining > 0 then
-			granted += addStateCarriedItems(state, itemId, remaining)
+			granted += addStateCarriedItems(state, itemId, remaining, fishSizeMultiplier)
 		end
 		if granted > 0 then
 			markDirty(player)
@@ -1331,7 +1454,7 @@ local function addCarriedItem(player, itemId, amount)
 		return granted
 	end
 
-	local granted = addStateCarriedItems(state, itemId, addAmount)
+	local granted = addStateCarriedItems(state, itemId, addAmount, fishSizeMultiplier)
 	if granted > 0 then
 		markDirty(player)
 	end
@@ -1504,6 +1627,7 @@ local function savePlayer(player)
 		carried = getCombinedCarriedMap(player, state),
 		safe = shallowCopyMap(state.safe),
 		weaponMeta = sanitizeWeaponMeta(state.weaponMeta),
+		fishSizeMeta = sanitizeFishSizeMeta(state.fishSizeMeta, getCombinedCarriedMap(player, state)),
 	}
 	for itemId, meta in pairs(serializeWeaponMetaFromPlayer(player)) do
 		payload.weaponMeta[itemId] = meta
@@ -2018,22 +2142,37 @@ local function sellFishItem(player, itemId, amount)
 		return
 	end
 
+	local state = getState(player)
+	if not state then
+		sendNotice(player, "Inventory state unavailable")
+		return
+	end
+
 	local requestAmount = clampAmountForItem(itemId, amount)
 	if requestAmount <= 0 then
 		requestAmount = 1
 	end
 
-	local removed = removeCarriedItems(player, itemId, requestAmount)
+	local removed, removedFishMultipliers = removeStateCarriedItems(state, itemId, requestAmount)
 	if removed <= 0 then
 		sendNotice(player, "You do not have that fish")
 		return
 	end
+	markDirty(player)
+	cleanupZeroQuantityItems(state)
 
 	local unitValue = InventoryConfig.getItemBaseValue(itemId)
 	if unitValue <= 0 then
 		unitValue = 1
 	end
-	local payout = unitValue * removed
+
+	local payout = 0
+	for index = 1, removed do
+		local multiplier = removedFishMultipliers[index] or 1
+		multiplier = math.clamp(math.floor(tonumber(multiplier) or 1), 1, 5)
+		local fishValue = math.floor((unitValue * multiplier) + 0.5)
+		payout += math.min(5000, math.max(1, fishValue))
+	end
 	MoneyService.AddMoney(player, payout)
 	markDirty(player)
 	pushUpdate(player)
@@ -3829,7 +3968,7 @@ function InventoryService.ConsumeEquippedWeaponDurability(player, itemId, amount
 	return true, nextDurability, maxDurability, false
 end
 
-function InventoryService.GrantCarriedItem(player, itemId, amount)
+function InventoryService.GrantCarriedItem(player, itemId, amount, fishSizeMultiplier)
 	if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
 		return 0
 	end
@@ -3839,7 +3978,7 @@ function InventoryService.GrantCarriedItem(player, itemId, amount)
 		return 0
 	end
 
-	local granted = addCarriedItem(player, itemId, requestAmount)
+	local granted = addCarriedItem(player, itemId, requestAmount, fishSizeMultiplier)
 	if granted > 0 then
 		pushUpdate(player)
 	end
