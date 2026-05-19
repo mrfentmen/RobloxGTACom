@@ -3676,7 +3676,21 @@ local function hookCharacter(player)
 	deathConnections[player.UserId] = player.CharacterAdded:Connect(onCharacter)
 end
 
-local function createRemotes()
+function InventoryService._createRemotes()
+	local function ensureRemote(folder, remoteName, className)
+		local remote = folder:FindFirstChild(remoteName)
+		if remote and remote.ClassName ~= className then
+			remote:Destroy()
+			remote = nil
+		end
+		if not remote then
+			remote = Instance.new(className)
+			remote.Name = remoteName
+			remote.Parent = folder
+		end
+		return remote
+	end
+
 	local folder = ReplicatedStorage:FindFirstChild(InventoryRemotes.FolderName)
 	if folder and not folder:IsA("Folder") then
 		folder:Destroy()
@@ -3688,134 +3702,30 @@ local function createRemotes()
 		folder.Parent = ReplicatedStorage
 	end
 
-	local getSnapshotRemote = folder:FindFirstChild(InventoryRemotes.GetSnapshot)
-	if getSnapshotRemote and not getSnapshotRemote:IsA("RemoteFunction") then
-		getSnapshotRemote:Destroy()
-		getSnapshotRemote = nil
-	end
-	if not getSnapshotRemote then
-		getSnapshotRemote = Instance.new("RemoteFunction")
-		getSnapshotRemote.Name = InventoryRemotes.GetSnapshot
-		getSnapshotRemote.Parent = folder
+	local remoteSpecs = {
+		{ key = "getSnapshot", name = InventoryRemotes.GetSnapshot, className = "RemoteFunction" },
+		{ key = "action", name = InventoryRemotes.Action, className = "RemoteEvent" },
+		{ key = "updated", name = InventoryRemotes.Updated, className = "RemoteEvent" },
+		{ key = "safeOpened", name = InventoryRemotes.SafeOpened, className = "RemoteEvent" },
+		{ key = "vendorOpened", name = InventoryRemotes.VendorOpened, className = "RemoteEvent" },
+		{ key = "weaponCasePurchased", name = InventoryRemotes.WeaponCasePurchased, className = "RemoteEvent" },
+		{ key = "repairOpened", name = InventoryRemotes.RepairOpened, className = "RemoteEvent" },
+		{ key = "pawnOpened", name = InventoryRemotes.PawnOpened, className = "RemoteEvent" },
+		{ key = "storeOpened", name = InventoryRemotes.StoreOpened, className = "RemoteEvent" },
+		{ key = "notice", name = InventoryRemotes.Notice, className = "RemoteEvent" },
+	}
+
+	for _, spec in ipairs(remoteSpecs) do
+		remotes[spec.key] = ensureRemote(folder, spec.name, spec.className)
 	end
 
-	local actionRemote = folder:FindFirstChild(InventoryRemotes.Action)
-	if actionRemote and not actionRemote:IsA("RemoteEvent") then
-		actionRemote:Destroy()
-		actionRemote = nil
-	end
-	if not actionRemote then
-		actionRemote = Instance.new("RemoteEvent")
-		actionRemote.Name = InventoryRemotes.Action
-		actionRemote.Parent = folder
-	end
-
-	local updatedRemote = folder:FindFirstChild(InventoryRemotes.Updated)
-	if updatedRemote and not updatedRemote:IsA("RemoteEvent") then
-		updatedRemote:Destroy()
-		updatedRemote = nil
-	end
-	if not updatedRemote then
-		updatedRemote = Instance.new("RemoteEvent")
-		updatedRemote.Name = InventoryRemotes.Updated
-		updatedRemote.Parent = folder
-	end
-
-	local safeOpenedRemote = folder:FindFirstChild(InventoryRemotes.SafeOpened)
-	if safeOpenedRemote and not safeOpenedRemote:IsA("RemoteEvent") then
-		safeOpenedRemote:Destroy()
-		safeOpenedRemote = nil
-	end
-	if not safeOpenedRemote then
-		safeOpenedRemote = Instance.new("RemoteEvent")
-		safeOpenedRemote.Name = InventoryRemotes.SafeOpened
-		safeOpenedRemote.Parent = folder
-	end
-
-	local vendorOpenedRemote = folder:FindFirstChild(InventoryRemotes.VendorOpened)
-	if vendorOpenedRemote and not vendorOpenedRemote:IsA("RemoteEvent") then
-		vendorOpenedRemote:Destroy()
-		vendorOpenedRemote = nil
-	end
-	if not vendorOpenedRemote then
-		vendorOpenedRemote = Instance.new("RemoteEvent")
-		vendorOpenedRemote.Name = InventoryRemotes.VendorOpened
-		vendorOpenedRemote.Parent = folder
-	end
-
-	local weaponCasePurchasedRemote = folder:FindFirstChild(InventoryRemotes.WeaponCasePurchased)
-	if weaponCasePurchasedRemote and not weaponCasePurchasedRemote:IsA("RemoteEvent") then
-		weaponCasePurchasedRemote:Destroy()
-		weaponCasePurchasedRemote = nil
-	end
-	if not weaponCasePurchasedRemote then
-		weaponCasePurchasedRemote = Instance.new("RemoteEvent")
-		weaponCasePurchasedRemote.Name = InventoryRemotes.WeaponCasePurchased
-		weaponCasePurchasedRemote.Parent = folder
-	end
-
-	local repairOpenedRemote = folder:FindFirstChild(InventoryRemotes.RepairOpened)
-	if repairOpenedRemote and not repairOpenedRemote:IsA("RemoteEvent") then
-		repairOpenedRemote:Destroy()
-		repairOpenedRemote = nil
-	end
-	if not repairOpenedRemote then
-		repairOpenedRemote = Instance.new("RemoteEvent")
-		repairOpenedRemote.Name = InventoryRemotes.RepairOpened
-		repairOpenedRemote.Parent = folder
-	end
-
-	local pawnOpenedRemote = folder:FindFirstChild(InventoryRemotes.PawnOpened)
-	if pawnOpenedRemote and not pawnOpenedRemote:IsA("RemoteEvent") then
-		pawnOpenedRemote:Destroy()
-		pawnOpenedRemote = nil
-	end
-	if not pawnOpenedRemote then
-		pawnOpenedRemote = Instance.new("RemoteEvent")
-		pawnOpenedRemote.Name = InventoryRemotes.PawnOpened
-		pawnOpenedRemote.Parent = folder
-	end
-
-	local storeOpenedRemote = folder:FindFirstChild(InventoryRemotes.StoreOpened)
-	if storeOpenedRemote and not storeOpenedRemote:IsA("RemoteEvent") then
-		storeOpenedRemote:Destroy()
-		storeOpenedRemote = nil
-	end
-	if not storeOpenedRemote then
-		storeOpenedRemote = Instance.new("RemoteEvent")
-		storeOpenedRemote.Name = InventoryRemotes.StoreOpened
-		storeOpenedRemote.Parent = folder
-	end
-
-	local noticeRemote = folder:FindFirstChild(InventoryRemotes.Notice)
-	if noticeRemote and not noticeRemote:IsA("RemoteEvent") then
-		noticeRemote:Destroy()
-		noticeRemote = nil
-	end
-	if not noticeRemote then
-		noticeRemote = Instance.new("RemoteEvent")
-		noticeRemote.Name = InventoryRemotes.Notice
-		noticeRemote.Parent = folder
-	end
-
-	remotes.getSnapshot = getSnapshotRemote
-	remotes.action = actionRemote
-	remotes.updated = updatedRemote
-	remotes.safeOpened = safeOpenedRemote
-	remotes.vendorOpened = vendorOpenedRemote
-	remotes.weaponCasePurchased = weaponCasePurchasedRemote
-	remotes.repairOpened = repairOpenedRemote
-	remotes.pawnOpened = pawnOpenedRemote
-	remotes.storeOpened = storeOpenedRemote
-	remotes.notice = noticeRemote
-
-	getSnapshotRemote.OnServerInvoke = function(player)
+	remotes.getSnapshot.OnServerInvoke = function(player)
 		return getSnapshot(player)
 	end
-	actionRemote.OnServerEvent:Connect(handleAction)
+	remotes.action.OnServerEvent:Connect(handleAction)
 end
 
-local function autosaveLoop()
+function InventoryService._autosaveLoop()
 	task.spawn(function()
 		while true do
 			task.wait(AUTOSAVE_SECONDS)
@@ -4154,7 +4064,7 @@ end
 function InventoryService.Init()
 	rebuildWeaponCaseProductMap()
 	MarketplaceService.ProcessReceipt = processWeaponCaseReceipt
-	createRemotes()
+	InventoryService._createRemotes()
 	ensureReplicatedInventoryResources()
 	CarService.SetInventoryChangedCallback(function(player)
 		pushUpdate(player)
@@ -4202,7 +4112,7 @@ function InventoryService.Init()
 		end
 	end)
 
-	autosaveLoop()
+	InventoryService._autosaveLoop()
 end
 
 return InventoryService
