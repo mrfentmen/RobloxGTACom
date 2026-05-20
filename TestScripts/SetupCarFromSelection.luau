@@ -26,7 +26,13 @@ local USE_TAGGED_MODELS_IF_NO_SELECTION = true
 local ENFORCE_MODEL_SANITY_CHECKS = true
 local MIN_WHEEL_PARTS = 2
 local MAX_TOTAL_PARTS = 250
-local SKIP_MODELS_WITH_NOTHING_MISSING = true
+local SKIP_MODELS_WITH_NOTHING_MISSING = false
+local CLEAR_OWNERSHIP_RESTRICTIONS = true
+
+local OWNED_OWNER_USER_ID_ATTR = "OwnedVehicleOwnerUserId"
+local OWNED_VEHICLE_ID_ATTR = "OwnedVehicleId"
+local OWNED_TEMPLATE_NAME_ATTR = "OwnedVehicleTemplateName"
+local OWNED_TIER_ATTR = "OwnedVehicleTier"
 
 local DEFAULT_CONFIG = {
 	Height = 1.5,
@@ -82,29 +88,25 @@ end
 
 local function ensureChassis(model)
 	local existing = model:FindFirstChild("Chassis", true)
-	if existing and existing:IsA("BasePart") then
-		existing.Anchored = false
-		existing.CanCollide = true
-		existing.Massless = false
-		existing.Transparency = math.max(existing.Transparency, 0.5)
-		return existing
-	end
-
 	if existing then
 		existing:Destroy()
 	end
 
 	local bboxCFrame, bboxSize = model:GetBoundingBox()
-	local chassis = Instance.new("Part")
-	chassis.Name = "Chassis"
-	chassis.Size = Vector3.new(
+	local targetSize = Vector3.new(
 		math.max(3, bboxSize.X * 0.6),
 		math.max(0.8, bboxSize.Y * 0.35),
 		math.max(5, bboxSize.Z * 0.6)
 	)
-	-- Lower the generated chassis so hover suspension targets a realistic ride height.
-	local verticalOffset = math.max(1.2, bboxSize.Y * 0.4)
-	chassis.CFrame = bboxCFrame * CFrame.new(0, -verticalOffset, 0)
+	local bottomClearance = math.max(0.25, bboxSize.Y * 0.04)
+	local verticalOffset = math.max(0, (bboxSize.Y / 2) - (targetSize.Y / 2) - bottomClearance)
+	local targetCFrame = bboxCFrame * CFrame.new(0, -verticalOffset, 0)
+
+	local chassis = Instance.new("Part")
+	chassis.Name = "Chassis"
+	chassis.Size = targetSize
+	-- Keep chassis near the model bottom so Height raycasts can reach ground and control hover correctly.
+	chassis.CFrame = targetCFrame
 	chassis.Anchored = false
 	chassis.CanCollide = true
 	chassis.Massless = false
@@ -189,6 +191,109 @@ local function countBaseParts(model)
 		end
 	end
 	return count
+end
+
+local function raycastGroundDistance(origin, model)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { model }
+
+	local result = workspace:Raycast(origin, Vector3.new(0, -500, 0), params)
+	if not result or not result.Instance or not result.Instance.CanCollide then
+		return nil, nil
+	end
+
+	return origin.Y - result.Position.Y, result.Instance
+end
+
+local function collectHeightDiagnostics(model, chassis)
+	local bboxCFrame, bboxSize = model:GetBoundingBox()
+	local diagnostics = {
+		chassisToGround = nil,
+		bodyBottomToGround = nil,
+		wheelMinToGround = nil,
+		wheelMaxToGround = nil,
+	}
+
+	local chassisDistance = raycastGroundDistance(chassis.Position, model)
+	if chassisDistance then
+		diagnostics.chassisToGround = chassisDistance
+	end
+
+	local bodyBottomOrigin = bboxCFrame.Position
+	local bodyBottomDistance = raycastGroundDistance(bodyBottomOrigin, model)
+	if bodyBottomDistance then
+		diagnostics.bodyBottomToGround = math.max(0, bodyBottomDistance - (bboxSize.Y / 2))
+	end
+
+	for _, wheel in ipairs(detectWheelParts(model)) do
+		local wheelDistance = raycastGroundDistance(wheel.Position, model)
+		if wheelDistance then
+			local wheelClearance = math.max(0, wheelDistance - (wheel.Size.Y / 2))
+			if diagnostics.wheelMinToGround == nil or wheelClearance < diagnostics.wheelMinToGround then
+				diagnostics.wheelMinToGround = wheelClearance
+			end
+			if diagnostics.wheelMaxToGround == nil or wheelClearance > diagnostics.wheelMaxToGround then
+				diagnostics.wheelMaxToGround = wheelClearance
+			end
+		end
+	end
+
+	return diagnostics
+end
+
+local function formatDiagnosticValue(value)
+	if value == nil then
+		return "n/a"
+	end
+	return string.format("%.2f", value)
+end
+
+local function setDiagnosticAttribute(instance, name, value)
+	if value == nil then
+		instance:SetAttribute(name, nil)
+		return
+	end
+	instance:SetAttribute(name, math.round(value * 100) / 100)
+end
+
+local function setDiagnosticNumberValue(parent, name, value)
+	local node = parent:FindFirstChild(name)
+	if node and not node:IsA("NumberValue") then
+		node:Destroy()
+		node = nil
+	end
+	if not node then
+		node = Instance.new("NumberValue")
+		node.Name = name
+		node.Parent = parent
+	end
+	node.Value = (value == nil) and -1 or (math.round(value * 100) / 100)
+end
+
+local function storeHeightDiagnostics(model, configuredHeight, diagnostics)
+	setDiagnosticAttribute(model, "CarConfigHeight", configuredHeight)
+	setDiagnosticAttribute(model, "CarChassisToGround", diagnostics.chassisToGround)
+	setDiagnosticAttribute(model, "CarBodyBottomToGround", diagnostics.bodyBottomToGround)
+	setDiagnosticAttribute(model, "CarWheelClearanceMin", diagnostics.wheelMinToGround)
+	setDiagnosticAttribute(model, "CarWheelClearanceMax", diagnostics.wheelMaxToGround)
+	model:SetAttribute("CarHeightDiagnosticsUpdatedAt", os.clock())
+
+	local folder = model:FindFirstChild("SetupCarDiagnostics")
+	if folder and not folder:IsA("Folder") then
+		folder:Destroy()
+		folder = nil
+	end
+	if not folder then
+		folder = Instance.new("Folder")
+		folder.Name = "SetupCarDiagnostics"
+		folder.Parent = model
+	end
+	setDiagnosticNumberValue(folder, "ConfigHeight", configuredHeight)
+	setDiagnosticNumberValue(folder, "ChassisToGround", diagnostics.chassisToGround)
+	setDiagnosticNumberValue(folder, "BodyBottomToGround", diagnostics.bodyBottomToGround)
+	setDiagnosticNumberValue(folder, "WheelClearanceMin", diagnostics.wheelMinToGround)
+	setDiagnosticNumberValue(folder, "WheelClearanceMax", diagnostics.wheelMaxToGround)
 end
 
 local function ensureThrusters(model, chassis)
@@ -336,6 +441,27 @@ local function getMissingRequirements(model)
 	return missing
 end
 
+local function clearOwnershipRestrictions(model)
+	if not CLEAR_OWNERSHIP_RESTRICTIONS then
+		return false
+	end
+
+	local changed = false
+	for _, attrName in ipairs({
+		OWNED_OWNER_USER_ID_ATTR,
+		OWNED_VEHICLE_ID_ATTR,
+		OWNED_TEMPLATE_NAME_ATTR,
+		OWNED_TIER_ATTR,
+	}) do
+		if model:GetAttribute(attrName) ~= nil then
+			model:SetAttribute(attrName, nil)
+			changed = true
+		end
+	end
+
+	return changed
+end
+
 local function setupModel(model)
 	local missingBefore = getMissingRequirements(model)
 	if SKIP_MODELS_WITH_NOTHING_MISSING and #missingBefore == 0 then
@@ -376,13 +502,7 @@ local function setupModel(model)
 		end
 	end
 
-	local shouldRebuildAssembly = false
-	for _, item in ipairs(missingBefore) do
-		if item == "Chassis" or item == "Chassis(BasePart)" or item == "DriveSeat" or item == "DriveSeat(Seat/VehicleSeat)" then
-			shouldRebuildAssembly = true
-			break
-		end
-	end
+	local shouldRebuildAssembly = true
 
 	local basePartCount = 0
 	local weldCount = 0
@@ -426,6 +546,8 @@ local function setupModel(model)
 	end
 
 	local missingAfter = getMissingRequirements(model)
+	local diagnostics = collectHeightDiagnostics(model, chassis)
+	local ownershipCleared = clearOwnershipRestrictions(model)
 
 	return {
 		model = model,
@@ -437,12 +559,18 @@ local function setupModel(model)
 		thrusters = thrustersCreated,
 		missingBefore = missingBefore,
 		missingAfter = missingAfter,
+		diagnostics = diagnostics,
+		ownershipCleared = ownershipCleared,
 		skipped = false,
 	}
 end
 
 if not RunService:IsStudio() then
 	error("[SetupCarFromSelection] This script is intended for Roblox Studio.")
+end
+
+if RunService:IsClient() then
+	error("[SetupCarFromSelection] Run this from the Server Command Bar, not the Client Command Bar.")
 end
 
 local targets = resolveSelectedModels()
@@ -471,24 +599,41 @@ for _, target in ipairs(targets) do
 		processed += 1
 		local beforeText = (#result.missingBefore > 0) and table.concat(result.missingBefore, ", ") or "none"
 		local afterText = (#result.missingAfter > 0) and table.concat(result.missingAfter, ", ") or "none"
+		local diagnostics = result.diagnostics or {}
+		local heightValue = result.configurations and result.configurations:FindFirstChild("Height")
+		local configuredHeight = heightValue and heightValue.Value or nil
+		storeHeightDiagnostics(result.model, configuredHeight, diagnostics)
+		local diagnosticText = string.format(
+			"configHeight=%s chassisToGround=%s bodyBottomToGround=%s wheelClearanceMin=%s wheelClearanceMax=%s ownershipCleared=%s",
+			formatDiagnosticValue(configuredHeight),
+			formatDiagnosticValue(diagnostics.chassisToGround),
+			formatDiagnosticValue(diagnostics.bodyBottomToGround),
+			formatDiagnosticValue(diagnostics.wheelMinToGround),
+			formatDiagnosticValue(diagnostics.wheelMaxToGround),
+			tostring(result.ownershipCleared)
+		)
 		if result.skipped then
 			print(string.format(
-				"[SetupCarFromSelection] %s skipped (nothing missing). missingBefore=[%s] wrappedPartToModel=%s",
+				"[SetupCarFromSelection] %s skipped (nothing missing). missingBefore=[%s] wrappedPartToModel=%s %s",
 				result.model:GetFullName(),
 				beforeText,
-				tostring(wrapped)
+				tostring(wrapped),
+				diagnosticText
 			))
+			warn(string.format("[SetupCarDiagnostics] %s %s", result.model:GetFullName(), diagnosticText))
 		else
 			print(string.format(
-				"[SetupCarFromSelection] %s ready. missingBefore=[%s] missingAfter=[%s] parts=%d weldsAdded=%d thrustersAdded=%d wrappedPartToModel=%s",
+				"[SetupCarFromSelection] %s ready. missingBefore=[%s] missingAfter=[%s] parts=%d weldsAdded=%d thrustersAdded=%d wrappedPartToModel=%s %s",
 				result.model:GetFullName(),
 				beforeText,
 				afterText,
 				result.parts,
 				result.welds,
 				result.thrusters,
-				tostring(wrapped)
+				tostring(wrapped),
+				diagnosticText
 			))
+			warn(string.format("[SetupCarDiagnostics] %s %s", result.model:GetFullName(), diagnosticText))
 		end
 	else
 		warn(string.format("[SetupCarFromSelection] Failed on %s: %s", model:GetFullName(), tostring(result)))
@@ -496,3 +641,4 @@ for _, target in ipairs(targets) do
 end
 
 print(string.format("[SetupCarFromSelection] Complete. Processed %d/%d selected model(s).", processed, #targets))
+warn("[SetupCarFromSelection] Diagnostics are written to each processed model under SetupCarDiagnostics and as model Attributes.")

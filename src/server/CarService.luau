@@ -16,6 +16,7 @@ local MED_DEALERSHIP_TAG = "MedDealership"
 local MED_DEALERSHIP_LEGACY_TAG = "MediumDealership"
 local HIGH_DEALERSHIP_TAG = "HighDealership"
 local CAR_SPAWN_POINT_TAG = "CarSpawnPoint"
+local SHOWCASE_SPAWN_POINT_TAG = "ShowcaseSpawnpoint"
 local ROADS_TAG = "Roads"
 local ROAD_TAG = "Road"
 local ROAD_TAG_LOWER = "road"
@@ -46,6 +47,25 @@ local DEFAULT_SUSPENSION_D = 240
 local DEFAULT_GYRO_P = 5000
 local DEFAULT_GYRO_D = 650
 local STEERING_PARTICLE_MIN_SPEED = 5
+local CAR_HEIGHT_DIAGNOSTICS = RunService:IsStudio()
+local CAR_HEIGHT_ALERT_THRESHOLD = 2.5
+local SPAWN_GROUND_CLEARANCE = 1
+local AUTO_FIX_TAGGED_CARS = true
+local AUTO_FIX_CLEAR_OWNERSHIP_ATTRS_IN_STUDIO = true
+local DEFAULT_STEERING_WHEEL_ANGLE = math.rad(28)
+local AUTO_FIX_CONFIG_DEFAULTS = {
+	Height = 1.5,
+	Speed = 60,
+	TurnSpeed = 3.5,
+	Acceleration = 22,
+	Braking = 30,
+	SteerResponse = 10,
+	SlipDamping = 6,
+	SuspensionP = 1500,
+	SuspensionD = 350,
+	GyroP = 4000,
+	GyroD = 850,
+}
 local DEALERSHIP_DEFAULT_PRICES = {
 	low = 7500,
 	med = 18000,
@@ -463,10 +483,45 @@ local function findTemplateByTier(tier)
 end
 
 local function resolveSpawnPointForDealership(dealership)
+	local dealershipOriginPart = resolvePromptPart(dealership)
+	local dealershipOriginPos = dealershipOriginPart and dealershipOriginPart.Position or nil
+
+	local function findTaggedSpawn(tagName)
+		local bestPart = nil
+		local bestDistance = math.huge
+		for _, tagged in ipairs(CollectionService:GetTagged(tagName)) do
+			if tagged:IsA("BasePart") then
+				if tagged:IsDescendantOf(dealership) then
+					return tagged
+				end
+				if dealershipOriginPos then
+					local distance = (tagged.Position - dealershipOriginPos).Magnitude
+					if distance < bestDistance then
+						bestDistance = distance
+						bestPart = tagged
+					end
+				elseif not bestPart then
+					bestPart = tagged
+				end
+			end
+		end
+		return bestPart
+	end
+
+	local showcaseTagged = findTaggedSpawn(SHOWCASE_SPAWN_POINT_TAG)
+	if showcaseTagged then
+		return showcaseTagged
+	end
+
 	for _, tagged in ipairs(CollectionService:GetTagged(CAR_SPAWN_POINT_TAG)) do
 		if tagged:IsA("BasePart") and tagged:IsDescendantOf(dealership) then
 			return tagged
 		end
+	end
+
+	local namedShowcase = dealership:FindFirstChild(SHOWCASE_SPAWN_POINT_TAG, true)
+	if namedShowcase and namedShowcase:IsA("BasePart") then
+		return namedShowcase
 	end
 
 	local named = dealership:FindFirstChild(CAR_SPAWN_POINT_TAG, true)
@@ -477,18 +532,19 @@ local function resolveSpawnPointForDealership(dealership)
 	return resolvePromptPart(dealership)
 end
 
-local function getGroundPosition(position, ignoreList)
+local function getGroundPosition(position, ignoreList, extentsY)
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	params.FilterDescendantsInstances = ignoreList
 	params.IgnoreWater = true
+	local lift = math.max(1, (extentsY * 0.5) + SPAWN_GROUND_CLEARANCE)
 
 	local rayStart = position + Vector3.new(0, 80, 0)
 	local result = workspace:Raycast(rayStart, Vector3.new(0, -220, 0), params)
 	if result and result.Instance and result.Instance.CanCollide then
-		return result.Position + Vector3.new(0, 3.5, 0)
+		return result.Position + Vector3.new(0, lift, 0)
 	end
-	return position + Vector3.new(0, 3.5, 0)
+	return position + Vector3.new(0, lift, 0)
 end
 
 local function isSpawnClear(spawnCFrame, extents, ignoreList)
@@ -517,7 +573,7 @@ local function computeSpawnCFrame(player, templateModel, preferredSpawnPart)
 	local extents = templateModel:GetExtentsSize()
 	if not root then
 		if preferredSpawnPart then
-			return preferredSpawnPart.CFrame + Vector3.new(0, 3.5, 0)
+			return preferredSpawnPart.CFrame + Vector3.new(0, math.max(1, (extents.Y * 0.5) + SPAWN_GROUND_CLEARANCE), 0)
 		end
 		return CFrame.new(0, 10, 0)
 	end
@@ -531,7 +587,7 @@ local function computeSpawnCFrame(player, templateModel, preferredSpawnPart)
 	end
 
 	if preferredSpawnPart then
-		local preferredPos = getGroundPosition(preferredSpawnPart.Position, ignore)
+		local preferredPos = getGroundPosition(preferredSpawnPart.Position, ignore, extents.Y)
 		local preferredCFrame = CFrame.lookAt(preferredPos, preferredPos + forward)
 		if isSpawnClear(preferredCFrame, extents, ignore) then
 			return preferredCFrame
@@ -540,7 +596,7 @@ local function computeSpawnCFrame(player, templateModel, preferredSpawnPart)
 
 	for _, distance in ipairs({ 16, 22, 30 }) do
 		local testPos = root.Position + (forward * distance)
-		local grounded = getGroundPosition(testPos, ignore)
+		local grounded = getGroundPosition(testPos, ignore, extents.Y)
 		local testCFrame = CFrame.lookAt(grounded, grounded + forward)
 		if isSpawnClear(testCFrame, extents, ignore) then
 			return testCFrame
@@ -554,7 +610,7 @@ local function computeSpawnCFrame(player, templateModel, preferredSpawnPart)
 	for i = 1, math.min(#roads, 25) do
 		local road = roads[i]
 		if road and road:IsDescendantOf(workspace) then
-			local roadPos = road.Position + Vector3.new(0, (road.Size.Y * 0.5) + 3.5, 0)
+			local roadPos = getGroundPosition(road.Position, ignore, extents.Y)
 			local roadForward = Vector3.new(road.CFrame.LookVector.X, 0, road.CFrame.LookVector.Z)
 			if roadForward.Magnitude < 0.01 then
 				roadForward = forward
@@ -572,7 +628,7 @@ local function computeSpawnCFrame(player, templateModel, preferredSpawnPart)
 		for _ = 1, 8 do
 			local theta = math.random() * math.pi * 2
 			local offset = Vector3.new(math.cos(theta) * radius, 0, math.sin(theta) * radius)
-			local pos = getGroundPosition(root.Position + offset, ignore)
+			local pos = getGroundPosition(root.Position + offset, ignore, extents.Y)
 			local cframe = CFrame.lookAt(pos, pos + forward)
 			if isSpawnClear(cframe, extents, ignore) then
 				return cframe
@@ -580,7 +636,7 @@ local function computeSpawnCFrame(player, templateModel, preferredSpawnPart)
 		end
 	end
 
-	local fallback = getGroundPosition(root.Position + (forward * 20), ignore)
+	local fallback = getGroundPosition(root.Position + (forward * 20), ignore, extents.Y)
 	return CFrame.lookAt(fallback, fallback + forward)
 end
 
@@ -653,6 +709,10 @@ local function spawnOwnedVehicleFromRecord(player, record, preferredSpawnPart)
 	clone.Parent = workspace
 	local spawnCFrame = computeSpawnCFrame(player, clone, preferredSpawnPart)
 	clone:PivotTo(spawnCFrame)
+	if not isSpawnClear(spawnCFrame, clone:GetExtentsSize(), { player.Character, clone }) then
+		local retryCFrame = computeSpawnCFrame(player, clone, nil)
+		clone:PivotTo(retryCFrame)
+	end
 	activeOwnedModelByUserId[player.UserId] = clone
 
 	registerCar(clone)
@@ -694,12 +754,14 @@ local function openDealershipForPlayer(player, dealership)
 		return
 	end
 	grantDealershipAccess(player, dealership)
+	local spawnPoint = resolveSpawnPointForDealership(dealership)
 	local wallet = MoneyService.GetMoney(player)
 	dealershipRemotes.opened:FireClient(player, {
 		dealershipName = dealership.Name,
 		tier = tier,
 		vehicles = getDealershipCatalog(player, tier),
 		wallet = wallet,
+		spawnPart = spawnPoint,
 	})
 end
 
@@ -721,7 +783,8 @@ local function purchaseFromDealership(player, dealership, requestedTemplateName)
 	local data = getOwnedData(player)
 	local alreadyOwned = findOwnedRecordByTemplate(data, template.Name)
 	if alreadyOwned then
-		local spawned, message = spawnOwnedVehicleFromRecord(player, alreadyOwned, nil)
+		local spawnPoint = resolveSpawnPointForDealership(dealership)
+		local spawned, message = spawnOwnedVehicleFromRecord(player, alreadyOwned, spawnPoint)
 		sendNotice(player, spawned and message or "Could not call owned vehicle")
 		fireInventoryChanged(player)
 		return
@@ -903,6 +966,139 @@ local function getNumberValue(container, childName, fallback)
 	return value
 end
 
+local function ensureNumberValue(parent, name, value, overwrite)
+	local node = parent:FindFirstChild(name)
+	if node and not node:IsA("NumberValue") then
+		node:Destroy()
+		node = nil
+	end
+	if not node then
+		node = Instance.new("NumberValue")
+		node.Name = name
+		node.Parent = parent
+		node.Value = value
+		return node
+	end
+	if overwrite then
+		node.Value = value
+	end
+	return node
+end
+
+local function hasWeldConstraintBetween(partA, partB)
+	for _, child in ipairs(partA:GetChildren()) do
+		if child:IsA("WeldConstraint") then
+			if (child.Part0 == partA and child.Part1 == partB) or (child.Part0 == partB and child.Part1 == partA) then
+				return true
+			end
+		end
+	end
+	for _, child in ipairs(partB:GetChildren()) do
+		if child:IsA("WeldConstraint") then
+			if (child.Part0 == partA and child.Part1 == partB) or (child.Part0 == partB and child.Part1 == partA) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function ensureWeldConstraint(partA, partB)
+	if hasWeldConstraintBetween(partA, partB) then
+		return
+	end
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = partA
+	weld.Part1 = partB
+	weld.Parent = partA
+end
+
+local function ensureCarRuntimeSetup(model)
+	if not AUTO_FIX_TAGGED_CARS then
+		return
+	end
+
+	local configurations = model:FindFirstChild("Configurations", true)
+	if configurations and not configurations:IsA("Folder") then
+		configurations:Destroy()
+		configurations = nil
+	end
+	if not configurations then
+		configurations = Instance.new("Folder")
+		configurations.Name = "Configurations"
+		configurations.Parent = model
+	end
+	for name, value in pairs(AUTO_FIX_CONFIG_DEFAULTS) do
+		ensureNumberValue(configurations, name, value, true)
+	end
+
+	local bboxCFrame, bboxSize = model:GetBoundingBox()
+	local chassis = model:FindFirstChild("Chassis", true)
+	if chassis and not chassis:IsA("BasePart") then
+		chassis:Destroy()
+		chassis = nil
+	end
+	local targetSize = Vector3.new(
+		math.max(3, bboxSize.X * 0.6),
+		math.max(0.8, bboxSize.Y * 0.35),
+		math.max(5, bboxSize.Z * 0.6)
+	)
+	local bottomClearance = math.max(0.35, bboxSize.Y * 0.05) + 0.2
+	local verticalOffset = math.max(0, (bboxSize.Y / 2) - (targetSize.Y / 2) - bottomClearance)
+	local chassisCFrame = bboxCFrame * CFrame.new(0, -verticalOffset, 0)
+	if not chassis then
+		chassis = Instance.new("Part")
+		chassis.Name = "Chassis"
+		chassis.Size = targetSize
+		chassis.Transparency = 1
+		chassis.Parent = model
+	else
+		chassis.Size = targetSize
+	end
+	chassis.CFrame = chassisCFrame
+
+	local driveSeat = model:FindFirstChild("DriveSeat", true)
+	if driveSeat and not (driveSeat:IsA("VehicleSeat") or driveSeat:IsA("Seat")) then
+		driveSeat:Destroy()
+		driveSeat = nil
+	end
+	if not driveSeat then
+		driveSeat = Instance.new("VehicleSeat")
+		driveSeat.Name = "DriveSeat"
+		driveSeat.Size = Vector3.new(2, 1, 2)
+		driveSeat.CFrame = bboxCFrame * CFrame.new(0, math.max(1.5, bboxSize.Y * 0.15), 0)
+		driveSeat.Parent = model
+	end
+
+	chassis.Anchored = false
+	chassis.CanCollide = true
+	chassis.Massless = false
+	driveSeat.Anchored = false
+	driveSeat.CanCollide = false
+
+	for _, desc in ipairs(model:GetDescendants()) do
+		if desc:IsA("BasePart") then
+			desc.Anchored = false
+			if desc ~= chassis and desc ~= driveSeat then
+				desc.Massless = true
+				desc.CanCollide = false
+				ensureWeldConstraint(chassis, desc)
+			end
+		end
+	end
+
+	pcall(function()
+		model.PrimaryPart = chassis
+	end)
+
+	if AUTO_FIX_CLEAR_OWNERSHIP_ATTRS_IN_STUDIO and RunService:IsStudio() then
+		local ownedVehicleId = model:GetAttribute(OWNED_VEHICLE_ID_ATTR)
+		if typeof(ownedVehicleId) ~= "string" or ownedVehicleId == "" then
+			model:SetAttribute(OWNED_OWNER_USER_ID_ATTR, nil)
+		end
+	end
+end
+
 local function zeroForces(state)
 	state.bodyPosition.MaxForce = Vector3.zero
 	state.bodyGyro.MaxTorque = Vector3.zero
@@ -916,6 +1112,73 @@ local function computeCarMass(model)
 		end
 	end
 	return total
+end
+
+local function round2(value)
+	if typeof(value) ~= "number" then
+		return nil
+	end
+	return math.round(value * 100) / 100
+end
+
+local function formatDiag(value)
+	local rounded = round2(value)
+	if rounded == nil then
+		return "n/a"
+	end
+	return string.format("%.2f", rounded)
+end
+
+local function raycastGroundDistance(origin, model)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { model }
+
+	local result = workspace:Raycast(origin, Vector3.new(0, -500, 0), params)
+	if not result or not result.Instance or not result.Instance.CanCollide then
+		return nil
+	end
+
+	return origin.Y - result.Position.Y
+end
+
+local function logCarHeightDiagnostics(state, reason)
+	if not state or not state.model or not state.model.Parent then
+		return
+	end
+
+	local bboxCFrame, bboxSize = state.model:GetBoundingBox()
+	local configHeight = getNumberValue(state.configurations, "Height", DEFAULT_HEIGHT)
+	local chassisToGround = raycastGroundDistance(state.chassis.Position, state.model)
+	local bodyCenterToGround = raycastGroundDistance(bboxCFrame.Position, state.model)
+	local bodyBottomToGround = nil
+	if bodyCenterToGround ~= nil then
+		bodyBottomToGround = math.max(0, bodyCenterToGround - (bboxSize.Y / 2))
+	end
+
+	state.model:SetAttribute("CarDiag_ConfigHeight", round2(configHeight))
+	state.model:SetAttribute("CarDiag_ChassisToGround", round2(chassisToGround))
+	state.model:SetAttribute("CarDiag_BodyBottomToGround", round2(bodyBottomToGround))
+
+	if CAR_HEIGHT_DIAGNOSTICS then
+		warn(string.format(
+			"[CarServiceDiag] reason=%s model=%s configHeight=%s chassisToGround=%s bodyBottomToGround=%s",
+			reason,
+			state.model:GetFullName(),
+			formatDiag(configHeight),
+			formatDiag(chassisToGround),
+			formatDiag(bodyBottomToGround)
+		))
+	end
+
+	if reason == "register+1s" and bodyBottomToGround ~= nil and bodyBottomToGround > CAR_HEIGHT_ALERT_THRESHOLD then
+		warn(string.format(
+			"[CarService] %s has high body clearance at spawn (%.2f > %.2f). Check Chassis placement or Configurations.Height.",
+			state.model:GetFullName(),
+			bodyBottomToGround,
+			CAR_HEIGHT_ALERT_THRESHOLD
+		))
+	end
 end
 
 local function ensureBodyPosition(chassis)
@@ -1021,6 +1284,21 @@ local function getThrusters(model)
 	return thrusters
 end
 
+local function hasFrontSteeringVisualThrusters(chassis, thrusters)
+	for _, thruster in ipairs(thrusters) do
+		if thruster and thruster.Parent then
+			local wheelWeld = thruster:FindFirstChild("WheelWeld")
+			if isWheelWeld(wheelWeld) and wheelWeld.Part1 then
+				local offset = chassis.CFrame:Inverse() * thruster.CFrame
+				if offset.Z < 0 then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
 local function isWheelWeld(instance)
 	return instance and (instance:IsA("Weld") or instance:IsA("Motor6D"))
 end
@@ -1051,11 +1329,8 @@ local function updateThruster(state, thruster)
 	local offset = state.chassis.CFrame:Inverse() * thruster.CFrame
 	local speed = state.chassis.CFrame:VectorToObjectSpace(state.chassis.AssemblyLinearVelocity)
 	if offset.Z < 0 then
-		local direction = 1
-		if speed.Z > 0 then
-			direction = -1
-		end
-		wheelWeld.C0 *= CFrame.Angles(0, (state.chassis.AssemblyAngularVelocity.Y / 2) * direction, 0)
+		local steerInput = math.clamp(tonumber(state.steerInput) or 0, -1, 1)
+		wheelWeld.C0 *= CFrame.Angles(0, steerInput * DEFAULT_STEERING_WHEEL_ANGLE, 0)
 	end
 
 	local emitter = wheelWeld.Part1:FindFirstChildOfClass("ParticleEmitter")
@@ -1136,6 +1411,7 @@ local function applyFallbackDrive(state, dt)
 	local steerResponse = math.max(0, getNumberValue(state.configurations, "SteerResponse", DEFAULT_STEER_RESPONSE))
 	local slipDamping = math.max(0, getNumberValue(state.configurations, "SlipDamping", DEFAULT_SLIP_DAMPING))
 	local step = math.max(1 / 240, tonumber(dt) or (1 / 60))
+	state.steerInput = math.clamp(steer, -1, 1)
 
 	local currentLinear = state.chassis.AssemblyLinearVelocity
 	local currentPlanar = Vector3.new(currentLinear.X, 0, currentLinear.Z)
@@ -1151,14 +1427,17 @@ local function applyFallbackDrive(state, dt)
 	state.chassis.AssemblyLinearVelocity = Vector3.new(newPlanar.X, currentLinear.Y, newPlanar.Z)
 
 	local currentAngular = state.chassis.AssemblyAngularVelocity
-	local targetYawRate = -steer * turnSpeed
-	local yawAlpha = math.clamp(steerResponse * step, 0, 1)
-	local yawRate = currentAngular.Y + ((targetYawRate - currentAngular.Y) * yawAlpha)
 	local angDamp = math.clamp(1 - (6 * step), 0.2, 1)
 	local maxRollRate = math.max(1, getNumberValue(state.configurations, "MaxRollRate", 8))
 	local maxPitchRate = math.max(1, getNumberValue(state.configurations, "MaxPitchRate", 8))
 	local dampedX = math.clamp(currentAngular.X * angDamp, -maxPitchRate, maxPitchRate)
 	local dampedZ = math.clamp(currentAngular.Z * angDamp, -maxRollRate, maxRollRate)
+	local yawRate = currentAngular.Y * angDamp
+	if not state.hasFrontSteeringVisuals then
+		local targetYawRate = steer * turnSpeed
+		local yawAlpha = math.clamp(steerResponse * step, 0, 1)
+		yawRate = yawRate + ((targetYawRate - yawRate) * yawAlpha)
+	end
 	state.chassis.AssemblyAngularVelocity = Vector3.new(dampedX, yawRate, dampedZ)
 end
 
@@ -1168,7 +1447,9 @@ local function handleOccupantChanged(state)
 	local occupant = state.driveSeat.Occupant
 	if occupant then
 		local ownerUserId = state.model:GetAttribute(OWNED_OWNER_USER_ID_ATTR)
-		if typeof(ownerUserId) == "number" and ownerUserId > 0 then
+		local ownedVehicleId = state.model:GetAttribute(OWNED_VEHICLE_ID_ATTR)
+		local enforceOwnerLock = typeof(ownedVehicleId) == "string" and ownedVehicleId ~= ""
+		if enforceOwnerLock and typeof(ownerUserId) == "number" and ownerUserId > 0 then
 			local ownerPlayer = Players:GetPlayerFromCharacter(occupant.Parent)
 			if ownerPlayer and ownerPlayer.UserId ~= ownerUserId then
 				task.defer(function()
@@ -1216,7 +1497,6 @@ local function handleOccupantChanged(state)
 				state.controllerClone = controllerClone
 				state.controllerPlayer = player
 			elseif not state.warnedMissingLocalScript then
-				warn(string.format("[CarService] %s is tagged as a car but has no LocalCarScript descendant", state.model:GetFullName()))
 				state.warnedMissingLocalScript = true
 			end
 		end
@@ -1275,6 +1555,8 @@ registerCar = function(instance)
 		return
 	end
 
+	ensureCarRuntimeSetup(instance)
+
 	local configurations = instance:FindFirstChild("Configurations", true)
 	local chassis = instance:FindFirstChild("Chassis", true)
 	local driveSeat = instance:FindFirstChild("DriveSeat", true)
@@ -1310,6 +1592,7 @@ registerCar = function(instance)
 		localControllerSource = findLocalControllerSource(instance),
 		warnedMissingLocalScript = false,
 	}
+	state.hasFrontSteeringVisuals = hasFrontSteeringVisualThrusters(chassis, state.thrusters)
 	configureMoverTuning(state)
 	state.occupantConnection = driveSeat:GetPropertyChangedSignal("Occupant"):Connect(function()
 		handleOccupantChanged(state)
@@ -1317,6 +1600,12 @@ registerCar = function(instance)
 
 	cars[instance] = state
 	handleOccupantChanged(state)
+	logCarHeightDiagnostics(state, "register")
+	task.delay(1, function()
+		if cars[instance] == state then
+			logCarHeightDiagnostics(state, "register+1s")
+		end
+	end)
 end
 
 local function ensureSteppedConnection()
