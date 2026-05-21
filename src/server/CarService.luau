@@ -50,11 +50,14 @@ local STEERING_PARTICLE_MIN_SPEED = 5
 local CAR_HEIGHT_DIAGNOSTICS = RunService:IsStudio()
 local CAR_HEIGHT_ALERT_THRESHOLD = 2.5
 local SPAWN_GROUND_CLEARANCE = 1
+local MIN_EFFECTIVE_HEIGHT = 2.1
 local AUTO_FIX_TAGGED_CARS = true
 local AUTO_FIX_CLEAR_OWNERSHIP_ATTRS_IN_STUDIO = true
+local ENABLE_LEGACY_LOCAL_CAR_SCRIPT = false
 local DEFAULT_STEERING_WHEEL_ANGLE = math.rad(28)
+
 local AUTO_FIX_CONFIG_DEFAULTS = {
-	Height = 1.5,
+	Height = 2.4, -- Prevent chassis/body from bottoming out on uneven roads
 	Speed = 60,
 	TurnSpeed = 3.5,
 	Acceleration = 22,
@@ -1043,7 +1046,7 @@ local function ensureCarRuntimeSetup(model)
 		math.max(0.8, bboxSize.Y * 0.35),
 		math.max(5, bboxSize.Z * 0.6)
 	)
-	local bottomClearance = math.max(0.35, bboxSize.Y * 0.05) + 0.2
+	local bottomClearance = math.max(0.55, bboxSize.Y * 0.12) + 0.3
 	local verticalOffset = math.max(0, (bboxSize.Y / 2) - (targetSize.Y / 2) - bottomClearance)
 	local chassisCFrame = bboxCFrame * CFrame.new(0, -verticalOffset, 0)
 	if not chassis then
@@ -1217,6 +1220,9 @@ local function configureMoverTuning(state)
 end
 
 local function findLocalControllerSource(model)
+	if not ENABLE_LEGACY_LOCAL_CAR_SCRIPT then
+		return nil
+	end
 	local scriptObject = model:FindFirstChild("LocalCarScript", true)
 	if scriptObject and scriptObject:IsA("LocalScript") then
 		return scriptObject
@@ -1308,7 +1314,7 @@ local function updateThruster(state, thruster)
 		return
 	end
 
-	local height = getNumberValue(state.configurations, "Height", DEFAULT_HEIGHT)
+	local height = math.max(MIN_EFFECTIVE_HEIGHT, getNumberValue(state.configurations, "Height", DEFAULT_HEIGHT))
 	local hit, position = raycast(
 		state,
 		thruster.Position,
@@ -1340,7 +1346,7 @@ local function updateThruster(state, thruster)
 end
 
 local function updateSuspension(state, occupied)
-	local height = getNumberValue(state.configurations, "Height", DEFAULT_HEIGHT)
+	local height = math.max(MIN_EFFECTIVE_HEIGHT, getNumberValue(state.configurations, "Height", DEFAULT_HEIGHT))
 	local hit, position, normal = raycast(
 		state,
 		state.chassis.Position,
@@ -1390,15 +1396,16 @@ local function getSeatInput(seat)
 	local steer = 0
 	if seat:IsA("VehicleSeat") then
 		throttle = seat.ThrottleFloat
-		steer = seat.SteerFloat
+		steer = -seat.SteerFloat
 	else
 		throttle = seat.Throttle
-		steer = seat.Steer
+		steer = -seat.Steer
 	end
 	return math.clamp(throttle, -1, 1), math.clamp(steer, -1, 1)
 end
 
 local function applyFallbackDrive(state, dt)
+
 	if state.localControllerSource then
 		return
 	end
@@ -1411,21 +1418,29 @@ local function applyFallbackDrive(state, dt)
 	local steerResponse = math.max(0, getNumberValue(state.configurations, "SteerResponse", DEFAULT_STEER_RESPONSE))
 	local slipDamping = math.max(0, getNumberValue(state.configurations, "SlipDamping", DEFAULT_SLIP_DAMPING))
 	local step = math.max(1 / 240, tonumber(dt) or (1 / 60))
+	local driveDirection = throttle < -0.05 and -1 or 1
 	state.steerInput = math.clamp(steer, -1, 1)
 
+	-- Calculate forward direction and right direction
+	local cf = state.chassis.CFrame
+	local forward = cf.LookVector
+	local right = cf.RightVector
+
+	-- Compute steering angle (A/D turns wheels, not rotate in place)
+	local steerAngle = steer * 0.45 * driveDirection -- invert while reversing
+	local steerDir = (forward * math.cos(steerAngle) + right * math.sin(steerAngle)).Unit
+
+	-- Throttle moves car forward/back, steering curves the direction
+	local targetPlanar = steerDir * (throttle * topSpeed)
 	local currentLinear = state.chassis.AssemblyLinearVelocity
-	local currentPlanar = Vector3.new(currentLinear.X, 0, currentLinear.Z)
-	local targetPlanar = state.chassis.CFrame.LookVector * (throttle * topSpeed)
+	local planarVel = Vector3.new(currentLinear.X, 0, currentLinear.Z)
 	local response = throttle == 0 and brakeRate or accelRate
 	local alpha = math.clamp(response * step, 0, 1)
-	local newPlanar = currentPlanar:Lerp(targetPlanar, alpha)
-
-	local localPlanar = state.chassis.CFrame:VectorToObjectSpace(newPlanar)
 	local slipFactor = math.clamp(1 - (slipDamping * step), 0.15, 1)
-	localPlanar = Vector3.new(localPlanar.X * slipFactor, 0, localPlanar.Z)
-	newPlanar = state.chassis.CFrame:VectorToWorldSpace(localPlanar)
+	local newPlanar = planarVel:Lerp(targetPlanar, alpha) * slipFactor
 	state.chassis.AssemblyLinearVelocity = Vector3.new(newPlanar.X, currentLinear.Y, newPlanar.Z)
 
+	-- Yaw is only affected by steering while moving
 	local currentAngular = state.chassis.AssemblyAngularVelocity
 	local angDamp = math.clamp(1 - (6 * step), 0.2, 1)
 	local maxRollRate = math.max(1, getNumberValue(state.configurations, "MaxRollRate", 8))
@@ -1433,8 +1448,8 @@ local function applyFallbackDrive(state, dt)
 	local dampedX = math.clamp(currentAngular.X * angDamp, -maxPitchRate, maxPitchRate)
 	local dampedZ = math.clamp(currentAngular.Z * angDamp, -maxRollRate, maxRollRate)
 	local yawRate = currentAngular.Y * angDamp
-	if not state.hasFrontSteeringVisuals then
-		local targetYawRate = steer * turnSpeed
+	if not state.hasFrontSteeringVisuals and math.abs(throttle) > 0.05 then
+		local targetYawRate = steer * turnSpeed * math.abs(throttle) * driveDirection
 		local yawAlpha = math.clamp(steerResponse * step, 0, 1)
 		yawRate = yawRate + ((targetYawRate - yawRate) * yawAlpha)
 	end

@@ -17,6 +17,8 @@ local MAX_DEATH_CASH_PARTS = 10
 local DEATH_WALLET_LOSS_FRACTION = 0.5
 local ATM_ACCESS_SECONDS = 8
 local ATM_PROXIMITY_DISTANCE = 12
+local ATM_DISCOVERY_YIELD_EVERY = 1500
+local ATM_TAG = "ATMPart"
 local CASH_TAG = "Cash"
 local CASH_VALUE_TAG = "CashValue"
 local CASH_AMOUNT_TAG = "CashAmount"
@@ -736,8 +738,8 @@ local function isPlayerNearAnyATM(player)
 		return false
 	end
 
-	for _, candidate in ipairs(workspace:GetDescendants()) do
-		if candidate:IsA("BasePart") and (candidate:GetAttribute("IsATM") == true or string.lower(candidate.Name) == "atm") then
+	for _, candidate in ipairs(CollectionService:GetTagged(ATM_TAG)) do
+		if candidate:IsA("BasePart") and candidate.Parent then
 			if (candidate.Position - root.Position).Magnitude <= ATM_PROXIMITY_DISTANCE then
 				return true
 			end
@@ -778,25 +780,50 @@ local function ensureATMPrompt(atmPart)
 		prompt.Parent = atmPart
 	end
 
-	prompt.Triggered:Connect(function(player)
-		grantATMAccess(player, atmPart)
-		if remotes.atmOpened then
-			remotes.atmOpened:FireClient(player, buildATMOpenPayload(player, atmPart))
-		end
-	end)
+	if prompt:GetAttribute("MoneyServiceBound") ~= true then
+		prompt.Triggered:Connect(function(player)
+			grantATMAccess(player, atmPart)
+			if remotes.atmOpened then
+				remotes.atmOpened:FireClient(player, buildATMOpenPayload(player, atmPart))
+			end
+		end)
+		prompt:SetAttribute("MoneyServiceBound", true)
+	end
+end
+
+local function isATMPart(candidate)
+	if not candidate:IsA("BasePart") then
+		return false
+	end
+	return candidate:GetAttribute("IsATM") == true or string.lower(candidate.Name) == "atm"
+end
+
+local function registerATMPart(atmPart)
+	if not atmPart:IsA("BasePart") then
+		return
+	end
+	if not CollectionService:HasTag(atmPart, ATM_TAG) then
+		CollectionService:AddTag(atmPart, ATM_TAG)
+	end
+	ensureATMPrompt(atmPart)
 end
 
 local function ensureATMs()
-	local atmParts = {}
+	local foundCount = 0
+	local scanned = 0
 	for _, candidate in ipairs(workspace:GetDescendants()) do
-		if candidate:IsA("BasePart") then
-			if candidate:GetAttribute("IsATM") == true or string.lower(candidate.Name) == "atm" then
-				table.insert(atmParts, candidate)
-			end
+		scanned += 1
+		if scanned % ATM_DISCOVERY_YIELD_EVERY == 0 then
+			task.wait()
+		end
+
+		if isATMPart(candidate) then
+			registerATMPart(candidate)
+			foundCount += 1
 		end
 	end
 
-	if #atmParts == 0 then
+	if foundCount == 0 then
 		local atmPart = Instance.new("Part")
 		atmPart.Name = "ATM"
 		atmPart.Anchored = true
@@ -807,12 +834,14 @@ local function ensureATMs()
 		atmPart.Position = Vector3.new(0, 3, -20)
 		atmPart:SetAttribute("IsATM", true)
 		atmPart.Parent = workspace
-		table.insert(atmParts, atmPart)
+		registerATMPart(atmPart)
 	end
 
-	for _, atmPart in ipairs(atmParts) do
-		ensureATMPrompt(atmPart)
-	end
+	workspace.DescendantAdded:Connect(function(candidate)
+		if isATMPart(candidate) then
+			registerATMPart(candidate)
+		end
+	end)
 end
 
 local function trySpendMoney(player, amount)
@@ -1157,10 +1186,11 @@ function MoneyService.RegisterATMHackProvider(provider)
 end
 
 function MoneyService.Init()
-	ensureATMs()
-	ensureCashPickups()
-	startCashRecoveryLoop()
 	createRemotes()
+
+	task.spawn(ensureATMs)
+	task.spawn(ensureCashPickups)
+	task.spawn(startCashRecoveryLoop)
 
 	Players.PlayerAdded:Connect(function(player)
 		loadPlayer(player)

@@ -20,7 +20,7 @@ require(script:WaitForChild("AmmoManagerInit"))
 require(script:WaitForChild("AmmoPickup"))
 
 task.spawn(MapOptimizer.Init)    -- background: must not delay PhoneService or other Init calls
-task.spawn(SoundSanitizer.Init)  -- background: clears invalid SoundIds once at startup
+SoundSanitizer.Init()            -- run immediately so invalid SoundIds are cleared before other systems start
 task.spawn(MapChunkStreamingService.Init) -- optional runtime chunk load/unload (requires workspace attribute)
 InventoryService.Init()
 MoneyService.Init()
