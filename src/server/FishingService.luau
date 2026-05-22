@@ -14,6 +14,7 @@ local FishingService = {}
 
 local sessionsByUserId = {}
 local remotes = {}
+local AREA_SCAN_YIELD_EVERY = 300
 
 local ROD_DURABILITY_ATTR = "Durability"
 local ROD_MAX_DURABILITY_ATTR = "MaxDurability"
@@ -213,15 +214,25 @@ local function registerFishingAreaPart(instance)
 end
 
 local function ensureAreaTags()
+	local processed = 0
 	for _, instance in ipairs(workspace:GetDescendants()) do
 		if instance:IsA("BasePart") and hasFishingAreaMarker(instance) then
 			registerFishingAreaPart(instance)
 		end
+		processed += 1
+		if processed % AREA_SCAN_YIELD_EVERY == 0 then
+			task.wait()
+		end
 	end
 
+	processed = 0
 	for _, instance in ipairs(CollectionService:GetTagged(FishingConfig.Tags.Area)) do
 		if instance:IsA("BasePart") then
 			registerFishingAreaPart(instance)
+		end
+		processed += 1
+		if processed % AREA_SCAN_YIELD_EVERY == 0 then
+			task.wait()
 		end
 	end
 end
@@ -568,7 +579,6 @@ local function heartbeatUpdate(dt)
 end
 
 function FishingService.Init()
-	ensureAreaTags()
 	CollectionService:GetInstanceAddedSignal(FishingConfig.Tags.Area):Connect(onFishingAreaTagged)
 	workspace.DescendantAdded:Connect(function(instance)
 		if instance:IsA("BasePart") and hasFishingAreaMarker(instance) then
@@ -611,6 +621,9 @@ function FishingService.Init()
 
 	remotes.action = actionRemote
 	remotes.updated = updatedRemote
+
+	-- Avoid blocking server bootstrap on large maps.
+	task.spawn(ensureAreaTags)
 
 	actionRemote.OnServerEvent:Connect(handleAction)
 	RunService.Heartbeat:Connect(heartbeatUpdate)

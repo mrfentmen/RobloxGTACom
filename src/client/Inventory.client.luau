@@ -1180,16 +1180,6 @@ renderVehicles = function()
 	if typeof(vehicles) ~= "table" then vehicles = {} end
 
 	if #vehicles == 0 then
-		local empty = Instance.new("TextLabel")
-		empty.Name = "EmptyVehiclesText"
-		empty.BackgroundTransparency = 1
-		empty.Size = UDim2.new(1, 0, 0, 36)
-		empty.TextXAlignment = Enum.TextXAlignment.Center
-		empty.Font = Enum.Font.Gotham
-		empty.TextSize = 14
-		empty.TextColor3 = Color3.fromRGB(205, 205, 205)
-		empty.Text = "No owned vehicles yet. Buy one at a dealership."
-		empty.Parent = list
 		return
 	end
 

@@ -225,11 +225,11 @@ local function computeShowcaseCarCFrame(spawnPart)
 	local offsetZ = getNumericAttribute(spawnPart, "ShowcaseCarOffsetZ", 0, -200, 200)
 	local pitch = math.rad(getNumericAttribute(spawnPart, "ShowcaseCarPitch", 0, -180, 180))
 	local yaw = math.rad(getNumericAttribute(spawnPart, "ShowcaseCarYaw", 0, -180, 180))
-	local roll = math.rad(getNumericAttribute(spawnPart, "ShowcaseCarRoll", 0, -180, 180))
+	local roll = math.rad(getNumericAttribute(spawnPart, "ShowcaseCarRoll", -90, -180, 180))
 
 	local base = spawnPart.CFrame * CFrame.new(offsetX, offsetY, offsetZ) * CFrame.Angles(pitch, yaw, roll)
 
-	local spinEnabled = getBooleanAttribute(spawnPart, "ShowcaseSpinEnabled", false)
+	local spinEnabled = getBooleanAttribute(spawnPart, "ShowcaseSpinEnabled", true)
 	if not spinEnabled then
 		return base
 	end
@@ -260,12 +260,12 @@ local function computeShowcaseCamera(spawnPart)
 		return nil, nil
 	end
 
-	local lookHeight = getNumericAttribute(spawnPart, "ShowcaseCamLookHeight", 1.4, -20, 50)
-	local camHeight = getNumericAttribute(spawnPart, "ShowcaseCamHeight", 5.4, -20, 100)
-	local camDistance = getNumericAttribute(spawnPart, "ShowcaseCamDistance", 12, 2, 200)
-	local camOffsetX = getNumericAttribute(spawnPart, "ShowcaseCamOffsetX", 0, -200, 200)
+	local lookHeight = getNumericAttribute(spawnPart, "ShowcaseCamLookHeight", 2, -20, 50)
+	local camHeight = getNumericAttribute(spawnPart, "ShowcaseCamHeight", 10, -20, 100)
+	local camDistance = getNumericAttribute(spawnPart, "ShowcaseCamDistance", 0, 0, 200)
+	local camOffsetX = getNumericAttribute(spawnPart, "ShowcaseCamOffsetX", 5, -200, 200)
 	local camOffsetZ = getNumericAttribute(spawnPart, "ShowcaseCamOffsetZ", 0, -200, 200)
-	local camFov = getNumericAttribute(spawnPart, "ShowcaseCamFov", 56, 20, 100)
+	local camFov = getNumericAttribute(spawnPart, "ShowcaseCamFov", 45, 20, 100)
 
 	local lookAt = spawnPart.Position + Vector3.new(0, lookHeight, 0)
 	local targetPos = (spawnPart.CFrame * CFrame.new(camOffsetX, camHeight, camDistance + camOffsetZ)).Position

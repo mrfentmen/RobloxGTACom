@@ -18,12 +18,12 @@ end
 
 local ATTRIBUTES = {
 	-- Camera
-	{ name = "ShowcaseCamLookHeight",  value = 1.4,    desc = "Y-offset of camera look-at point" },
-	{ name = "ShowcaseCamHeight",      value = 9.0,    desc = "Y-offset of camera above spawn" },
-	{ name = "ShowcaseCamDistance",    value = 15.0,   desc = "Z-distance from spawn (forward/back)" },
-	{ name = "ShowcaseCamOffsetX",     value = 10.0,   desc = "Camera X offset (left/right)" },
+	{ name = "ShowcaseCamLookHeight",  value = 2.0,    desc = "Y-offset of camera look-at point" },
+	{ name = "ShowcaseCamHeight",      value = 10.0,   desc = "Y-offset of camera above spawn" },
+	{ name = "ShowcaseCamDistance",    value = 0.0,    desc = "Z-distance from spawn (forward/back)" },
+	{ name = "ShowcaseCamOffsetX",     value = 5.0,    desc = "Camera X offset (left/right)" },
 	{ name = "ShowcaseCamOffsetZ",     value = 0.0,    desc = "Camera Z offset (extra depth)" },
-	{ name = "ShowcaseCamFov",         value = 56.0,   desc = "Camera field of view (degrees)" },
+	{ name = "ShowcaseCamFov",         value = 45.0,   desc = "Camera field of view (degrees)" },
 
 	-- Car position offset from spawn point
 	{ name = "ShowcaseCarOffsetX",     value = 2.0,    desc = "Car X offset from spawn" },
