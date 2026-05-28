@@ -5,11 +5,17 @@ local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local CombatRemotes = require(ReplicatedStorage.Shared.CombatRemotes)
+local FishingConfig = require(ReplicatedStorage.Shared.FishingConfig)
 
 local localPlayer = Players.LocalPlayer
 local mouse = localPlayer:GetMouse()
+local playerGui = localPlayer:WaitForChild("PlayerGui")
 local remoteFolder = ReplicatedStorage:WaitForChild(CombatRemotes.FolderName)
 local actionRemote = remoteFolder:WaitForChild(CombatRemotes.Action)
+local isMobileDevice = UserInputService.TouchEnabled
+	and not UserInputService.KeyboardEnabled
+	and not UserInputService.GamepadEnabled
+local isConsoleDevice = UserInputService.GamepadEnabled and not UserInputService.KeyboardEnabled
 
 local ACTION_BY_CATEGORY = {
 	pistol = "ShootPistol",
@@ -75,17 +81,125 @@ local LOCAL_FIRE_COOLDOWN = {
 }
 
 local isTriggerHeld = false
+local isAimHeld = false
 local nextShotAt = 0
+local nextMobileAttackAt = 0
 local debugFolder
 local debugLine
 local debugTarget
 local getEquippedToolAndCategory
+local mobileControlsRoot
+local mobileShootButton
+local boundMobileShootButton
+local reticleGui
+local reticleRoot
+
+local MOBILE_ATTACK_COOLDOWN = 0.33
+local AIM_FOV = 55
+local DEFAULT_FOV_EPSILON = 0.05
 
 local function isExplosiveCategory(category)
 	return category == "grenade"
 		or category == "molotov"
 		or category == "brick"
 		or category == "rpg"
+end
+
+local function canAimCategory(category)
+	return category ~= nil and not isExplosiveCategory(category)
+end
+
+local function shouldUseScreenReticle()
+	return isMobileDevice or isConsoleDevice
+end
+
+local function ensureReticleGui()
+	if reticleRoot and reticleRoot.Parent then
+		return reticleRoot
+	end
+
+	reticleGui = playerGui:FindFirstChild("GunReticleGui")
+	if reticleGui and not reticleGui:IsA("ScreenGui") then
+		reticleGui:Destroy()
+		reticleGui = nil
+	end
+	if not reticleGui then
+		reticleGui = Instance.new("ScreenGui")
+		reticleGui.Name = "GunReticleGui"
+		reticleGui.ResetOnSpawn = false
+		reticleGui.DisplayOrder = 20
+		reticleGui.IgnoreGuiInset = true
+		reticleGui.Parent = playerGui
+	end
+
+	local existingRoot = reticleGui:FindFirstChild("Reticle")
+	if existingRoot and not existingRoot:IsA("Frame") then
+		existingRoot:Destroy()
+		existingRoot = nil
+	end
+	if not existingRoot then
+		local root = Instance.new("Frame")
+		root.Name = "Reticle"
+		root.AnchorPoint = Vector2.new(0.5, 0.5)
+		root.Position = UDim2.fromScale(0.5, 0.5)
+		root.Size = UDim2.fromOffset(22, 22)
+		root.BackgroundTransparency = 1
+		root.Visible = false
+		root.Parent = reticleGui
+
+		local centerDot = Instance.new("Frame")
+		centerDot.Name = "CenterDot"
+		centerDot.AnchorPoint = Vector2.new(0.5, 0.5)
+		centerDot.Position = UDim2.fromScale(0.5, 0.5)
+		centerDot.Size = UDim2.fromOffset(4, 4)
+		centerDot.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+		centerDot.BorderSizePixel = 0
+		centerDot.Parent = root
+
+		local centerCorner = Instance.new("UICorner")
+		centerCorner.CornerRadius = UDim.new(1, 0)
+		centerCorner.Parent = centerDot
+
+		local stroke = Instance.new("UIStroke")
+		stroke.Color = Color3.fromRGB(0, 0, 0)
+		stroke.Thickness = 1.5
+		stroke.Transparency = 0.2
+		stroke.Parent = centerDot
+
+		local arms = {
+			{ name = "Top", position = UDim2.fromScale(0.5, 0), size = UDim2.fromOffset(2, 6), anchor = Vector2.new(0.5, 0) },
+			{ name = "Bottom", position = UDim2.fromScale(0.5, 1), size = UDim2.fromOffset(2, 6), anchor = Vector2.new(0.5, 1) },
+			{ name = "Left", position = UDim2.fromScale(0, 0.5), size = UDim2.fromOffset(6, 2), anchor = Vector2.new(0, 0.5) },
+			{ name = "Right", position = UDim2.fromScale(1, 0.5), size = UDim2.fromOffset(6, 2), anchor = Vector2.new(1, 0.5) },
+		}
+
+		for _, arm in ipairs(arms) do
+			local frame = Instance.new("Frame")
+			frame.Name = arm.name
+			frame.AnchorPoint = arm.anchor
+			frame.Position = arm.position
+			frame.Size = arm.size
+			frame.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+			frame.BorderSizePixel = 0
+			frame.Parent = root
+
+			local armStroke = Instance.new("UIStroke")
+			armStroke.Color = Color3.fromRGB(0, 0, 0)
+			armStroke.Thickness = 1
+			armStroke.Transparency = 0.25
+			armStroke.Parent = frame
+		end
+
+		existingRoot = root
+	end
+
+	reticleRoot = existingRoot
+	return reticleRoot
+end
+
+local function setReticleVisible(visible)
+	local root = ensureReticleGui()
+	root.Visible = visible == true
 end
 
 local function normalizeItemId(raw)
@@ -504,10 +618,255 @@ local function tryFireOnce()
 	})
 end
 
+local function tryReload()
+	local _, category = getEquippedToolAndCategory()
+	if not category or isExplosiveCategory(category) then
+		return
+	end
+	actionRemote:FireServer({ action = "ReloadWeapon" })
+end
+
+local function shouldAutoReloadOnFire()
+	local tool, category = getEquippedToolAndCategory()
+	if not tool or not category or isExplosiveCategory(category) then
+		return false
+	end
+	if tool:GetAttribute("IsReloading") == true then
+		return false
+	end
+
+	local ammoInMag = tool:GetAttribute("AmmoInMag")
+	return typeof(ammoInMag) == "number" and ammoInMag <= 0
+end
+
+local function refreshAimState()
+	local camera = Workspace.CurrentCamera
+	if not camera then
+		return
+	end
+
+	local _, category = getEquippedToolAndCategory()
+	if isAimHeld and canAimCategory(category) then
+		if math.abs(camera.FieldOfView - AIM_FOV) > DEFAULT_FOV_EPSILON then
+			camera.FieldOfView = AIM_FOV
+		end
+		return
+	end
+
+	if math.abs(camera.FieldOfView - AIM_FOV) <= DEFAULT_FOV_EPSILON then
+		camera.FieldOfView = 70
+	end
+	if not canAimCategory(category) then
+		isAimHeld = false
+	end
+end
+
+local function tryMobileAttack()
+	local character = localPlayer.Character
+	if not character then
+		return
+	end
+
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then
+		return
+	end
+	if localPlayer:GetAttribute("IsDowned") == true then
+		return
+	end
+	if character:FindFirstChildOfClass("Tool") then
+		return
+	end
+
+	local now = os.clock()
+	if now < nextMobileAttackAt then
+		return
+	end
+
+	nextMobileAttackAt = now + MOBILE_ATTACK_COOLDOWN
+	actionRemote:FireServer({ action = "Punch" })
+end
+
+local function getEquippedRodTool()
+	local character = localPlayer.Character
+	if not character then
+		return nil
+	end
+
+	for _, child in ipairs(character:GetChildren()) do
+		if child:IsA("Tool") then
+			local itemId = child:GetAttribute("InventoryItemId")
+			if typeof(itemId) == "string" and FishingConfig.isRodItemId(itemId) then
+				return child
+			end
+
+			itemId = child:GetAttribute("ItemId")
+			if typeof(itemId) == "string" and FishingConfig.isRodItemId(itemId) then
+				return child
+			end
+
+			local foldedName = string.lower(string.gsub(child.Name, "%s+", ""))
+			if FishingConfig.isRodItemId(foldedName) then
+				return child
+			end
+		end
+	end
+
+	return nil
+end
+
+local function beginShootInput()
+	local _, category = getEquippedToolAndCategory()
+	if not category then
+		return
+	end
+
+	if shouldAutoReloadOnFire() then
+		tryReload()
+		return
+	end
+
+	if AUTO_FIRE_CATEGORIES[category] then
+		isTriggerHeld = true
+		tryFireOnce()
+		return
+	end
+
+	tryFireOnce()
+end
+
+local function endShootInput()
+	isTriggerHeld = false
+end
+
+local function findMobileButton(containerName)
+	local guiHud = playerGui:FindFirstChild("GUIHUD")
+	if not guiHud then
+		return nil, nil
+	end
+
+	local mobileRoot = guiHud:FindFirstChild("MobileBottomRight", true)
+	if not mobileRoot then
+		return nil, nil
+	end
+
+	local container = mobileRoot:FindFirstChild(containerName, true)
+	if not container then
+		return mobileRoot, nil
+	end
+
+	if container:IsA("GuiButton") then
+		return container, container
+	end
+
+	return container, container:FindFirstChildWhichIsA("GuiButton", true)
+end
+
+local function bindMobileActionButton()
+	if not isMobileDevice then
+		return
+	end
+
+	local container, button = findMobileButton("Fire")
+	mobileControlsRoot = container
+	mobileShootButton = button
+
+	if not button or boundMobileShootButton == button then
+		return
+	end
+	boundMobileShootButton = button
+
+	button.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.Touch and input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+			return
+		end
+
+		local tool, category = getEquippedToolAndCategory()
+		if not category and getEquippedRodTool() then
+			return
+		end
+		if not category then
+			tryMobileAttack()
+			return
+		end
+		if tool and tool:GetAttribute("IsReloading") == true then
+			return
+		end
+		if not isExplosiveCategory(category) then
+			local ammoInMag = tool and tool:GetAttribute("AmmoInMag")
+			if typeof(ammoInMag) == "number" and ammoInMag <= 0 then
+				tryReload()
+				return
+			end
+		end
+
+		beginShootInput()
+	end)
+
+	button.InputEnded:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.Touch and input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+			return
+		end
+		endShootInput()
+	end)
+end
+
+local function updateMobileControlsVisibility(category)
+	bindMobileActionButton()
+	if not mobileControlsRoot or not mobileShootButton then
+		return
+	end
+
+	local character = localPlayer.Character
+	local hasAnyTool = character and character:FindFirstChildOfClass("Tool") ~= nil
+	local hasRod = getEquippedRodTool() ~= nil
+	local canShowAction = category ~= nil or hasRod or not hasAnyTool
+
+	if mobileControlsRoot:IsA("GuiObject") then
+		mobileControlsRoot.Visible = canShowAction
+	end
+	mobileShootButton.Visible = canShowAction
+	if not canShowAction then
+		return
+	end
+
+	if category == nil then
+		if hasRod then
+			mobileShootButton.Text = "Fish"
+			return
+		end
+		mobileShootButton.Text = "Attack"
+		return
+	end
+
+	local tool = getEquippedToolAndCategory()
+	tool = tool
+	local equippedTool = select(1, getEquippedToolAndCategory())
+	if equippedTool and equippedTool:GetAttribute("IsReloading") == true then
+		mobileShootButton.Text = "Reloading"
+		return
+	end
+
+	if not isExplosiveCategory(category) and equippedTool then
+		local ammoInMag = equippedTool:GetAttribute("AmmoInMag")
+		if typeof(ammoInMag) == "number" and ammoInMag <= 0 then
+			mobileShootButton.Text = "Reload"
+			return
+		end
+	end
+
+	mobileShootButton.Text = "Fire"
+end
+
 task.spawn(function()
 	while true do
 		if isTriggerHeld then
+			if shouldAutoReloadOnFire() then
+				isTriggerHeld = false
+				tryReload()
+			else
 			tryFireOnce()
+			end
 		end
 		task.wait(0.03)
 	end
@@ -521,47 +880,51 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		return
 	end
 
-	if input.KeyCode == Enum.KeyCode.R or input.KeyCode == Enum.KeyCode.ButtonX then
+	if input.KeyCode == Enum.KeyCode.R then
+		tryReload()
+		return
+	end
+
+	if input.UserInputType == Enum.UserInputType.MouseButton2 or input.KeyCode == Enum.KeyCode.ButtonL2 then
 		local _, category = getEquippedToolAndCategory()
-		if not category or isExplosiveCategory(category) then
-			return
+		if canAimCategory(category) then
+			isAimHeld = true
+			refreshAimState()
 		end
-		actionRemote:FireServer({ action = "ReloadWeapon" })
 		return
 	end
 
 	local isShootInput = input.UserInputType == Enum.UserInputType.MouseButton1
-		or input.UserInputType == Enum.UserInputType.Touch
+		or (input.UserInputType == Enum.UserInputType.Touch and not isMobileDevice)
 		or input.KeyCode == Enum.KeyCode.ButtonR2
 	if not isShootInput then
 		return
 	end
 
-	local _, category = getEquippedToolAndCategory()
-	if not category then
-		return
-	end
-
-	if AUTO_FIRE_CATEGORIES[category] then
-		isTriggerHeld = true
-		tryFireOnce()
-		return
-	end
-
-	tryFireOnce()
+	beginShootInput()
 end)
 
 UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton2 or input.KeyCode == Enum.KeyCode.ButtonL2 then
+		if isAimHeld then
+			isAimHeld = false
+			refreshAimState()
+		end
+		return
+	end
+
 	local isShootInput = input.UserInputType == Enum.UserInputType.MouseButton1
-		or input.UserInputType == Enum.UserInputType.Touch
+		or (input.UserInputType == Enum.UserInputType.Touch and not isMobileDevice)
 		or input.KeyCode == Enum.KeyCode.ButtonR2
 	if isShootInput then
-		isTriggerHeld = false
+		endShootInput()
 	end
 end)
 
 localPlayer.CharacterAdded:Connect(function()
-	isTriggerHeld = false
+	endShootInput()
+	isAimHeld = false
+	refreshAimState()
 	nextShotAt = 0
 end)
 
@@ -614,7 +977,10 @@ RunService.Heartbeat:Connect(function(deltaTime)
 	cursorUpdateElapsed = 0
 
 	local _, category = getEquippedToolAndCategory()
-	if category then
+	refreshAimState()
+	updateMobileControlsVisibility(category)
+	setReticleVisible(shouldUseScreenReticle() and category ~= nil)
+	if category and not shouldUseScreenReticle() then
 		if mouse.Icon ~= GUN_CURSOR_ICON then
 			mouse.Icon = GUN_CURSOR_ICON
 		end

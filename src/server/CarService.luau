@@ -854,6 +854,7 @@ local function ensureDealershipPrompt(dealership)
 
 	prompt.ActionText = "Buy Vehicle"
 	prompt.ObjectText = string.format("%s Dealership", string.upper(string.sub(tier, 1, 1)) .. string.sub(tier, 2))
+	prompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 
 	if dealershipPromptConnections[dealership] then
 		return

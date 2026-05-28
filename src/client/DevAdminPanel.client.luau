@@ -12,6 +12,10 @@ local JobRemotes = require(ReplicatedStorage.Shared.JobRemotes)
 
 local localPlayer = Players.LocalPlayer
 local FPS_HUD_ATTRIBUTE_NAME = "EnableTempPerfHud"
+local HUD_DEBUG_SUMMARY_ATTRIBUTE = "GuiHudDebugSummary"
+local HUD_DEBUG_PROFILE_ATTRIBUTE = "GuiHudDebugProfile"
+local HUD_DEBUG_VIEWPORT_ATTRIBUTE = "GuiHudDebugViewport"
+local HUD_DEBUG_INPUT_ATTRIBUTE = "GuiHudDebugInput"
 
 if not RunService:IsStudio() and not AdminConfig.isAdmin(localPlayer.UserId) then
 	return
@@ -95,6 +99,14 @@ jobsPage.Size = UDim2.new(1, 0, 1, -88)
 jobsPage.Visible = false
 jobsPage.Parent = root
 
+local hudPage = Instance.new("Frame")
+hudPage.Name = "HudPage"
+hudPage.BackgroundTransparency = 1
+hudPage.Position = UDim2.fromOffset(0, 64)
+hudPage.Size = UDim2.new(1, 0, 1, -88)
+hudPage.Visible = false
+hudPage.Parent = root
+
 local statusLabel = Instance.new("TextLabel")
 statusLabel.Size = UDim2.new(1, -20, 0, 24)
 statusLabel.Position = UDim2.fromOffset(10, 400)
@@ -165,14 +177,17 @@ end
 local generalTabButton = createButton(root, "General", 246, 10, 70, themeColor(73, 121, 206))
 local weaponsTabButton = createButton(root, "Weapons", 321, 10, 76, themeColor(52, 63, 81))
 local jobsTabButton    = createButton(root, "Jobs",    402, 10, 62, themeColor(52, 63, 81))
+local hudTabButton     = createButton(root, "HUD",     469, 10, 31, themeColor(52, 63, 81))
 
 local function setTab(activeName)
 	generalPage.Visible = activeName == "general"
 	weaponsPage.Visible = activeName == "weapons"
 	jobsPage.Visible    = activeName == "jobs"
+	hudPage.Visible     = activeName == "hud"
 	generalTabButton.BackgroundColor3 = activeName == "general" and themeColor(73, 121, 206) or themeColor(52, 63, 81)
 	weaponsTabButton.BackgroundColor3 = activeName == "weapons" and themeColor(73, 121, 206) or themeColor(52, 63, 81)
 	jobsTabButton.BackgroundColor3    = activeName == "jobs"    and themeColor(73, 121, 206) or themeColor(52, 63, 81)
+	hudTabButton.BackgroundColor3     = activeName == "hud"     and themeColor(73, 121, 206) or themeColor(52, 63, 81)
 end
 
 generalTabButton.MouseButton1Click:Connect(function()
@@ -183,6 +198,9 @@ weaponsTabButton.MouseButton1Click:Connect(function()
 end)
 jobsTabButton.MouseButton1Click:Connect(function()
 	setTab("jobs")
+end)
+hudTabButton.MouseButton1Click:Connect(function()
+	setTab("hud")
 end)
 
 createLabel(generalPage, "Target Player", 6)
@@ -605,6 +623,48 @@ for _, jobId in ipairs(JobConfig.JobOrder) do
 	table.insert(jobHelpLines, string.format(" %-10s  %s", job.displayName, job.description))
 end
 jobsHelpText.Text = table.concat(jobHelpLines, "\n")
+
+-- ── HUD Page ───────────────────────────────────────────────────────────────
+createLabel(hudPage, "HUD Debug Summary", 6)
+
+local hudSummaryLabel = Instance.new("TextLabel")
+hudSummaryLabel.Size = UDim2.new(1, -20, 0, 220)
+hudSummaryLabel.Position = UDim2.fromOffset(10, 28)
+hudSummaryLabel.BackgroundColor3 = themeColor(35, 42, 53)
+hudSummaryLabel.TextColor3 = themeColor(220, 230, 245)
+hudSummaryLabel.TextXAlignment = Enum.TextXAlignment.Left
+hudSummaryLabel.TextYAlignment = Enum.TextYAlignment.Top
+hudSummaryLabel.TextWrapped = true
+hudSummaryLabel.Text = "Waiting for HUD debug data..."
+hudSummaryLabel.Font = Enum.Font.Code
+hudSummaryLabel.TextSize = 12
+hudSummaryLabel.BorderSizePixel = 0
+hudSummaryLabel.Parent = hudPage
+
+local hudSummaryCorner = Instance.new("UICorner")
+hudSummaryCorner.CornerRadius = UDim.new(0, 6)
+hudSummaryCorner.Parent = hudSummaryLabel
+
+local function refreshHudDebugPanel()
+	local summary = playerGui:GetAttribute(HUD_DEBUG_SUMMARY_ATTRIBUTE)
+	local profile = playerGui:GetAttribute(HUD_DEBUG_PROFILE_ATTRIBUTE)
+	local viewport = playerGui:GetAttribute(HUD_DEBUG_VIEWPORT_ATTRIBUTE)
+	local inputSummary = playerGui:GetAttribute(HUD_DEBUG_INPUT_ATTRIBUTE)
+
+	hudSummaryLabel.Text = string.format(
+		"Profile: %s\nViewport: %s\nInput: %s\n\nSummary:\n%s",
+		tostring(profile or "unknown"),
+		tostring(viewport or "0x0"),
+		tostring(inputSummary or "unavailable"),
+		tostring(summary or "Waiting for HUD debug data...")
+	)
+end
+
+refreshHudDebugPanel()
+playerGui:GetAttributeChangedSignal(HUD_DEBUG_SUMMARY_ATTRIBUTE):Connect(refreshHudDebugPanel)
+playerGui:GetAttributeChangedSignal(HUD_DEBUG_PROFILE_ATTRIBUTE):Connect(refreshHudDebugPanel)
+playerGui:GetAttributeChangedSignal(HUD_DEBUG_VIEWPORT_ATTRIBUTE):Connect(refreshHudDebugPanel)
+playerGui:GetAttributeChangedSignal(HUD_DEBUG_INPUT_ATTRIBUTE):Connect(refreshHudDebugPanel)
 
 -- ── F8 toggle ───────────────────────────────────────────────────────────────
 UserInputService.InputBegan:Connect(function(input, gameProcessed)

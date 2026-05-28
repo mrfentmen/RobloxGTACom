@@ -94,14 +94,45 @@ local function updateQuestBadges()
 
 	local guiHud = playerGui:FindFirstChild("GUIHUD")
 	if not guiHud then return end
-	local hudFrame = guiHud:FindFirstChild("Frame")
-	if not hudFrame then return end
 
-	local startMenu = hudFrame:FindFirstChild("StartMenu")
+	local function findInHudSections(targetName)
+		local sections = {
+			guiHud,
+			guiHud:FindFirstChild("Frame"),
+			guiHud:FindFirstChild("Bottom"),
+			guiHud:FindFirstChild("Right"),
+			guiHud:FindFirstChild("Top"),
+		}
+
+		for _, section in ipairs(sections) do
+			if section and section.Name == targetName then
+				return section
+			end
+			if section then
+				local direct = section:FindFirstChild(targetName)
+				if direct then
+					return direct
+				end
+			end
+		end
+
+		for _, section in ipairs(sections) do
+			if section then
+				local found = section:FindFirstChild(targetName, true)
+				if found then
+					return found
+				end
+			end
+		end
+
+		return nil
+	end
+
+	local startMenu = findInHudSections("StartMenu")
 	local questButton = startMenu and startMenu:FindFirstChild("Quest")
 	local questCountBadge = questButton and questButton:FindFirstChild("QuestCount")
 
-	local startMenuButton = hudFrame:FindFirstChild("StartMenuButton")
+	local startMenuButton = findInHudSections("StartMenuButton")
 	local menuCountBadge = startMenuButton and startMenuButton:FindFirstChild("QuestCount")
 
 	setBadgeCount(questCountBadge, total)

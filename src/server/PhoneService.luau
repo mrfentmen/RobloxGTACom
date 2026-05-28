@@ -33,7 +33,7 @@ local sessionCallOrder = 0
 
 local APP_DEFINITIONS = {
 	{ id = "home", displayName = "Home", starter = true },
-	{ id = "contacts", displayName = "Contacts" },
+	{ id = "profile", displayName = "Profile" },
 	{ id = "messenger", displayName = "Messenger" },
 	{ id = "map", displayName = "Map" },
 	{ id = "phone", displayName = "Phone" },

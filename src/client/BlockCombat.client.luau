@@ -13,8 +13,69 @@ local isHoldingBlock = false
 local cooldownSnapshot = 0
 local cooldownSnapshotAt = os.clock()
 
+local GUN_CATEGORIES = {
+	pistol = true,
+	glock = true,
+	deserteagle = true,
+	revolver = true,
+	m1911 = true,
+	silencedpistol = true,
+	uzi = true,
+	mp5 = true,
+	tec9 = true,
+	m4a1 = true,
+	ak47 = true,
+	scarl = true,
+	ar = true,
+	pump = true,
+	tactical = true,
+	doublebarrel = true,
+	shotgun = true,
+	sniper = true,
+	grenade = true,
+	molotov = true,
+	brick = true,
+	rpg = true,
+}
+
+local function normalizeCategory(raw)
+	if typeof(raw) ~= "string" then
+		return nil
+	end
+	local lowered = string.lower((string.gsub(raw, "%s+", "")))
+	if lowered == "" then
+		return nil
+	end
+	return lowered
+end
+
+local function hasCombatToolEquipped()
+	local character = localPlayer.Character
+	if not character then
+		return false
+	end
+
+	for _, child in ipairs(character:GetChildren()) do
+		if child:IsA("Tool") then
+			local category = normalizeCategory(child:GetAttribute("WeaponCategory"))
+				or normalizeCategory(child:GetAttribute("ItemId"))
+				or normalizeCategory(child:GetAttribute("InventoryItemId"))
+				or normalizeCategory(child.Name)
+			if category and GUN_CATEGORIES[category] then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
 local function canBlock()
 if UserInputService:GetFocusedTextBox() then
+return false
+end
+
+if hasCombatToolEquipped() then
 return false
 end
 

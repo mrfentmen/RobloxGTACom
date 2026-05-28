@@ -11,6 +11,9 @@ local JobRemotes = require(ReplicatedStorage.Shared.JobRemotes)
 local localPlayer = Players.LocalPlayer
 local mouse = localPlayer:GetMouse()
 local playerGui = localPlayer:WaitForChild("PlayerGui")
+local isMobileDevice = UserInputService.TouchEnabled
+	and not UserInputService.KeyboardEnabled
+	and not UserInputService.GamepadEnabled
 
 local fishingRemoteFolder = ReplicatedStorage:WaitForChild(FishingRemotes.FolderName)
 local fishingActionRemote = fishingRemoteFolder:WaitForChild(FishingRemotes.Action)
@@ -78,6 +81,8 @@ local claimCashIcon = nil
 local claimFishIcon = nil
 local claimButtonConnection = nil
 local pullButtonConnection = nil
+local mobileFishButton = nil
+local boundMobileFishButton = nil
 
 local function now()
 return os.clock()
@@ -227,6 +232,33 @@ local function setStatus(text)
 if isTextGuiObject(statusLabel) then
 statusLabel.Text = tostring(text or "")
 end
+end
+
+local function findMobileFishButton()
+	if not isMobileDevice then
+		return nil
+	end
+
+	local guiHud = playerGui:FindFirstChild("GUIHUD")
+	if not guiHud then
+		return nil
+	end
+
+	local mobileRoot = guiHud:FindFirstChild("MobileBottomRight", true)
+	if not mobileRoot then
+		return nil
+	end
+
+	local fireContainer = mobileRoot:FindFirstChild("Fire", true)
+	if not fireContainer then
+		return nil
+	end
+
+	if fireContainer:IsA("GuiButton") then
+		return fireContainer
+	end
+
+	return fireContainer:FindFirstChildWhichIsA("GuiButton", true)
 end
 
 local setClaimWindowVisible
@@ -1038,6 +1070,74 @@ return
 end
 end)
 
+local function requestCastFromCurrentRod()
+	if claimWindowOpen then
+		return
+	end
+
+	if inBiteWindow then
+		isHoldingLmb = true
+		return
+	end
+
+	if waitingForBite then
+		setStatus("Wait for the bite")
+		return
+	end
+
+	local rodTool, rodItemId = getEquippedRod()
+	if not rodTool or not rodItemId then
+		setStatus("Equip a fishing rod")
+		return
+	end
+
+	local area = nearestValidArea()
+	if not area then
+		setStatus("Move closer to a fishing area")
+		return
+	end
+
+	local castOrigin = getRodCastOrigin(rodTool)
+	if not castOrigin then
+		return
+	end
+
+	local root = getRoot()
+	local fallbackDirection = root and root.CFrame.LookVector or Vector3.new(0, 0, -1)
+	local desired = mouse.Hit and mouse.Hit.Position or (castOrigin + fallbackDirection * 30)
+	local targetPosition = desired
+	if withinArea(area, targetPosition) then
+		local localPoint = area.CFrame:PointToObjectSpace(targetPosition)
+		local half = area.Size * 0.5
+		targetPosition = area.CFrame:PointToWorldSpace(Vector3.new(localPoint.X, half.Y + 0.05, localPoint.Z))
+	else
+		targetPosition = clampToAreaSurface(area, targetPosition)
+	end
+
+	local toTarget = targetPosition - castOrigin
+	local horizontal = Vector3.new(toTarget.X, 0, toTarget.Z)
+	if horizontal.Magnitude > FishingConfig.MAX_CAST_DISTANCE then
+		local fallbackHorizontal = Vector3.new(fallbackDirection.X, 0, fallbackDirection.Z)
+		local direction = horizontal.Magnitude > 0.001 and horizontal.Unit
+			or (fallbackHorizontal.Magnitude > 0.001 and fallbackHorizontal.Unit or Vector3.new(0, 0, -1))
+		targetPosition = Vector3.new(
+			castOrigin.X + direction.X * FishingConfig.MAX_CAST_DISTANCE,
+			targetPosition.Y,
+			castOrigin.Z + direction.Z * FishingConfig.MAX_CAST_DISTANCE
+		)
+		targetPosition = clampToAreaSurface(area, targetPosition)
+	end
+
+	waitingForBite = true
+	setStatus("Cast sent...")
+	animateCast(1, targetPosition)
+	fishingActionRemote:FireServer({
+		action = "Cast",
+		power = 1,
+		targetPosition = targetPosition,
+	})
+end
+
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 if gameProcessed then
 return
@@ -1046,71 +1146,56 @@ if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
 return
 end
 
-if claimWindowOpen then
-return
+if isMobileDevice then
+	return
 end
 
-if inBiteWindow then
-isHoldingLmb = true
-return
-end
+requestCastFromCurrentRod()
+end)
 
-if waitingForBite then
-setStatus("Wait for the bite")
-return
-end
+RunService.Heartbeat:Connect(function()
+	if not isMobileDevice then
+		return
+	end
 
-local rodTool, rodItemId = getEquippedRod()
-if not rodTool or not rodItemId then
-setStatus("Equip a fishing rod")
-return
-end
+	local button = findMobileFishButton()
+	mobileFishButton = button
+	if not button or boundMobileFishButton == button then
+		return
+	end
+	boundMobileFishButton = button
 
-local area = nearestValidArea()
-if not area then
-setStatus("Move closer to a fishing area")
-return
-end
-
-local castOrigin = getRodCastOrigin(rodTool)
-if not castOrigin then
-return
-end
-
-local root = getRoot()
-local fallbackDirection = root and root.CFrame.LookVector or Vector3.new(0, 0, -1)
-local desired = mouse.Hit and mouse.Hit.Position or (castOrigin + fallbackDirection * 30)
-local targetPosition = desired
-if withinArea(area, targetPosition) then
-local localPoint = area.CFrame:PointToObjectSpace(targetPosition)
-local half = area.Size * 0.5
-targetPosition = area.CFrame:PointToWorldSpace(Vector3.new(localPoint.X, half.Y + 0.05, localPoint.Z))
-else
-targetPosition = clampToAreaSurface(area, targetPosition)
-end
-
-local toTarget = targetPosition - castOrigin
-local horizontal = Vector3.new(toTarget.X, 0, toTarget.Z)
-if horizontal.Magnitude > FishingConfig.MAX_CAST_DISTANCE then
-	local fallbackHorizontal = Vector3.new(fallbackDirection.X, 0, fallbackDirection.Z)
-	local direction = horizontal.Magnitude > 0.001 and horizontal.Unit
-		or (fallbackHorizontal.Magnitude > 0.001 and fallbackHorizontal.Unit or Vector3.new(0, 0, -1))
-	targetPosition = Vector3.new(
-		castOrigin.X + direction.X * FishingConfig.MAX_CAST_DISTANCE,
-		targetPosition.Y,
-		castOrigin.Z + direction.Z * FishingConfig.MAX_CAST_DISTANCE
-	)
-	targetPosition = clampToAreaSurface(area, targetPosition)
-end
-
-waitingForBite = true
-setStatus("Cast sent...")
-animateCast(1, targetPosition)
-fishingActionRemote:FireServer({
-action = "Cast",
-power = 1,
-targetPosition = targetPosition,
-})
+	button.Activated:Connect(function()
+		requestCastFromCurrentRod()
+	end)
+	button.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.Touch and input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+			return
+		end
+		if inBiteWindow then
+			isHoldingLmb = true
+		end
+	end)
+	button.InputEnded:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.Touch and input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+			return
+		end
+		if not inBiteWindow or not isHoldingLmb then
+			return
+		end
+		isHoldingLmb = false
+		local locked = fillPosition
+		lockedPosition = locked
+		lockedZone = isInZone(locked, biteGreenCenter, biteGreenSize) and "green"
+			or (isInZone(locked, biteYellowCenter, biteYellowSize) and "yellow" or "miss")
+		waitingForPullPrompt = false
+		inPullWindow = true
+		pullPromptToken += 1
+		setStatus("Resolving catch...")
+		local submittedPosition = locked
+		fishingActionRemote:FireServer({ action = "Pull", position = submittedPosition, zone = lockedZone })
+		setMeterVisible(false)
+	end)
 end)
 
 UserInputService.InputEnded:Connect(function(input, gameProcessed)

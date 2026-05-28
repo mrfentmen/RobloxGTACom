@@ -1089,7 +1089,7 @@ end
 
 -- ── StartMenu "Items" button wiring ──────────────────────────────────────────
 -- Opens the Inventory GUI directly to the Items home tab when the player
--- clicks the "Items" button inside GUIHUD > Frame > StartMenu.
+-- clicks the "Items" button inside GUIHUD sections (Frame/Bottom/Right/Top).
 task.spawn(function()
 	if not localPlayer.Character then
 		localPlayer.CharacterAdded:Wait()
@@ -1097,11 +1097,43 @@ task.spawn(function()
 	task.wait()
 
 	local guiHud    = playerGui:WaitForChild("GUIHUD")
-	local hudFrame  = guiHud:WaitForChild("Frame")
-	local startMenu = hudFrame:FindFirstChild("StartMenu")
+	local function findInHudSections(targetName)
+		local sections = {
+			guiHud,
+			guiHud:FindFirstChild("Frame"),
+			guiHud:FindFirstChild("Bottom"),
+			guiHud:FindFirstChild("Right"),
+			guiHud:FindFirstChild("Top"),
+		}
+
+		for _, section in ipairs(sections) do
+			if section and section.Name == targetName then
+				return section
+			end
+			if section then
+				local direct = section:FindFirstChild(targetName)
+				if direct then
+					return direct
+				end
+			end
+		end
+
+		for _, section in ipairs(sections) do
+			if section then
+				local found = section:FindFirstChild(targetName, true)
+				if found then
+					return found
+				end
+			end
+		end
+
+		return nil
+	end
+
+	local startMenu = findInHudSections("StartMenu")
 
 	if not (startMenu and startMenu:IsA("GuiObject")) then
-		warn("[InventoryUI] StartMenu not found under GUIHUD.Frame — Items button not wired")
+		warn("[InventoryUI] StartMenu not found in GUIHUD sections — Items button not wired")
 		return
 	end
 
@@ -1200,13 +1232,22 @@ renderVehicles = function()
 			if spawnBtn then
 				local btnLabel = spawnBtn:FindFirstChildWhichIsA("TextLabel")
 				if btnLabel then btnLabel.Text = "Spawn" end
-				spawnBtn.Activated:Connect(function()
-					actionRemote:FireServer({
-						action = "CallVehicle",
-						vehicleId = vehicle.vehicleId,
-						templateName = vehicle.templateName,
-					})
-				end)
+				local clickable = nil
+				if spawnBtn:IsA("GuiButton") then
+					clickable = spawnBtn
+				else
+					clickable = spawnBtn:FindFirstChildWhichIsA("GuiButton", true)
+				end
+
+				if clickable then
+					clickable.Activated:Connect(function()
+						actionRemote:FireServer({
+							action = "CallVehicle",
+							vehicleId = vehicle.vehicleId,
+							templateName = vehicle.templateName,
+						})
+					end)
+				end
 			end
 
 			row.Parent = list

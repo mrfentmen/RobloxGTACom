@@ -779,6 +779,7 @@ local function ensureATMPrompt(atmPart)
 		prompt.MaxActivationDistance = 10
 		prompt.Parent = atmPart
 	end
+	prompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 
 	if prompt:GetAttribute("MoneyServiceBound") ~= true then
 		prompt.Triggered:Connect(function(player)

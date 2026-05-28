@@ -40,7 +40,7 @@ local updatedRemote     = remoteFolder:WaitForChild(PhoneRemotes.Updated)
 
 -- ── CollectionService tags used by this script ────────────────────────────────
 local TAG_CONTACTS_BUTTON       = "ContactsButton"
-local TAG_CONTACTS_GUI          = "ContactsGUI"
+local TAG_PROFILE_GUI           = "ProfileGUI"
 local TAG_MESSENGER_BUTTON      = "MessengerButton"
 local TAG_MESSAGES_GUI          = "MessagesGUI"
 local TAG_MESSENGER_GUI         = "MessengerGUI"
@@ -58,7 +58,7 @@ local TAG_CLOSE_PHONE_BUTTON    = "ClosePhoneButton"
 local TAG_CLOSE_PHONE_GUI       = "ClosePhoneGUI"
 
 local APP_BUTTON_MAP = {
-	Contacts  = "contacts",
+	Contacts  = "profile",
 	Messenger = "messenger",
 	Map       = "map",
 	Phone     = "phone",
@@ -100,6 +100,7 @@ local PHONEPANELS_VERBOSE_LOGS        = false
 local clockLabelCache                 = {}
 local lastClockText                   = nil
 local lastMessagesSnapshotKey         = nil
+local profilePanel                    = nil
 
 -- forward declarations
 local buildContactsList
@@ -206,7 +207,7 @@ applyClockColorForApp = function(appId, snap)
 			return panel and panel:IsA("GuiObject") and panel.Visible or false
 		end
 
-		if isVisiblePanel("Realty") or isVisiblePanel("Settings") or isVisiblePanel("Contacts")
+		if isVisiblePanel("Realty") or isVisiblePanel("Settings") or isVisiblePanel("Profile")
 			or isVisiblePanel("Messages") or isVisiblePanel("Calls") or isVisiblePanel("BlockUser")
 		then
 			currentClockTextColor = CLOCK_TEXT_DARK
@@ -801,7 +802,38 @@ local function applyCallFrameDisplay(frame, statusText, contactText, elapsedText
 	end
 end
 
+local function formatMoneyAmount(value)
+	local amount = math.max(0, math.floor(tonumber(value) or 0))
+	local formatted = tostring(amount)
+	while true do
+		local replaced, count = string.gsub(formatted, "^(%-?%d+)(%d%d%d)", "%1,%2")
+		formatted = replaced
+		if count == 0 then
+			break
+		end
+	end
+	return "$" .. formatted
+end
+
+local function updateProfilePanel(snapshot)
+	if not profilePanel then return end
+
+	local walletAmount = findFirstTextLabelByNames(profilePanel, { "WalletAmount", "WalletValue", "WalletMoney" })
+	if walletAmount then
+		walletAmount.Text = formatMoneyAmount(snapshot and snapshot.walletMoney or 0)
+	end
+
+	local bankAmount = findFirstTextLabelByNames(profilePanel, { "BankAmount", "BankValue", "BankMoney" })
+	if bankAmount then
+		bankAmount.Text = formatMoneyAmount(snapshot and snapshot.bankMoney or 0)
+	end
+end
+
 -- ── Panel initialisation ──────────────────────────────────────────────────────
+local function initProfilePanel(phoneModel)
+	profilePanel = phoneModel:FindFirstChild("Profile")
+end
+
 local function initContactsPanel(phoneModel)
 	local panel = phoneModel:FindFirstChild("Contacts")
 	if not panel then return end
@@ -1629,7 +1661,7 @@ applyPhoneCommunicationState = function(snapshot)
 				or isValidUserId(selectedContactUserId)
 			currentClockTextColor = hasConvo and CLOCK_TEXT_LIGHT or CLOCK_TEXT_DARK
 		else
-			-- contacts, settings, and anything else → black
+			-- profile, settings, and anything else → black
 			currentClockTextColor = CLOCK_TEXT_DARK
 		end
 	end
@@ -1642,6 +1674,7 @@ applyPhoneCommunicationState = function(snapshot)
 	if showPhoneModel then
 		applyClockText(clockText)
 	end
+	updateProfilePanel(snapshot)
 
 	-- Realty GUI (shown on home screen when market button was used)
 	local realtyVisible = showPhoneModel and normalizeApp(snapshot.activeApp) == "home" and marketRealtyOpen
@@ -1706,16 +1739,8 @@ applyPhoneCommunicationState = function(snapshot)
 		end
 	end
 
-	-- Contacts + Messages All/Latest filter buttons
-	local contactsPanelRef = phoneModelFrame:FindFirstChild("Contacts")
+	-- Messages All/Latest filter buttons
 	local messagesPanelRef = phoneModelFrame:FindFirstChild("Messages")
-
-	if contactsPanelRef then
-		local allBtn    = contactsPanelRef:FindFirstChild("All")
-		local latestBtn = contactsPanelRef:FindFirstChild("Latest")
-		if allBtn    then connectButton(allBtn,    function() contactsFilter = "all";    contactsDirty = true; buildContactsList() end) end
-		if latestBtn then connectButton(latestBtn, function() contactsFilter = "latest"; contactsDirty = true; buildContactsList() end) end
-	end
 	if messagesPanelRef then
 		local allBtn    = messagesPanelRef:FindFirstChild("All")
 		local latestBtn = messagesPanelRef:FindFirstChild("Latest")
@@ -1832,7 +1857,7 @@ applyPhoneCommunicationState = function(snapshot)
 				callsSubviewMode           = "makecall"
 				fireAction("OpenConversation", { targetUserId = targetUserId })
 				openApp("messenger")
-				setTaggedGuiVisible(TAG_CONTACTS_GUI, false)
+				setTaggedGuiVisible(TAG_PROFILE_GUI, false)
 				setTaggedGuiVisible(TAG_SETTINGS_GUI, false)
 				setTaggedGuiVisible(TAG_MESSENGER_GUI, true)
 			end)
@@ -2063,7 +2088,7 @@ local function onSnapshot(snapshot)
 	-- Drive list builders
 	if snapshot.isOpen == true then
 		local app = string.lower(tostring(snapshot.activeApp or ""))
-		if app == "contacts" and contactsDirty then buildContactsList() end
+		if app == "profile" then updateProfilePanel(snapshot) end
 		if app == "messenger" then
 			local messagesKey = computeMessagesSnapshotKey(snapshot)
 			if messagesDirty or messagesKey ~= lastMessagesSnapshotKey then
@@ -2172,11 +2197,12 @@ task.spawn(function()
 	end)
 
 	initContactsPanel(model)
+	initProfilePanel(model)
 	initMessagesPanel(model)
 	initInOutCallsPanel(model)
 
 	-- ── Wire Home/Back/Close buttons inside all phone panels ──────────────────
-	local PANEL_NAMES = { "Home","Contacts","Messages","Messenger","Settings","Map","Calls","StartCall","Phone","Calling","BlockUser" }
+	local PANEL_NAMES = { "Home","Profile","Messages","Messenger","Settings","Map","Calls","StartCall","Phone","Calling","BlockUser" }
 	for _, panelName in ipairs(PANEL_NAMES) do
 		local panel = model:FindFirstChild(panelName)
 		if not panel then continue end
@@ -2241,7 +2267,7 @@ task.spawn(function()
 		end)
 	end
 
-	wire(TAG_CONTACTS_BUTTON, function() openApp("contacts") end)
+	wire(TAG_CONTACTS_BUTTON, function() openApp("profile") end)
 	wire(TAG_MESSENGER_BUTTON, function()
 		if PHONEPANELS_VERBOSE_LOGS then print("[MessengerDiag] MessengerButton clicked -> clearing active conversation and opening MessagesGUI list") end
 		selectedContactUserId = nil

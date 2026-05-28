@@ -10,12 +10,35 @@ local InventoryService = require(script.Parent:WaitForChild("InventoryService"))
 local DEFAULT_AMMO_TYPE = "pistolammo"
 local DEFAULT_AMMO_AMOUNT = 30
 local PICKUP_COOLDOWN = 1
+local INITIAL_SCAN_YIELD_INTERVAL = 500
+
+local KNOWN_AMMO_NAMES = {
+	pistolammo = true,
+	smgammo = true,
+	rifleammo = true,
+	arammo = true,
+	shotgunammo = true,
+	sniperammo = true,
+}
 
 local boundPickups = {}
 local claimedPickups = {}
 
 local function normalizeName(name)
 	return string.lower(string.gsub(name or "", "%s+", ""))
+end
+
+local function isPotentialPickupInstance(instance)
+	if not instance then
+		return false
+	end
+
+	local ammoType = instance:GetAttribute("AmmoType")
+	if type(ammoType) == "string" and ammoType ~= "" then
+		return true
+	end
+
+	return KNOWN_AMMO_NAMES[normalizeName(instance.Name)] == true
 end
 
 local function findCharacterFromHit(hit)
@@ -169,15 +192,23 @@ local function bindPickup(part)
 	end)
 end
 
-for _, descendant in ipairs(Workspace:GetDescendants()) do
-	if descendant:IsA("BasePart") then
+Workspace.DescendantAdded:Connect(function(descendant)
+	if (descendant:IsA("BasePart") or descendant:IsA("Model")) and isPotentialPickupInstance(descendant) then
 		bindPickup(descendant)
 	end
-end
+end)
 
-Workspace.DescendantAdded:Connect(function(descendant)
-	if descendant:IsA("BasePart") then
-		bindPickup(descendant)
+task.spawn(function()
+	local initialScanCount = 0
+	for _, descendant in ipairs(Workspace:GetDescendants()) do
+		if (descendant:IsA("BasePart") or descendant:IsA("Model")) and isPotentialPickupInstance(descendant) then
+			bindPickup(descendant)
+		end
+
+		initialScanCount += 1
+		if initialScanCount % INITIAL_SCAN_YIELD_INTERVAL == 0 then
+			task.wait()
+		end
 	end
 end)
 

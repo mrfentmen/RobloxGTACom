@@ -33,7 +33,7 @@ end
 print("[Cellphone] PhoneRemotes loaded")
 
 -- GUI tags used for panel visibility toggling
-local TAG_CONTACTS_GUI = "ContactsGUI"
+local TAG_PROFILE_GUI = "ProfileGUI"
 local TAG_MESSAGES_GUI = "MessagesGUI"
 local TAG_MESSENGER_GUI = "MessengerGUI"
 local TAG_SETTINGS_GUI = "SettingsGUI"
@@ -231,8 +231,8 @@ local function getActivePanelName(activeApp)
 	if app == "home" then
 		return "Home"
 	end
-	if app == "contacts" then
-		return "Contacts"
+	if app == "profile" then
+		return "Profile"
 	end
 	if app == "messenger" then
 		return "Messenger"
@@ -333,7 +333,7 @@ local function applyPhoneVisualState(snapshot)
 					child.Visible = showPhoneModel and not inCall and not suppressNavForHome
 				elseif name == "Bg" or name == "Frame" then
 					child.Visible = showPhoneModel
-				elseif name == "Home" or name == "Contacts" or name == "Messenger"
+				elseif name == "Home" or name == "Profile" or name == "Messenger"
 					or name == "Messages" or name == "Map" or name == "MiniMap" or name == "Phone"
 					or name == "Calls" or name == "Calling" or name == "Settings"
 					or name == "BlockUser" or name == "StartCall"
@@ -378,9 +378,9 @@ local function applyPhoneVisualState(snapshot)
 	-- Tagged overlay GUIs
 	local app = normalizeAppId(snapshot.activeApp)
 
-	local contactsVisible = showPhoneModel and app == "contacts"
-	for _, tagged in ipairs(CollectionService:GetTagged(TAG_CONTACTS_GUI)) do
-		if tagged:IsDescendantOf(playerGui) then setGuiVisible(tagged, contactsVisible) end
+	local profileVisible = showPhoneModel and app == "profile"
+	for _, tagged in ipairs(CollectionService:GetTagged(TAG_PROFILE_GUI)) do
+		if tagged:IsDescendantOf(playerGui) then setGuiVisible(tagged, profileVisible) end
 	end
 
 	local messagesVisible = showPhoneModel and app == "messenger" and not hasActiveConversation

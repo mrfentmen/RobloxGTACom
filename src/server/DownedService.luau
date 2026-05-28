@@ -9,7 +9,7 @@ local DownedService = {}
 local NORMAL_WALK_SPEED = 16
 local NORMAL_JUMP_POWER = 50
 local REVIVE_HEALTH = 40
-local AUTO_REVIVE_ENABLED = false
+local AUTO_REVIVE_ENABLED = true
 local AUTO_REVIVE_SECONDS = 20
 local OFFICIAL_DEATH_ANIMATION_SECONDS = 1.5
 local REVIVE_HOLD_SECONDS = 4
@@ -627,6 +627,7 @@ local function createPrompts(targetPlayer, root)
 	revivePrompt.HoldDuration = REVIVE_HOLD_SECONDS
 	revivePrompt.MaxActivationDistance = 10
 	revivePrompt.KeyboardKeyCode = Enum.KeyCode.R
+	revivePrompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 	revivePrompt.RequiresLineOfSight = false
 	revivePrompt.Enabled = false
 	revivePrompt.Parent = root
@@ -638,6 +639,7 @@ local function createPrompts(targetPlayer, root)
 	carryPrompt.HoldDuration = CARRY_HOLD_SECONDS
 	carryPrompt.MaxActivationDistance = 10
 	carryPrompt.KeyboardKeyCode = Enum.KeyCode.E
+	carryPrompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 	carryPrompt.RequiresLineOfSight = false
 	carryPrompt.Enabled = false
 	carryPrompt.Parent = root
@@ -649,6 +651,7 @@ local function createPrompts(targetPlayer, root)
 	stompPrompt.HoldDuration = 0
 	stompPrompt.MaxActivationDistance = STOMP_MAX_DISTANCE
 	stompPrompt.KeyboardKeyCode = Enum.KeyCode.T
+	stompPrompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 	stompPrompt.RequiresLineOfSight = false
 	stompPrompt.Enabled = false
 	stompPrompt.Parent = root
@@ -660,6 +663,7 @@ local function createPrompts(targetPlayer, root)
 	selfKillPrompt.HoldDuration = SELF_KILL_HOLD_SECONDS
 	selfKillPrompt.MaxActivationDistance = 10
 	selfKillPrompt.KeyboardKeyCode = Enum.KeyCode.K
+	selfKillPrompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 	selfKillPrompt.RequiresLineOfSight = false
 	selfKillPrompt.Enabled = false
 	selfKillPrompt.Parent = root
@@ -930,6 +934,16 @@ local function handleAction(player, payload)
 		return
 	end
 
+	if payload.action == "SystemReset" then
+		local state = getState(player)
+		if state.hasOfficialDeath then
+			return
+		end
+		player:SetAttribute(ATTR_FORCE_OFFICIAL_DEATH, true)
+		triggerOfficialDeath(player, true)
+		return
+	end
+
 	if payload.action == "GiveUp" then
 		local state = getState(player)
 		if state.isDowned and not state.hasOfficialDeath then
@@ -1064,12 +1078,30 @@ end
 
 local function onCharacter(player, character)
 	local state = getState(player)
+
+	-- If the player was downed (or mid-official-death) when Roblox's system
+	-- respawn button fired a new character, treat it as an official death so
+	-- they land at the hospital instead of re-entering the downed state.
+	local wasDownedOnRespawn = (state.isDowned or state.hasOfficialDeath)
+		and not pendingHospitalRespawn[player.UserId]
+
+	-- Disconnect all old character listeners before resetting state.
+	for _, conn in ipairs(state.connections) do
+		conn:Disconnect()
+	end
+	state.connections = {}
+
 	state.hasOfficialDeath = false
 	state.isDowned = false
 	state.downedStartedAt = 0
 	player:SetAttribute(ATTR_FORCE_OFFICIAL_DEATH, false)
 	player:SetAttribute(ATTR_IS_DOWNED, false)
 	setAnimationState(player, ANIMATION_STATE_NORMAL)
+
+	if wasDownedOnRespawn then
+		pendingHospitalRespawn[player.UserId] = true
+		player:SetAttribute(ATTR_PENDING_HOSPITAL_RESPAWN, true)
+	end
 
 	local humanoid = character:WaitForChild("Humanoid", 10)
 	local root = character:WaitForChild("HumanoidRootPart", 10)

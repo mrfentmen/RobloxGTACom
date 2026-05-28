@@ -1,5 +1,6 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
 local CollectionService = game:GetService("CollectionService")
 
@@ -14,6 +15,7 @@ local updatedRemote = remoteFolder:WaitForChild(DownedRemotes.Updated)
 local actionRemote = remoteFolder:WaitForChild(DownedRemotes.Action)
 
 local TAG_DOWNED_GUI = "DownedGUI"
+local resetBindable = Instance.new("BindableEvent")
 
 local refs = {
 	gui = nil,
@@ -63,8 +65,8 @@ local function resolveDownedGui()
 		end
 	end
 
-	refs.autoReviveLabel = findTextByName(refs.root or refs.gui, { "AutoRevive", "AutoReviveLabel", "AutoReviveTimer", "Data1" })
-	refs.bleedoutLabel = findTextByName(refs.root or refs.gui, { "OfficialDeath", "Bleedout", "BleedoutLabel", "OfficialDeathTimer", "Data2" })
+	refs.autoReviveLabel = findTextByName(refs.root or refs.gui, { "ReviveTime", "AutoRevive", "AutoReviveLabel", "AutoReviveTimer", "Data1" })
+	refs.bleedoutLabel = findTextByName(refs.root or refs.gui, { "Downed", "OfficialDeath", "Bleedout", "BleedoutLabel", "OfficialDeathTimer", "Data2" })
 
 	setUiVisible(false)
 	return refs.gui ~= nil or refs.root ~= nil
@@ -103,7 +105,29 @@ local function applySnapshot(snapshot)
 	end
 end
 
+local function bindResetButton()
+	task.spawn(function()
+		while true do
+			local ok = pcall(function()
+				StarterGui:SetCore("ResetButtonCallback", resetBindable)
+			end)
+			if ok then
+				break
+			end
+			task.wait(1)
+		end
+	end)
+
+	resetBindable.Event:Connect(function()
+		if actionRemote then
+			actionRemote:FireServer({ action = "SystemReset" })
+		end
+	end)
+end
+
 updatedRemote.OnClientEvent:Connect(applySnapshot)
+
+bindResetButton()
 
 local ok, snapshot = pcall(function()
 	return getSnapshotRemote:InvokeServer()

@@ -595,6 +595,7 @@ else
 prompt.ActionText = "Lockpick House"
 prompt.ObjectText = "Burglary"
 end
+prompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 if doorPromptConnections[doorInstance] then return end
 doorPromptConnections[doorInstance] = prompt.Triggered:Connect(function(player)
 startHouseAttempt(player, doorInstance)
@@ -624,6 +625,7 @@ prompt.HoldDuration = 0
 prompt.MaxActivationDistance = 8
 prompt.KeyboardKeyCode = Enum.KeyCode.E
 end
+prompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 if npcPromptConnections[npcModel] then return end
 npcPromptConnections[npcModel] = true
 end

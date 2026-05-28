@@ -117,6 +117,43 @@ local function bindTaggedGuiClose(buttonTag, guiTag)
 	CollectionService:GetInstanceAddedSignal(buttonTag):Connect(connectIfValid)
 end
 
+local function findInHudSections(guiHud, targetName)
+	if not guiHud then
+		return nil
+	end
+
+	local sections = {
+		guiHud,
+		guiHud:FindFirstChild("Frame"),
+		guiHud:FindFirstChild("Bottom"),
+		guiHud:FindFirstChild("Right"),
+		guiHud:FindFirstChild("Top"),
+	}
+
+	for _, section in ipairs(sections) do
+		if section and section.Name == targetName then
+			return section
+		end
+		if section then
+			local direct = section:FindFirstChild(targetName)
+			if direct then
+				return direct
+			end
+		end
+	end
+
+	for _, section in ipairs(sections) do
+		if section then
+			local found = section:FindFirstChild(targetName, true)
+			if found then
+				return found
+			end
+		end
+	end
+
+	return nil
+end
+
 -- ── Keyboard shortcuts ────────────────────────────────────────────────────────
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then return end
@@ -189,14 +226,17 @@ task.spawn(function()
 
 	-- ── GUIHUD ────────────────────────────────────────────────────────────────
 	local guiHud       = playerGui:WaitForChild("GUIHUD")
-	local hudFrame     = guiHud:WaitForChild("Frame")
-	local startMenu    = hudFrame:FindFirstChild("StartMenu")
-	local startMenuBtn = hudFrame:FindFirstChild("StartMenuButton")
-	local phoneTrigger = hudFrame:WaitForChild("PhoneTrigger")
+	local startMenu    = findInHudSections(guiHud, "StartMenu")
+	local startMenuBtn = findInHudSections(guiHud, "StartMenuButton")
+	local phoneTrigger = findInHudSections(guiHud, "PhoneTrigger")
 
-	phoneTrigger.MouseButton1Click:Connect(function()
-		fireAction("ToggleOpen")
-	end)
+	if phoneTrigger and (phoneTrigger:IsA("TextButton") or phoneTrigger:IsA("ImageButton")) then
+		phoneTrigger.MouseButton1Click:Connect(function()
+			fireAction("ToggleOpen")
+		end)
+	else
+		warn("[PhoneHud] PhoneTrigger not found in GUIHUD sections")
+	end
 
 	if startMenu and startMenu:IsA("GuiObject")
 		and startMenuBtn and (startMenuBtn:IsA("TextButton") or startMenuBtn:IsA("ImageButton"))
@@ -205,7 +245,7 @@ task.spawn(function()
 			startMenu.Visible = not startMenu.Visible
 		end)
 	else
-		warn("[PhoneHud] StartMenu or StartMenuButton not found under GUIHUD.Frame")
+		warn("[PhoneHud] StartMenu or StartMenuButton not found in GUIHUD sections")
 	end
 
 	-- ── Non-phone HUD GUIs ────────────────────────────────────────────────────

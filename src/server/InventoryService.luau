@@ -2357,6 +2357,7 @@ local function ensureSafePrompt(safeInstance)
 		prompt.RequiresLineOfSight = false
 		prompt.Parent = promptPart
 	end
+	prompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 
 	if safePromptConnections[safeInstance] then
 		return
@@ -2490,7 +2491,7 @@ local function ensureVendorPrompt(vendorInstance)
 	prompt.ActionText = "Open Vendor"
 	prompt.ObjectText = "Weapon Vendor"
 	prompt.KeyboardKeyCode = Enum.KeyCode.E
-	prompt.GamepadKeyCode = Enum.KeyCode.ButtonX
+	prompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 	prompt.HoldDuration = 0
 	prompt.MaxActivationDistance = 10
 	prompt.RequiresLineOfSight = false
@@ -2684,6 +2685,7 @@ local function ensureRepairPrompt(repairInstance)
 		prompt.RequiresLineOfSight = false
 		prompt.Parent = promptPart
 	end
+	prompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 
 	if repairPromptConnections[repairInstance] then
 		return
@@ -2768,6 +2770,7 @@ local function ensurePawnPrompt(pawnInstance)
 		prompt.RequiresLineOfSight = false
 		prompt.Parent = promptPart
 	end
+	prompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 
 	if pawnPromptConnections[pawnInstance] then
 		return
@@ -2852,6 +2855,7 @@ local function ensureStorePrompt(storeInstance)
 	local storeType = getStoreType(storeInstance)
 	prompt.ActionText = "Open Shop"
 	prompt.ObjectText = getStoreDisplayLabel(storeType)
+	prompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 
 	if storePromptConnections[storeInstance] then
 		return

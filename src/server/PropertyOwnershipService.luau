@@ -262,6 +262,7 @@ local function setupClaimPrompt(home)
 		prompt.RequiresLineOfSight   = false
 		prompt.Parent                = promptPart
 	end
+	prompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 
 	refreshPrompt(prompt, home)
 
