@@ -31,6 +31,14 @@ local getSnapshotRemote = remoteFolder:WaitForChild(PhoneRemotes.GetSnapshot)
 local updatedRemote     = remoteFolder:WaitForChild(PhoneRemotes.Updated)
 
 local taggedButtonConnections = setmetatable({}, { __mode = "k" })
+local HUD_EXCLUSIVE_GUI_TAGS = {
+	"EmotesGUI",
+	"QuestGUI",
+	"JobsGUI",
+	"LevelsGUI",
+	"SettingsGUI",
+	"GameSettingsGUI",
+}
 
 -- ── Helpers ───────────────────────────────────────────────────────────────────
 local function fireAction(action, extra)
@@ -91,10 +99,19 @@ local function closeTaggedGui(tagName)
 	end
 end
 
+local function closeExclusiveHudGuis(exceptTag)
+	for _, tagName in ipairs(HUD_EXCLUSIVE_GUI_TAGS) do
+		if tagName ~= exceptTag then
+			closeTaggedGui(tagName)
+		end
+	end
+end
+
 local function bindTaggedGuiOpen(buttonTag, guiTag)
 	local function connectIfValid(instance)
 		if not instance:IsDescendantOf(playerGui) then return end
 		connectButton(instance, function()
+			closeExclusiveHudGuis(guiTag)
 			openTaggedGui(guiTag)
 		end)
 	end

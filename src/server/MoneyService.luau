@@ -1,5 +1,4 @@
 local Players = game:GetService("Players")
-local DataStoreService = game:GetService("DataStoreService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
 local RunService = game:GetService("RunService")
@@ -7,6 +6,7 @@ local CollectionService = game:GetService("CollectionService")
 
 local MoneyRemotes = require(ReplicatedStorage.Shared.MoneyRemotes)
 local AdminConfig = require(ReplicatedStorage.Shared.AdminConfig)
+local DataStoreAdapter = require(script.Parent:WaitForChild("DataStoreAdapter"))
 
 local MoneyService = {}
 
@@ -38,7 +38,7 @@ local CASH_SPAWN_VERTICAL_IMPULSE_MAX = 30
 local CASH_RECOVERY_CHECK_SECONDS = 0.4
 local CASH_TERRAIN_OVERHEAD_CHECK_STUDS = 40
 
-local moneyStore = DataStoreService:GetDataStore(DATASTORE_NAME)
+local moneyStore = DataStoreAdapter.GetDataStore(DATASTORE_NAME)
 local playerData = {}
 local isDirty = {}
 local deathConnections = {}

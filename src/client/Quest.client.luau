@@ -152,9 +152,15 @@ end
 
 local taggedPromptConnections = setmetatable({}, { __mode = "k" })
 local tagAddedConnections = {}
+local taggedInstanceRetryConnections = setmetatable({}, { __mode = "k" })
 
 local function disconnectTagListeners()
 	for _, conn in pairs(taggedPromptConnections) do
+		if conn then
+			conn:Disconnect()
+		end
+	end
+	for _, conn in pairs(taggedInstanceRetryConnections) do
 		if conn then
 			conn:Disconnect()
 		end
@@ -166,6 +172,7 @@ local function disconnectTagListeners()
 	end
 	tagAddedConnections = {}
 	taggedPromptConnections = setmetatable({}, { __mode = "k" })
+	taggedInstanceRetryConnections = setmetatable({}, { __mode = "k" })
 end
 
 local function getTaggedBasePart(instance)
@@ -179,9 +186,27 @@ local function getTaggedBasePart(instance)
 end
 
 local function connectVisitNpcTag(tag)
+	local function clearRetryConnection(instance)
+		local conn = taggedInstanceRetryConnections[instance]
+		if conn then
+			conn:Disconnect()
+			taggedInstanceRetryConnections[instance] = nil
+		end
+	end
+
 	local function attachPromptsForInstance(instance)
 		-- Search whole tree for existing ProximityPrompts
 		local found = false
+		if instance:IsA("ProximityPrompt") and not taggedPromptConnections[instance] then
+			found = true
+			taggedPromptConnections[instance] = instance.Triggered:Connect(function()
+				actionRemote:FireServer({
+					action = "ObjectiveEvent",
+					eventType = "visit_npc",
+					tag = tag,
+				})
+			end)
+		end
 		local candidates = instance:GetDescendants()
 		for _, desc in ipairs(candidates) do
 			if desc:IsA("ProximityPrompt") and not taggedPromptConnections[desc] then
@@ -209,6 +234,7 @@ local function connectVisitNpcTag(tag)
 				attachPart = instance:FindFirstChildWhichIsA("BasePart", true)
 			end
 			if attachPart then
+				clearRetryConnection(instance)
 				local prompt = Instance.new("ProximityPrompt")
 				prompt.ActionText = "Talk"
 				prompt.ObjectText = tag
@@ -222,8 +248,16 @@ local function connectVisitNpcTag(tag)
 					})
 				end)
 			else
-				warn("[Quest] Could not find a part to attach ProximityPrompt for tag:", tag)
+					if not taggedInstanceRetryConnections[instance] and instance:IsDescendantOf(game) then
+						taggedInstanceRetryConnections[instance] = instance.DescendantAdded:Connect(function(desc)
+							if desc:IsA("BasePart") or desc:IsA("ProximityPrompt") then
+								attachPromptsForInstance(instance)
+							end
+						end)
+					end
 			end
+			else
+				clearRetryConnection(instance)
 		end
 	end
 

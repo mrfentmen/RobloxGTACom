@@ -1,9 +1,9 @@
 local Players = game:GetService("Players")
-local DataStoreService = game:GetService("DataStoreService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local CodeConfig = require(ReplicatedStorage.Shared.CodeConfig)
 local CodeRemotes = require(ReplicatedStorage.Shared.CodeRemotes)
+local DataStoreAdapter = require(script.Parent:WaitForChild("DataStoreAdapter"))
 
 local CodeService = {}
 
@@ -12,9 +12,9 @@ local GLOBAL_STORE_NAME = "CodeGlobalRedemptions_v1"
 local ANALYTICS_STORE_NAME = "CodeRedemptionAnalytics_v1"
 local PLAYER_ANALYTICS_RECENT_LIMIT = 25
 
-local playerStore = DataStoreService:GetDataStore(PLAYER_STORE_NAME)
-local globalStore = DataStoreService:GetDataStore(GLOBAL_STORE_NAME)
-local analyticsStore = DataStoreService:GetDataStore(ANALYTICS_STORE_NAME)
+local playerStore = DataStoreAdapter.GetDataStore(PLAYER_STORE_NAME)
+local globalStore = DataStoreAdapter.GetDataStore(GLOBAL_STORE_NAME)
+local analyticsStore = DataStoreAdapter.GetDataStore(ANALYTICS_STORE_NAME)
 
 local playerData = {}
 local serverUsesByCode = {}

@@ -1,18 +1,18 @@
 local CollectionService = game:GetService("CollectionService")
-local DataStoreService  = game:GetService("DataStoreService")
 local Players           = game:GetService("Players")
 
 local BurglaryConfig   = require(game:GetService("ReplicatedStorage").Shared.BurglaryConfig)
 local InventoryService = require(script.Parent.InventoryService)
 local MoneyService     = require(script.Parent.MoneyService)
+local DataStoreAdapter = require(script.Parent:WaitForChild("DataStoreAdapter"))
 
 local MARKET_TAG = BurglaryConfig.Tags.MarketHome
 
 -- DataStores
 -- Per-property: "prop_<homeName>" -> ownerUserId (number)
-local propStore       = DataStoreService:GetDataStore("PropertyOwnership_v1")
+local propStore       = DataStoreAdapter.GetDataStore("PropertyOwnership_v1")
 -- Per-player:   "player_<userId>" -> { tier, safeSnapshot }
-local playerPropStore = DataStoreService:GetDataStore("PlayerProperty_v1")
+local playerPropStore = DataStoreAdapter.GetDataStore("PlayerProperty_v1")
 
 local PropertyOwnershipService = {}
 

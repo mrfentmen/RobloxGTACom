@@ -1,11 +1,11 @@
 local Players = game:GetService("Players")
-local DataStoreService = game:GetService("DataStoreService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CollectionService = game:GetService("CollectionService")
 
 local QuestConfig = require(ReplicatedStorage.Shared.QuestConfig)
 local QuestRemotes = require(ReplicatedStorage.Shared.QuestRemotes)
 local FishingConfig = require(ReplicatedStorage.Shared.FishingConfig)
+local DataStoreAdapter = require(script.Parent:WaitForChild("DataStoreAdapter"))
 
 local QuestService = {}
 
@@ -35,7 +35,7 @@ local RARITY_TIER = {
 	legendary = 5,
 }
 
-local questStore = DataStoreService:GetDataStore(DATASTORE_NAME)
+local questStore = DataStoreAdapter.GetDataStore(DATASTORE_NAME)
 local playerData = {}
 local isDirty = {}
 local remotes: any = {}

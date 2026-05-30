@@ -6,6 +6,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 
 local CarRemotes = require(ReplicatedStorage.Shared.CarRemotes)
+local InventoryRemotes = require(ReplicatedStorage.Shared.InventoryRemotes)
 
 local localPlayer = Players.LocalPlayer
 local playerGui = localPlayer:WaitForChild("PlayerGui") -- luacheck: ignore
@@ -13,6 +14,8 @@ local playerGui = localPlayer:WaitForChild("PlayerGui") -- luacheck: ignore
 local remotesFolder = ReplicatedStorage:WaitForChild(CarRemotes.FolderName)
 local openedRemote = remotesFolder:WaitForChild(CarRemotes.DealershipOpened)
 local actionRemote = remotesFolder:WaitForChild(CarRemotes.DealershipAction)
+local inventoryRemoteFolder = ReplicatedStorage:WaitForChild(InventoryRemotes.FolderName)
+local inventoryNoticeRemote = inventoryRemoteFolder:WaitForChild(InventoryRemotes.Notice)
 
 local function findDescendantByName(root, name)
 	if not root then
@@ -58,12 +61,21 @@ repeat
 until screenGui
 
 -- Resolve elements from the existing hierarchy
-local frame = screenGui:FindFirstChild("Frame")
-if not frame then
-	frame = findDescendantByName(screenGui, "Frame")
-end
-if not frame and taggedGuiRoot and taggedGuiRoot:IsA("GuiObject") then
+local frame = nil
+if taggedGuiRoot and taggedGuiRoot:IsA("GuiObject") then
 	frame = taggedGuiRoot
+end
+if not frame and taggedGuiRoot then
+	frame = taggedGuiRoot:FindFirstChild("Frame")
+	if not frame then
+		frame = findDescendantByName(taggedGuiRoot, "Frame")
+	end
+end
+if not frame then
+	frame = screenGui:FindFirstChild("Frame")
+	if not frame then
+		frame = findDescendantByName(screenGui, "Frame")
+	end
 end
 if not frame then
 	for _, desc in ipairs(screenGui:GetDescendants()) do
@@ -117,6 +129,9 @@ local pendingTemplateName = nil
 local hiddenHudStates = {}
 local currentSpawnPart = nil
 local previewModel = nil
+local currentWallet = 0
+local showBuyPanel
+local updateSelectionUi
 
 local cameraRestore = {
 	active = false,
@@ -132,6 +147,10 @@ local function setText(instance, text)
 	if instance and (instance:IsA("TextLabel") or instance:IsA("TextButton") or instance:IsA("TextBox")) then
 		instance.Text = text
 	end
+end
+
+local function setHintMessage(message)
+	setText(hintLabel, tostring(message or ""))
 end
 
 local function findTextInButton(button)
@@ -160,6 +179,31 @@ end
 local function setPanelVisible(panel, visible)
 	if panel and panel:IsA("GuiObject") then
 		panel.Visible = visible
+	end
+end
+
+local function ensureGuiChainVisible(instance)
+	local current = instance
+	while current and current ~= screenGui do
+		if current:IsA("GuiObject") then
+			current.Visible = true
+		end
+		current = current.Parent
+	end
+	if screenGui then
+		screenGui.Enabled = true
+	end
+end
+
+local function restoreDealershipUiState()
+	ensureGuiChainVisible(taggedGuiRoot)
+	ensureGuiChainVisible(frame)
+	ensureGuiChainVisible(buyPanel)
+	ensureGuiChainVisible(legacyListContainer)
+	showBuyPanel()
+	updateSelectionUi()
+	if frame and frame:IsA("GuiObject") then
+		frame.Active = true
 	end
 end
 
@@ -509,7 +553,7 @@ local function refreshArrowState()
 	if rightButton then rightButton.Visible = canGoRight end
 end
 
-local function showBuyPanel()
+showBuyPanel = function()
 	setPanelVisible(buyPanel, true)
 	setPanelVisible(confirmPanel, false)
 	pendingTemplateName = nil
@@ -520,13 +564,14 @@ local function showConfirmPanel()
 	setPanelVisible(confirmPanel, true)
 end
 
-local function updateSelectionUi()
+updateSelectionUi = function()
 	warn("[UpdateSelectionUi] Called")
 	local selected = getSelectedVehicle()
 	if not selected then
 		setText(buyItemName, "No Vehicles")
 		setText(buyCostAmount, "$0")
 		setText(confirmCarAmount, "$0")
+		setHintMessage("No vehicles available")
 		cleanupPreviewModel()
 		refreshArrowState()
 		return
@@ -534,6 +579,7 @@ local function updateSelectionUi()
 
 	local displayName = tostring(selected.displayName or selected.templateName or "Vehicle")
 	local price = tonumber(selected.price) or 0
+	local canAfford = selected.owned == true or currentWallet >= price
 	setText(buyItemName, displayName)
 	setText(buyCostAmount, string.format("$%d", price))
 	setText(confirmCarAmount, string.format("$%d", price))
@@ -542,9 +588,16 @@ local function updateSelectionUi()
 		local textNode = findTextInButton(buyButton)
 		if selected.owned == true then
 			setText(textNode, "Spawn Owned")
+			setHintMessage("Spawn your owned vehicle")
 		else
 			setText(textNode, "Buy Car")
+			if canAfford then
+				setHintMessage("Confirm purchase to spawn this vehicle")
+			else
+				setHintMessage(string.format("Need $%d more to buy this vehicle", math.max(0, price - currentWallet)))
+			end
 		end
+		setButtonEnabled(buyButton, canAfford)
 	end
 
 	warn(string.format("[UpdateSelectionUi] Calling showSelectedVehiclePreview with vehicle: %s", selected.templateName))
@@ -628,6 +681,7 @@ local function render(payload)
 	if walletLabel then
 		walletLabel.Text = string.format("$%d", tonumber(payload.wallet) or 0)
 	end
+	currentWallet = math.max(0, math.floor(tonumber(payload.wallet) or 0))
 
 	local vehicleCount = #vehicles
 
@@ -653,7 +707,7 @@ local function render(payload)
 
 	showBuyPanel()
 	warn("[Render] About to call updateSelectionUi")
-	updateSelectionUi()
+	restoreDealershipUiState()
 	renderLegacyList(payload)
 
 	if vehicleCount == 0 then
@@ -662,7 +716,6 @@ local function render(payload)
 		setButtonEnabled(rightButton, false)
 		return
 	end
-	setButtonEnabled(buyButton, true)
 	setButtonEnabled(leftButton, true)
 	setButtonEnabled(rightButton, true)
 	refreshArrowState()
@@ -711,6 +764,11 @@ if buyButton and buyButton:IsA("GuiButton") then
 		if not selected or not selected.templateName then
 			return
 		end
+		local price = tonumber(selected.price) or 0
+		if selected.owned ~= true and currentWallet < price then
+			setHintMessage(string.format("Need $%d more to buy this vehicle", math.max(0, price - currentWallet)))
+			return
+		end
 		pendingTemplateName = selected.templateName
 		showConfirmPanel()
 		updateSelectionUi()
@@ -748,9 +806,17 @@ openedRemote.OnClientEvent:Connect(function(payload)
 	end
 	render(payload)
 	setGuiHudHidden(true)
-	if screenGui then
-		screenGui.Enabled = true
+	restoreDealershipUiState()
+end)
+
+inventoryNoticeRemote.OnClientEvent:Connect(function(message)
+	if typeof(message) ~= "string" or message == "" then
+		return
 	end
+	if screenGui and screenGui.Enabled then
+		setHintMessage(message)
+	end
+	warn("[DealershipNotice] " .. message)
 end)
 
 if screenGui then

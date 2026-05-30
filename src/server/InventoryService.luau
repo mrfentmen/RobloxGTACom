@@ -1,5 +1,4 @@
 local Players = game:GetService("Players")
-local DataStoreService = game:GetService("DataStoreService")
 local MarketplaceService = game:GetService("MarketplaceService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
@@ -47,7 +46,7 @@ local SHOP_TYPE_FISHING_TAG = "fishing"
 local SHOP_TYPE_HACKING_TAG = "hacking"
 local STORE_ACCESS_SECONDS = 120
 
-local inventoryStore = DataStoreService:GetDataStore(DATASTORE_NAME)
+local inventoryStore = require(script.Parent:WaitForChild("DataStoreAdapter")).GetDataStore(DATASTORE_NAME)
 local playerData = {}
 local isDirty = {}
 local deathConnections = {}
@@ -2894,6 +2893,16 @@ local function tryPickupDrop(player, part)
 		return
 	end
 
+	local droppedByUserId = part:GetAttribute("DroppedByUserId")
+	local ownerPickupUnlockAt = part:GetAttribute("OwnerPickupUnlockAt")
+	if typeof(droppedByUserId) == "number"
+		and droppedByUserId == player.UserId
+		and typeof(ownerPickupUnlockAt) == "number"
+		and os.clock() < ownerPickupUnlockAt
+	then
+		return
+	end
+
 	local nextPickupAt = part:GetAttribute("NextPickupAt")
 	if typeof(nextPickupAt) == "number" and os.clock() < nextPickupAt then
 		return
@@ -2987,6 +2996,8 @@ local function createDropPart(itemId, amount, basePosition, weaponMeta)
 	part.Parent = workspace
 	part:SetAttribute("ItemId", itemId)
 	part:SetAttribute("Amount", amount)
+	part:SetAttribute("DroppedByUserId", player.UserId)
+	part:SetAttribute("OwnerPickupUnlockAt", os.clock() + 0.75)
 	if weaponMeta and (InventoryConfig.isWeaponItem(itemId) or FishingConfig.isRodItemId(itemId)) then
 		local defaultMaxDurability = InventoryConfig.isWeaponItem(itemId)
 			and InventoryConfig.getWeaponMaxDurability(itemId)

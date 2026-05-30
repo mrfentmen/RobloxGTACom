@@ -1,5 +1,4 @@
 local Players = game:GetService("Players")
-local DataStoreService = game:GetService("DataStoreService")
 local MarketplaceService = game:GetService("MarketplaceService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -11,6 +10,7 @@ local PhoneRemotes = require(ReplicatedStorage.Shared.PhoneRemotes)
 
 local MoneyService = require(script.Parent:WaitForChild("MoneyService"))
 local JobService = require(script.Parent:WaitForChild("JobService"))
+local DataStoreAdapter = require(script.Parent:WaitForChild("DataStoreAdapter"))
 
 local PhoneService = {}
 
@@ -1084,7 +1084,7 @@ function PhoneService.SetOpen(player, isOpen)
 end
 
 function PhoneService.Init()
-	phoneStore = DataStoreService:GetDataStore(PHONE_STORE_NAME)
+	phoneStore = DataStoreAdapter.GetDataStore(PHONE_STORE_NAME)
 
 	local folder = ReplicatedStorage:FindFirstChild(PhoneRemotes.FolderName)
 	if folder and not folder:IsA("Folder") then

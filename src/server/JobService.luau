@@ -1,18 +1,18 @@
 local Players = game:GetService("Players")
-local DataStoreService = game:GetService("DataStoreService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
 local JobConfig = require(ReplicatedStorage.Shared.JobConfig)
 local JobRemotes = require(ReplicatedStorage.Shared.JobRemotes)
 local AdminConfig = require(ReplicatedStorage.Shared.AdminConfig)
+local DataStoreAdapter = require(script.Parent:WaitForChild("DataStoreAdapter"))
 
 local JobService = {}
 
 local DATASTORE_NAME = "PlayerJobs_v2"
 local AUTOSAVE_SECONDS = 60
 
-local jobStore = DataStoreService:GetDataStore(DATASTORE_NAME)
+local jobStore = DataStoreAdapter.GetDataStore(DATASTORE_NAME)
 local playerData = {}
 local isDirty    = {}
 local remotes: any = {}

@@ -1,10 +1,10 @@
 local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local DataStoreService = game:GetService("DataStoreService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local MoneyService = require(script.Parent.MoneyService)
+local DataStoreAdapter = require(script.Parent:WaitForChild("DataStoreAdapter"))
 
 local CarService = {}
 
@@ -69,6 +69,7 @@ local AUTO_FIX_CONFIG_DEFAULTS = {
 	GyroP = 4000,
 	GyroD = 850,
 }
+local DEALERSHIP_SPAWN_MAX_HEIGHT_OFFSET = 8
 local DEALERSHIP_DEFAULT_PRICES = {
 	low = 7500,
 	med = 18000,
@@ -79,7 +80,7 @@ local cars = {}
 local steppedConnection = nil
 local registerCar
 local findOwnedRecordByTemplate
-local ownedStore = DataStoreService:GetDataStore(OWNED_VEHICLE_DATASTORE)
+local ownedStore = DataStoreAdapter.GetDataStore(OWNED_VEHICLE_DATASTORE)
 local ownedByUserId = {}
 local ownedDirtyByUserId = {}
 local activeOwnedModelByUserId = {}
@@ -485,41 +486,34 @@ local function findTemplateByTier(tier)
 	end)
 end
 
-local function resolveSpawnPointForDealership(dealership)
+local function findNearestTaggedSpawn(dealership, tagName)
 	local dealershipOriginPart = resolvePromptPart(dealership)
 	local dealershipOriginPos = dealershipOriginPart and dealershipOriginPart.Position or nil
-
-	local function findTaggedSpawn(tagName)
-		local bestPart = nil
-		local bestDistance = math.huge
-		for _, tagged in ipairs(CollectionService:GetTagged(tagName)) do
-			if tagged:IsA("BasePart") then
-				if tagged:IsDescendantOf(dealership) then
-					return tagged
-				end
-				if dealershipOriginPos then
-					local distance = (tagged.Position - dealershipOriginPos).Magnitude
-					if distance < bestDistance then
-						bestDistance = distance
-						bestPart = tagged
-					end
-				elseif not bestPart then
+	local bestPart = nil
+	local bestDistance = math.huge
+	for _, tagged in ipairs(CollectionService:GetTagged(tagName)) do
+		if tagged:IsA("BasePart") then
+			if tagged:IsDescendantOf(dealership) then
+				return tagged
+			end
+			if dealershipOriginPos then
+				local distance = (tagged.Position - dealershipOriginPos).Magnitude
+				if distance < bestDistance then
+					bestDistance = distance
 					bestPart = tagged
 				end
+			elseif not bestPart then
+				bestPart = tagged
 			end
 		end
-		return bestPart
 	end
+	return bestPart
+end
 
-	local showcaseTagged = findTaggedSpawn(SHOWCASE_SPAWN_POINT_TAG)
+local function resolveShowcaseSpawnPointForDealership(dealership)
+	local showcaseTagged = findNearestTaggedSpawn(dealership, SHOWCASE_SPAWN_POINT_TAG)
 	if showcaseTagged then
 		return showcaseTagged
-	end
-
-	for _, tagged in ipairs(CollectionService:GetTagged(CAR_SPAWN_POINT_TAG)) do
-		if tagged:IsA("BasePart") and tagged:IsDescendantOf(dealership) then
-			return tagged
-		end
 	end
 
 	local namedShowcase = dealership:FindFirstChild(SHOWCASE_SPAWN_POINT_TAG, true)
@@ -527,12 +521,40 @@ local function resolveSpawnPointForDealership(dealership)
 		return namedShowcase
 	end
 
-	local named = dealership:FindFirstChild(CAR_SPAWN_POINT_TAG, true)
-	if named and named:IsA("BasePart") then
-		return named
+	return nil
+end
+
+local function resolveVehicleSpawnPointForDealership(dealership)
+	local dealershipOriginPart = resolvePromptPart(dealership)
+	local taggedSpawn = findNearestTaggedSpawn(dealership, CAR_SPAWN_POINT_TAG)
+	if taggedSpawn then
+		if dealershipOriginPart and (taggedSpawn.Position.Y - dealershipOriginPart.Position.Y) > DEALERSHIP_SPAWN_MAX_HEIGHT_OFFSET then
+			warn(string.format(
+				"[CarService] Ignoring elevated dealership spawn point %s for %s (offsetY=%.2f)",
+				taggedSpawn:GetFullName(),
+				dealership:GetFullName(),
+				taggedSpawn.Position.Y - dealershipOriginPart.Position.Y
+			))
+		else
+		return taggedSpawn
+		end
 	end
 
-	return resolvePromptPart(dealership)
+	local named = dealership:FindFirstChild(CAR_SPAWN_POINT_TAG, true)
+	if named and named:IsA("BasePart") then
+		if dealershipOriginPart and (named.Position.Y - dealershipOriginPart.Position.Y) > DEALERSHIP_SPAWN_MAX_HEIGHT_OFFSET then
+			warn(string.format(
+				"[CarService] Ignoring elevated named dealership spawn point %s for %s (offsetY=%.2f)",
+				named:GetFullName(),
+				dealership:GetFullName(),
+				named.Position.Y - dealershipOriginPart.Position.Y
+			))
+		else
+		return named
+		end
+	end
+
+	return nil
 end
 
 local function getGroundPosition(position, ignoreList, extentsY)
@@ -757,7 +779,7 @@ local function openDealershipForPlayer(player, dealership)
 		return
 	end
 	grantDealershipAccess(player, dealership)
-	local spawnPoint = resolveSpawnPointForDealership(dealership)
+	local spawnPoint = resolveShowcaseSpawnPointForDealership(dealership)
 	local wallet = MoneyService.GetMoney(player)
 	dealershipRemotes.opened:FireClient(player, {
 		dealershipName = dealership.Name,
@@ -786,7 +808,7 @@ local function purchaseFromDealership(player, dealership, requestedTemplateName)
 	local data = getOwnedData(player)
 	local alreadyOwned = findOwnedRecordByTemplate(data, template.Name)
 	if alreadyOwned then
-		local spawnPoint = resolveSpawnPointForDealership(dealership)
+		local spawnPoint = resolveVehicleSpawnPointForDealership(dealership)
 		local spawned, message = spawnOwnedVehicleFromRecord(player, alreadyOwned, spawnPoint)
 		sendNotice(player, spawned and message or "Could not call owned vehicle")
 		fireInventoryChanged(player)
@@ -807,7 +829,7 @@ local function purchaseFromDealership(player, dealership, requestedTemplateName)
 
 	local record = createVehicleRecord(data, template, tier, price)
 	markOwnedDirty(player)
-	local firstSpawnPoint = resolveSpawnPointForDealership(dealership)
+	local firstSpawnPoint = resolveVehicleSpawnPointForDealership(dealership)
 	local spawned, spawnMessage = spawnOwnedVehicleFromRecord(player, record, firstSpawnPoint)
 	if not spawned then
 		data.vehicles[record.vehicleId] = nil
@@ -817,7 +839,7 @@ local function purchaseFromDealership(player, dealership, requestedTemplateName)
 				break
 			end
 		end
-		MoneyService.AddMoney(player, price)
+		MoneyService.AddMoney(player, price, "car_sale")
 		sendNotice(player, spawnMessage)
 		return
 	end
@@ -1291,6 +1313,10 @@ local function getThrusters(model)
 	return thrusters
 end
 
+local function isWheelWeld(instance)
+	return instance and (instance:IsA("Weld") or instance:IsA("Motor6D"))
+end
+
 local function hasFrontSteeringVisualThrusters(chassis, thrusters)
 	for _, thruster in ipairs(thrusters) do
 		if thruster and thruster.Parent then
@@ -1304,10 +1330,6 @@ local function hasFrontSteeringVisualThrusters(chassis, thrusters)
 		end
 	end
 	return false
-end
-
-local function isWheelWeld(instance)
-	return instance and (instance:IsA("Weld") or instance:IsA("Motor6D"))
 end
 
 local function updateThruster(state, thruster)

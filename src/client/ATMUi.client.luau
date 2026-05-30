@@ -49,7 +49,7 @@ local refs = {
 }
 
 -- Set to false to silence ATM hack debug logs without deleting them
-local DEBUG_HACK = true
+local DEBUG_HACK = false
 local function hackLog(...)
 	if DEBUG_HACK then
 		print("[ATMHackFlow]", ...)
@@ -848,6 +848,8 @@ end
 
 local function closeUi()
 	isAtmOpen = false
+	isDraggingDepositSlider = false
+	isDraggingWithdrawSlider = false
 	-- Cancel any in-flight block-gate flash so it never fires after leaving the ATM
 	blockAccessToken += 1
 	if refs.blockAccess and refs.blockAccess:IsA("GuiObject") then
@@ -1134,9 +1136,11 @@ noticeRemote.OnClientEvent:Connect(function(message)
 end)
 
 atmOpenedRemote.OnClientEvent:Connect(function(payload)
-	if not refs.atmGui then
-		resolveAndBindUi()
-	end
+	isDraggingDepositSlider = false
+	isDraggingWithdrawSlider = false
+	depositSliderInitialized = false
+	withdrawSliderInitialized = false
+	resolveAndBindUi()
 	isAtmOpen = true
 	setRootOpen(true)
 	showHomePage()

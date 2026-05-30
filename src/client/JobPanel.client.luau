@@ -34,6 +34,14 @@ local jobsGuiSnapshotHandlers = setmetatable({}, { __mode = "k" })
 local levelsGuiResetters    = setmetatable({}, { __mode = "k" })
 local levelsGuiRefreshers   = setmetatable({}, { __mode = "k" })
 local taggedButtonConnections = setmetatable({}, { __mode = "k" })
+local HUD_EXCLUSIVE_GUI_TAGS = {
+	"EmotesGUI",
+	"QuestGUI",
+	"JobsGUI",
+	"LevelsGUI",
+	"SettingsGUI",
+	"GameSettingsGUI",
+}
 
 -- ── Utilities ─────────────────────────────────────────────────────────────────
 local function setGuiVisible(instance, visible)
@@ -99,11 +107,20 @@ local function closeTaggedGui(tagName)
 	return gui
 end
 
+local function closeExclusiveHudGuis(exceptTag)
+	for _, tagName in ipairs(HUD_EXCLUSIVE_GUI_TAGS) do
+		if tagName ~= exceptTag then
+			closeTaggedGui(tagName)
+		end
+	end
+end
+
 -- Binds buttonTag → open guiTag, calling onOpen(gui) once opened.
 local function bindTaggedGuiOpen(buttonTag, guiTag, onOpen)
 	local function connectIfValid(instance)
 		if not instance:IsDescendantOf(playerGui) then return end
 		connectButton(instance, function()
+			closeExclusiveHudGuis(guiTag)
 			local openedGui = openTaggedGui(guiTag)
 			if openedGui and onOpen then
 				onOpen(openedGui)

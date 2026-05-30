@@ -13,8 +13,9 @@ local isMobileDevice = UserInputService.TouchEnabled
 local MAX_STAMINA = 100
 local SPRINT_SECONDS_TO_ZERO_AT_LEVEL_1 = 10
 local SPRINT_DRAIN_PER_SECOND = MAX_STAMINA / SPRINT_SECONDS_TO_ZERO_AT_LEVEL_1
-local JUMP_COST = 25
-local JUMP_COOLDOWN_SECONDS = 2
+local JUMP_COST = MAX_STAMINA * 0.25 -- 25% per jump -> 4 jumps from full before recharge
+local JUMP_REGEN_DELAY = 0.75 -- seconds after a jump before stamina begins regenerating again
+local JUMP_DEBOUNCE = 0.15 -- ignore duplicate Jumping events fired within this window
 local REGEN_PER_SECOND = 18
 local CROUCH_SPEED_FACTOR = 0.55
 local CONTROLLER_ACTION_PRIORITY = Enum.ContextActionPriority.High.Value + 100
@@ -27,7 +28,10 @@ local staminaLayouts = {}
 local humanoid = nil
 local characterConn = nil
 local walkSpeedConn = nil
-local nextJumpAt = 0
+local jumpingConn = nil
+local lastJumpAt = 0
+local regenLockUntil = 0
+local jumpEnabledState = nil
 
 local sprintInputHeld = false
 local sprintActive = false
@@ -156,10 +160,47 @@ local function setCrouchActive(active)
 	applyMovementState()
 end
 
+-- Enable jumping only while the player can actually afford a jump. Disabling the
+-- Jumping humanoid state hard-blocks the default controller, so holding Space
+-- cannot produce jumps you don't have stamina for.
+local function updateJumpAvailability()
+	if not humanoid then
+		return
+	end
+	local canJump = currentStamina >= JUMP_COST
+	if jumpEnabledState ~= canJump then
+		jumpEnabledState = canJump
+		humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping, canJump)
+	end
+end
+
+-- Charge stamina for every real jump. Humanoid.Jumping fires once per jump from
+-- any source (keyboard, gamepad, touch), so this is the single point of truth.
+local function onHumanoidJumped()
+	local now = os.clock()
+	if now - lastJumpAt < JUMP_DEBOUNCE then
+		return
+	end
+	lastJumpAt = now
+	regenLockUntil = now + JUMP_REGEN_DELAY
+
+	if crouchActive then
+		setCrouchActive(false)
+	end
+
+	setStamina(currentStamina - JUMP_COST)
+	updateJumpAvailability()
+	applyStaminaBarVisuals()
+end
+
 local function clearHumanoidConnections()
 	if walkSpeedConn then
 		walkSpeedConn:Disconnect()
 		walkSpeedConn = nil
+	end
+	if jumpingConn then
+		jumpingConn:Disconnect()
+		jumpingConn = nil
 	end
 end
 
@@ -170,6 +211,15 @@ local function bindHumanoid(nextHumanoid)
 	ensureMovementSpeeds()
 	crouchActive = false
 	setSprintActive(false)
+
+	jumpEnabledState = nil
+	updateJumpAvailability()
+
+	jumpingConn = humanoid.Jumping:Connect(function(isJumping)
+		if isJumping then
+			onHumanoidJumped()
+		end
+	end)
 
 	walkSpeedConn = humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
 		if not sprintActive and not crouchActive then
@@ -183,13 +233,15 @@ local function shouldPassControllerActionToUi()
 	return UserInputService:GetFocusedTextBox() ~= nil
 end
 
+-- Used for the gamepad jump button (ButtonX), which is a custom binding rather
+-- than Roblox's default jump. We only trigger the jump here; the actual stamina
+-- cost is applied by onHumanoidJumped via the Humanoid.Jumping event.
 local function requestJump()
 	if not humanoid or humanoid.Health <= 0 then
 		return
 	end
 
-	local currentTime = os.clock()
-	if currentTime < nextJumpAt then
+	if currentStamina < JUMP_COST then
 		return
 	end
 
@@ -201,20 +253,7 @@ local function requestJump()
 		return
 	end
 
-	local jumpCost = JUMP_COST
-	if not consumeStamina(jumpCost) then
-		humanoid.Jump = false
-		return
-	end
-
-	if crouchActive then
-		setCrouchActive(false)
-	end
-
-	nextJumpAt = currentTime + JUMP_COOLDOWN_SECONDS
 	humanoid.Jump = true
-	humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
-	applyStaminaBarVisuals()
 end
 
 local function toggleCrouch()
@@ -266,7 +305,9 @@ end
 
 local function bindCharacter(character)
 	local nextHumanoid = character:FindFirstChildOfClass("Humanoid") or character:WaitForChild("Humanoid")
-	nextJumpAt = 0
+	lastJumpAt = 0
+	regenLockUntil = 0
+	setStamina(MAX_STAMINA)
 	bindHumanoid(nextHumanoid)
 end
 
@@ -371,7 +412,9 @@ UserInputService.InputEnded:Connect(function(input)
 	end
 end)
 
-UserInputService.JumpRequest:Connect(requestJump)
+-- Keyboard/touch jumps are handled by Roblox's default controller; we gate them
+-- through Humanoid:SetStateEnabled(Jumping) and charge each one in the Jumping
+-- event, so JumpRequest is intentionally not connected here.
 
 ContextActionService:BindActionAtPriority(
 	CONTROLLER_SPRINT_ACTION,
@@ -388,6 +431,22 @@ ContextActionService:BindActionAtPriority(
 	CONTROLLER_ACTION_PRIORITY,
 	Enum.KeyCode.ButtonX
 )
+
+local function isRecoveringFromJump()
+	if humanoid then
+		local state = humanoid:GetState()
+		if state == Enum.HumanoidStateType.Jumping
+			or state == Enum.HumanoidStateType.Freefall then
+			return true
+		end
+	end
+	-- Brief lock after each jump so rapid (held-Space) bounces can't be offset
+	-- by regen before their stamina cost is felt.
+	if os.clock() < regenLockUntil then
+		return true
+	end
+	return false
+end
 
 RunService.Heartbeat:Connect(function(dt)
 	bindMobileSprintButton()
@@ -406,15 +465,12 @@ RunService.Heartbeat:Connect(function(dt)
 		end
 	else
 		setSprintActive(false)
-		if not crouchActive then
+		if not crouchActive and not isRecoveringFromJump() then
 			regenStamina(dt)
 		end
 	end
 
-	if currentStamina <= 0 then
-		humanoid.Jump = false
-	end
-
+	updateJumpAvailability()
 	applyStaminaBarVisuals()
 end)
 
