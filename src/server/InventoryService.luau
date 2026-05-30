@@ -1982,7 +1982,7 @@ local function sellWeaponTool(player, itemId)
 		getState(player).weaponMeta[itemId] = nil
 	end
 
-	MoneyService.AddMoney(player, value)
+	MoneyService.AddMoney(player, value, "sell")
 	markDirty(player)
 	pushUpdate(player)
 	sendNotice(player, string.format("Pawned %s for $%d", InventoryConfig.getDisplayName(itemId), value))
@@ -2172,7 +2172,7 @@ local function sellFishItem(player, itemId, amount)
 		local fishValue = math.floor((unitValue * multiplier) + 0.5)
 		payout += math.min(5000, math.max(1, fishValue))
 	end
-	MoneyService.AddMoney(player, payout)
+	MoneyService.AddMoney(player, payout, "fishing")
 	markDirty(player)
 	pushUpdate(player)
 
@@ -4078,7 +4078,25 @@ end
 
 function InventoryService.Init()
 	rebuildWeaponCaseProductMap()
-	MarketplaceService.ProcessReceipt = processWeaponCaseReceipt
+	do
+		local ReceiptRouter = require(script.Parent.ReceiptRouter)
+		for productId, caseId in pairs(caseIdByProductId) do
+			local cid = caseId
+			ReceiptRouter.RegisterHandler(productId, function(player, receiptInfo)
+				local success, rewardItemId, destination, errorMessage = grantWeaponCaseReward(player, cid)
+				if not success then
+					warn("Weapon case receipt grant failed", receiptInfo.ProductId, errorMessage)
+					return false
+				end
+				sendWeaponCaseRewardNotice(player, cid, rewardItemId, destination, "opened through Robux")
+				fireWeaponCasePurchased(player, cid, rewardItemId, destination)
+				task.delay(WEAPON_CASE_PUSH_DELAY_SECONDS, function()
+					if player and player.Parent then pushUpdate(player) end
+				end)
+				return true
+			end)
+		end
+	end
 	InventoryService._createRemotes()
 	ensureReplicatedInventoryResources()
 	CarService.SetInventoryChangedCallback(function(player)

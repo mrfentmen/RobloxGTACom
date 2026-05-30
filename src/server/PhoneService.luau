@@ -285,9 +285,11 @@ local function refreshVerificationOwnership(player)
 		return false
 	end
 
+	local vicePremium = player:GetAttribute("VicePremium") == true
+
 	if VERIFICATION_GAMEPASS_ID <= 0 then
-		state.isVerified = false
-		return false
+		state.isVerified = vicePremium
+		return state.isVerified
 	end
 
 	local ok, ownsPass = pcall(function()
@@ -295,10 +297,11 @@ local function refreshVerificationOwnership(player)
 	end)
 	if not ok then
 		warn("[PhoneService] Verification ownership check failed for", player.Name)
-		return state.isVerified == true
+		state.isVerified = (state.isVerified == true) or vicePremium
+		return state.isVerified
 	end
 
-	state.isVerified = ownsPass == true
+	state.isVerified = (ownsPass == true) or vicePremium
 	return state.isVerified
 end
 

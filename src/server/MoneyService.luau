@@ -46,6 +46,9 @@ local remotes: any = {}
 local atmAccessUntil = {}
 local atmSessionByUserId = {}
 local atmHackProvider = nil
+local earnMultiplierProviders = {}
+local deathLossFractionProvider = nil
+local spendDiscountProvider = nil
 local cashTouchConnections = {}
 local cashRecoveryLoopStarted = false
 
@@ -558,7 +561,14 @@ local function applyDeathWalletPenalty(player, shouldDrop)
 		return
 	end
 
-	local moneyToLose = clampMoney(math.floor(walletMoney * DEATH_WALLET_LOSS_FRACTION))
+	local lossFraction = DEATH_WALLET_LOSS_FRACTION
+	if deathLossFractionProvider then
+		local ok, f = pcall(deathLossFractionProvider, player)
+		if ok and typeof(f) == "number" and f >= 0 and f <= 1 then
+			lossFraction = f
+		end
+	end
+	local moneyToLose = clampMoney(math.floor(walletMoney * lossFraction))
 	if moneyToLose <= 0 then
 		return
 	end
@@ -1116,12 +1126,28 @@ local function autosaveLoop()
 	end)
 end
 
-function MoneyService.AddMoney(player, amount)
+function MoneyService.AddMoney(player, amount, source)
 	local state = getState(player)
 	if not state then
 		return 0
 	end
-	local added = addWalletMoney(state, amount)
+	local creditAmount = amount
+	-- Apply earnings multipliers (Vice Premium, boosts, etc.) only for eligible
+	-- income sources. Untagged calls (refunds, illicit income, promos) are never
+	-- multiplied. Providers stack multiplicatively.
+	if source ~= nil and #earnMultiplierProviders > 0 then
+		local mult = 1
+		for _, provider in ipairs(earnMultiplierProviders) do
+			local ok, m = pcall(provider, player, source)
+			if ok and typeof(m) == "number" and m > 0 then
+				mult = mult * m
+			end
+		end
+		if mult > 1 then
+			creditAmount = clampMoney(creditAmount * mult)
+		end
+	end
+	local added = addWalletMoney(state, creditAmount)
 	if added > 0 then
 		markDirty(player)
 		pushUpdate(player)
@@ -1130,7 +1156,15 @@ function MoneyService.AddMoney(player, amount)
 end
 
 function MoneyService.TrySpendMoney(player, amount)
-	return trySpendMoney(player, amount)
+	local cost = amount
+	-- Apply purchase discounts (e.g. Vice Premium 10% off all purchases).
+	if spendDiscountProvider then
+		local ok, disc = pcall(spendDiscountProvider, player, amount)
+		if ok and typeof(disc) == "number" and disc > 0 and disc < 1 then
+			cost = clampMoney(math.floor(amount * (1 - disc)))
+		end
+	end
+	return trySpendMoney(player, cost)
 end
 
 function MoneyService.GetMoney(player)
@@ -1184,6 +1218,20 @@ end
 
 function MoneyService.RegisterATMHackProvider(provider)
 	atmHackProvider = provider
+end
+
+function MoneyService.RegisterEarnMultiplierProvider(provider)
+	if typeof(provider) == "function" then
+		table.insert(earnMultiplierProviders, provider)
+	end
+end
+
+function MoneyService.RegisterSpendDiscountProvider(provider)
+	spendDiscountProvider = provider
+end
+
+function MoneyService.RegisterDeathLossFractionProvider(provider)
+	deathLossFractionProvider = provider
 end
 
 function MoneyService.Init()

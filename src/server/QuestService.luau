@@ -351,7 +351,7 @@ local function claimReward(player, questId)
 			return require(script.Parent.MoneyService)
 		end)
 		if ok then
-			MoneyService.AddMoney(player, quest.reward.money)
+			MoneyService.AddMoney(player, quest.reward.money, "quest")
 		end
 	end
 
@@ -399,7 +399,7 @@ local function claimRecoveryReward(player, claimId)
 			return require(script.Parent.MoneyService)
 		end)
 		if okMoney then
-			MoneyService.AddMoney(player, tonumber(claim.money) or 0)
+			MoneyService.AddMoney(player, tonumber(claim.money) or 0, "quest")
 		end
 	end
 

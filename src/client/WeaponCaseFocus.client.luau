@@ -298,6 +298,20 @@ local function startRoulette(rewards, winnerIndex)
 
 	cleanupRoulette()
 
+	-- Skip Crate Spinning game pass: reveal the winner instantly, no roulette.
+	if game:GetService("Players").LocalPlayer:GetAttribute("GP_SkipCrate") == true then
+		rouletteActive = true
+		local winner = rewards[winnerIndex]
+		showRewardPreview(winner and winner.itemId)
+		task.spawn(function()
+			task.wait(WINNER_HOLD_SECONDS)
+			if rouletteActive and restoreCamera then
+				restoreCamera()
+			end
+		end)
+		return
+	end
+
 	local SPIN_COUNT = 24
 	local spinList = {}
 	for i = 1, SPIN_COUNT do

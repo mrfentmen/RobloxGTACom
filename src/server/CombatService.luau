@@ -1403,6 +1403,11 @@ function CombatService.ApplyDamage(attacker, targetHumanoid, baseDamage, hitPart
 
 	local targetCharacter = targetHumanoid.Parent
 	local targetPlayer = targetCharacter and Players:GetPlayerFromCharacter(targetCharacter)
+	-- Safe Mode boost: invulnerable + cannot damage others.
+	if (attacker and attacker:IsA("Player") and attacker:GetAttribute("SafeMode") == true)
+		or (targetPlayer and targetPlayer:GetAttribute("SafeMode") == true) then
+		return 0, false
+	end
 	if targetPlayer and not isAliveAndActive(targetPlayer) then
 		stopBlocking(targetPlayer)
 		return 0, false

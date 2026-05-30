@@ -24,6 +24,7 @@ local GuiService         = game:GetService("GuiService")
 local RunService         = game:GetService("RunService")
 
 local PhoneRemotes = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("PhoneRemotes"))
+local GamePassConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("GamePassConfig"))
 
 local localPlayer = Players.LocalPlayer
 local playerGui   = localPlayer:WaitForChild("PlayerGui")
@@ -56,6 +57,8 @@ local TAG_PHONE_BACK_BUTTON     = "PhoneBackButton"
 local TAG_PHONE_HOME_BUTTON     = "PhoneHomeButton"
 local TAG_CLOSE_PHONE_BUTTON    = "ClosePhoneButton"
 local TAG_CLOSE_PHONE_GUI       = "ClosePhoneGUI"
+local TAG_STORE_BUTTON          = "StoreButton"
+local TAG_STORE_GUI             = "StoreGUI"
 
 local APP_BUTTON_MAP = {
 	Contacts  = "profile",
@@ -75,6 +78,7 @@ local lastOpenConversationRequestUserId = nil
 local callsSubviewMode                = "makecall"
 local blockDialogOpen                 = false
 local marketRealtyOpen                = false
+local passesStoreOpen                 = false
 local pendingSettings                 = { blockCalls = nil, blockMessages = nil }
 local contactsDirty                   = true
 local contactsFilter                  = "all"
@@ -122,9 +126,12 @@ local function normalizeApp(appId)
 end
 
 local function openApp(appId, options)
-	local preserveRealty = typeof(options) == "table" and options.preserveRealty == true
-	if not preserveRealty then
+	local opts = typeof(options) == "table" and options or {}
+	if not opts.preserveRealty then
 		marketRealtyOpen = false
+	end
+	if not opts.preserveStore then
+		passesStoreOpen = false
 	end
 	applyClockColorForApp(appId, nil)
 	fireAction("OpenApp", { appId = normalizeApp(appId) })
@@ -132,12 +139,14 @@ end
 
 local function goPhoneHome()
 	marketRealtyOpen = false
+	passesStoreOpen = false
 	applyClockColorForApp("home", nil)
 	fireAction("ReturnHome")
 end
 
 local function goPhoneBack()
 	marketRealtyOpen = false
+	passesStoreOpen = false
 	fireAction("GoBack")
 end
 
@@ -155,6 +164,84 @@ local function setGuiVisible(instance, visible)
 		instance.Enabled = visible
 	elseif instance:IsA("GuiObject") then
 		instance.Visible = visible
+	end
+end
+
+local function getStorePanel()
+	for _, t in ipairs(CollectionService:GetTagged(TAG_STORE_GUI)) do
+		if t:IsDescendantOf(playerGui) then return t end
+	end
+	return nil
+end
+
+-- Build the in-phone pass store from GamePassConfig. Catalog comes from the
+-- shared config; ownership comes from the GP_<Key> attribute GamePassService
+-- replicates to the player.
+local function renderStore()
+	local panel = getStorePanel()
+	if not panel then return end
+	local list = panel:FindFirstChild("List", true)
+	if not list then return end
+	local template = list:FindFirstChild("PassTemplate")
+	if not template then return end
+	template.Visible = false
+
+	for _, child in ipairs(list:GetChildren()) do
+		if child ~= template and child:IsA("GuiObject") then
+			child:Destroy()
+		end
+	end
+
+	local prefix = GamePassConfig.AttributePrefix or "GP_"
+	local ordered = {}
+	for passKey, entry in pairs(GamePassConfig.Passes) do
+		if entry.enabled ~= false then
+			table.insert(ordered, { key = passKey, entry = entry })
+		end
+	end
+	table.sort(ordered, function(a, b)
+		local pa = tonumber(a.entry.priceHint) or math.huge
+		local pb = tonumber(b.entry.priceHint) or math.huge
+		if pa ~= pb then return pa < pb end
+		return tostring(a.entry.displayName) < tostring(b.entry.displayName)
+	end)
+
+	for index, item in ipairs(ordered) do
+		local passKey, entry = item.key, item.entry
+		local row = template:Clone()
+		row.Name = "Pass_" .. passKey
+		row.LayoutOrder = index
+		row.Visible = true
+
+		local nameLabel  = row:FindFirstChild("Name", true)
+		local priceLabel = row:FindFirstChild("Price", true)
+		local buyButton  = row:FindFirstChild("Buy", true)
+		local ownedLabel = row:FindFirstChild("Owned", true)
+
+		if nameLabel and nameLabel:IsA("TextLabel") then
+			nameLabel.Text = entry.displayName or passKey
+		end
+		if priceLabel and priceLabel:IsA("TextLabel") then
+			priceLabel.Text = entry.priceHint and (tostring(entry.priceHint) .. " R$") or ""
+		end
+
+		local owned = localPlayer:GetAttribute(prefix .. passKey) == true
+		if ownedLabel and ownedLabel:IsA("GuiObject") then ownedLabel.Visible = owned end
+		if buyButton and buyButton:IsA("GuiButton") then
+			buyButton.Visible = not owned
+			if not owned then
+				local passId = entry.id
+				buyButton.MouseButton1Click:Connect(function()
+					if not passId or passId <= 0 then
+						warn("[PhonePanels] Pass '" .. passKey .. "' has no gamepass id set in GamePassConfig")
+						return
+					end
+					MarketplaceService:PromptGamePassPurchase(localPlayer, passId)
+				end)
+			end
+		end
+
+		row.Parent = list
 	end
 end
 
@@ -207,7 +294,7 @@ applyClockColorForApp = function(appId, snap)
 			return panel and panel:IsA("GuiObject") and panel.Visible or false
 		end
 
-		if isVisiblePanel("Realty") or isVisiblePanel("Settings") or isVisiblePanel("Profile")
+		if isVisiblePanel("Realty") or isVisiblePanel("Store") or isVisiblePanel("Settings") or isVisiblePanel("Profile")
 			or isVisiblePanel("Messages") or isVisiblePanel("Calls") or isVisiblePanel("BlockUser")
 		then
 			currentClockTextColor = CLOCK_TEXT_DARK
@@ -1682,6 +1769,20 @@ applyPhoneCommunicationState = function(snapshot)
 		if tagged:IsDescendantOf(playerGui) then setGuiVisible(tagged, realtyVisible) end
 	end
 
+	-- Store GUI (shown on home screen when the Store app button was used)
+	local storeVisible = showPhoneModel and normalizeApp(snapshot.activeApp) == "home" and passesStoreOpen
+	for _, tagged in ipairs(CollectionService:GetTagged(TAG_STORE_GUI)) do
+		if tagged:IsDescendantOf(playerGui) then setGuiVisible(tagged, storeVisible) end
+	end
+
+	-- Store opener button: wide button at the bottom of the Home screen, hidden
+	-- while a store/realty overlay is open (so it doesn't clash with nav buttons).
+	local storeButtonVisible = showPhoneModel and normalizeApp(snapshot.activeApp) == "home"
+		and not passesStoreOpen and not marketRealtyOpen
+	for _, tagged in ipairs(CollectionService:GetTagged(TAG_STORE_BUTTON)) do
+		if tagged:IsDescendantOf(playerGui) then setGuiVisible(tagged, storeButtonVisible) end
+	end
+
 	-- Close buttons (visible when phone is open)
 	for _, tagged in ipairs(CollectionService:GetTagged(TAG_CLOSE_PHONE_BUTTON)) do
 		if tagged:IsDescendantOf(playerGui) then setGuiVisible(tagged, showPhoneModel) end
@@ -1761,7 +1862,7 @@ applyPhoneCommunicationState = function(snapshot)
 	local callStatus        = callInfo and callInfo.status or "idle"
 	local callActive = callStatus == "connected" or callStatus == "ringing" or callStatus == "dialing"
 	local onHomeApp = normalizeApp(snapshot and snapshot.activeApp) == "home"
-	local canShowNavButtons = showPhoneModel and not callActive and (not onHomeApp or marketRealtyOpen)
+	local canShowNavButtons = showPhoneModel and not callActive and (not onHomeApp or marketRealtyOpen or passesStoreOpen)
 	setPhoneNavButtonsVisible(canShowNavButtons)
 
 	-- [CALL-DIAG] Log call state on every snapshot
@@ -2288,6 +2389,22 @@ task.spawn(function()
 
 	wire(TAG_MARKET_HOME_BUTTON, openRealtyPanelFromPhone)
 	wire(TAG_REALTY_MARKET_BUTTON, openRealtyPanelFromPhone)
+	local function openStorePanelFromPhone()
+		marketRealtyOpen = false
+		passesStoreOpen = true
+		renderStore()
+		openApp("home", { preserveStore = true })
+		if currentSnapshot then applyPhoneCommunicationState(currentSnapshot) end
+	end
+	wire(TAG_STORE_BUTTON, openStorePanelFromPhone)
+	do
+		local prefix = GamePassConfig.AttributePrefix or "GP_"
+		for passKey in pairs(GamePassConfig.Passes) do
+			localPlayer:GetAttributeChangedSignal(prefix .. passKey):Connect(function()
+				if passesStoreOpen then renderStore() end
+			end)
+		end
+	end
 	wire(TAG_MAP_GUI_BUTTON, function() openApp("map") end)
 	wire(TAG_INOUTCALLS_BUTTON, function()
 		callsSubviewMode = "inout"
