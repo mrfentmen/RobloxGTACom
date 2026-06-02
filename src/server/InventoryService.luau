@@ -138,6 +138,32 @@ local function clampAmountForItem(itemId, value)
 	return result
 end
 
+local function getPositiveWholeAmount(value)
+	if typeof(value) ~= "number" then
+		return 0
+	end
+	local result = math.floor(value)
+	if result < 0 then
+		return 0
+	end
+	return result
+end
+
+local function clampRemovalAmountForItem(itemId, value)
+	local result = getPositiveWholeAmount(value)
+	if result <= 0 then
+		return 0
+	end
+	if InventoryConfig.getCategory(itemId) == "ammo" then
+		return result
+	end
+	local maxForItem = InventoryConfig.getMaxStack(itemId)
+	if result > maxForItem then
+		return maxForItem
+	end
+	return result
+end
+
 local function sanitizeInventoryMap(rawMap)
 	local output = {}
 	if typeof(rawMap) ~= "table" then
@@ -779,7 +805,9 @@ local function getCombinedCarriedMap(player, state)
 	local carried = {}
 	if state and typeof(state.carried) == "table" then
 		for itemId, amount in pairs(state.carried) do
-			local clamped = clampAmountForItem(itemId, amount)
+			local clamped = InventoryConfig.getCategory(itemId) == "ammo"
+				and getPositiveWholeAmount(amount)
+				or clampAmountForItem(itemId, amount)
 			if clamped > 0 then
 				carried[itemId] = clamped
 			end
@@ -788,10 +816,34 @@ local function getCombinedCarriedMap(player, state)
 
 	local toolsMap = getCarriedMapFromTools(player)
 	for itemId, amount in pairs(toolsMap) do
-		carried[itemId] = clampAmountForItem(itemId, (carried[itemId] or 0) + amount)
+		local nextAmount = (carried[itemId] or 0) + amount
+		carried[itemId] = InventoryConfig.getCategory(itemId) == "ammo"
+			and getPositiveWholeAmount(nextAmount)
+			or clampAmountForItem(itemId, nextAmount)
 	end
 
 	return carried
+end
+
+local function getTotalCarriedAmountForItem(player, state, itemId)
+	local total = 0
+	if state and typeof(state.carried) == "table" then
+		total += getPositiveWholeAmount(state.carried[itemId])
+	end
+
+	for _, container in ipairs(getToolContainers(player)) do
+		for _, child in ipairs(container:GetChildren()) do
+			if child:IsA("Tool") and inferItemIdFromTool(child) == itemId then
+				local toolAmount = getPositiveWholeAmount(child:GetAttribute("Amount"))
+				if toolAmount <= 0 then
+					toolAmount = 1
+				end
+				total += toolAmount
+			end
+		end
+	end
+
+	return total
 end
 
 local function availableCarrySpaceForPlayer(player, state)
@@ -1219,7 +1271,7 @@ local function addStateCarriedItems(state, itemId, amount, fishSizeMultiplier)
 end
 
 local function removeStateCarriedItems(state, itemId, requestAmount)
-	local amount = clampAmountForItem(itemId, requestAmount)
+	local amount = clampRemovalAmountForItem(itemId, requestAmount)
 	if amount <= 0 then
 		return 0, {}
 	end
@@ -1461,7 +1513,7 @@ local function addCarriedItem(player, itemId, amount, fishSizeMultiplier)
 end
 
 local function removeToolItems(player, itemId, requestAmount)
-	local remaining = clampAmountForItem(itemId, requestAmount)
+	local remaining = clampRemovalAmountForItem(itemId, requestAmount)
 	if remaining <= 0 then
 		return 0
 	end
@@ -1512,7 +1564,7 @@ local function removeCarriedItems(player, itemId, requestAmount)
 		return 0
 	end
 
-	local amount = clampAmountForItem(itemId, requestAmount)
+	local amount = clampRemovalAmountForItem(itemId, requestAmount)
 	if amount <= 0 then
 		return 0
 	end
@@ -2950,7 +3002,7 @@ local function tryPickupDrop(player, part)
 	end
 end
 
-local function createDropPart(itemId, amount, basePosition, weaponMeta)
+local function createDropPart(player, itemId, amount, basePosition, weaponMeta)
 	local part = nil
 
 	-- Try to use the tool's Handle for any item that has a tool template
@@ -2996,7 +3048,8 @@ local function createDropPart(itemId, amount, basePosition, weaponMeta)
 	part.Parent = workspace
 	part:SetAttribute("ItemId", itemId)
 	part:SetAttribute("Amount", amount)
-	part:SetAttribute("DroppedByUserId", player.UserId)
+	local droppedByUserId = player and player.UserId or nil
+	part:SetAttribute("DroppedByUserId", droppedByUserId)
 	part:SetAttribute("OwnerPickupUnlockAt", os.clock() + 0.75)
 	if weaponMeta and (InventoryConfig.isWeaponItem(itemId) or FishingConfig.isRodItemId(itemId)) then
 		local defaultMaxDurability = InventoryConfig.isWeaponItem(itemId)
@@ -3025,36 +3078,78 @@ end
 local function dropItemStacks(player, itemId, amount, weaponMeta)
 	local basePosition = getDropPosition(player)
 	if not basePosition then
-		return
+		return 0
 	end
 
+	if InventoryConfig.getCategory(itemId) == "ammo" then
+		local ammoAmount = getPositiveWholeAmount(amount)
+		if ammoAmount <= 0 then
+			return 0
+		end
+		createDropPart(player, itemId, ammoAmount, basePosition, weaponMeta)
+		return ammoAmount
+	end
+
+	local dropped = 0
 	local remaining = clampAmount(amount)
 	while remaining > 0 do
 		local stack = math.min(remaining, MAX_DROP_STACK)
-		createDropPart(itemId, stack, basePosition, weaponMeta)
+		createDropPart(player, itemId, stack, basePosition, weaponMeta)
+		dropped += stack
 		remaining -= stack
 	end
+	return dropped
 end
 
 local function dropCarriedItem(player, itemId, amount)
-	if not getState(player) then
+	local state = getState(player)
+	if not state then
 		return 0
 	end
 	if not InventoryConfig.isValidItem(itemId) then
 		return 0
 	end
 
-	local removed = removeCarriedItems(player, itemId, amount)
+	local requested = clampRemovalAmountForItem(itemId, amount)
+	if requested <= 0 then
+		pushUpdate(player)
+		return 0
+	end
+
+	local available = 0
+	if InventoryConfig.getCategory(itemId) == "ammo" then
+		available = getTotalCarriedAmountForItem(player, state, itemId)
+	else
+		local combinedCarried = getCombinedCarriedMap(player, state)
+		available = clampAmountForItem(itemId, combinedCarried[itemId] or 0)
+	end
+	if available <= 0 then
+		pushUpdate(player)
+		return 0
+	end
+
+	local basePosition = getDropPosition(player)
+	if not basePosition then
+		pushUpdate(player)
+		return 0
+	end
+
+	local removed = removeCarriedItems(player, itemId, math.min(requested, available))
 	if removed > 0 then
 		local weaponMeta = nil
-		local state = getState(player)
 		if state and state.weaponMeta then
 			weaponMeta = state.weaponMeta[itemId]
 		end
-		dropItemStacks(player, itemId, removed, weaponMeta)
+		local dropped = dropItemStacks(player, itemId, removed, weaponMeta)
+		if dropped < removed then
+			addCarriedItem(player, itemId, removed - dropped)
+			removed = dropped
+		end
 		if weaponMeta and state and state.weaponMeta then
 			state.weaponMeta[itemId] = nil
 		end
+		pushUpdate(player)
+	else
 		pushUpdate(player)
 	end
 	return removed
@@ -3165,8 +3260,8 @@ local function resolveTargetPlayer(requestingPlayer, payload)
 	return requestingPlayer
 end
 
-local function applyPlayerState(targetPlayer, stateName)
-	if typeof(stateName) ~= "string" then
+function InventoryService._applyPlayerState(targetPlayer, stateName)
+	if typeof(stateName) ~= "string" or not targetPlayer then
 		return false
 	end
 
@@ -3186,25 +3281,25 @@ local function applyPlayerState(targetPlayer, stateName)
 	if root then
 		root.Anchored = false
 	end
+	targetPlayer:SetAttribute("ForceOfficialDeath", false)
 
 	if key == "normal" then
-		humanoid.WalkSpeed = 16
-		humanoid.JumpPower = 50
 		humanoid.Health = humanoid.MaxHealth
+		targetPlayer:SetAttribute("IsDowned", false)
 		targetPlayer:SetAttribute("DevState", "normal")
 		return true
 	end
 
 	if key == "injured" then
-		humanoid.WalkSpeed = 10
-		humanoid.JumpPower = 30
-		humanoid.Health = math.min(humanoid.Health, 35)
+		humanoid.Health = math.max(10, math.min(humanoid.MaxHealth, math.floor(humanoid.MaxHealth * 0.35)))
+		targetPlayer:SetAttribute("IsDowned", false)
 		targetPlayer:SetAttribute("DevState", "injured")
 		return true
 	end
 
 	if key == "downed" then
-		humanoid.Health = 0
+		humanoid.Health = math.max(1, math.min(humanoid.Health > 0 and humanoid.Health or humanoid.MaxHealth, 5))
+		targetPlayer:SetAttribute("IsDowned", true)
 		targetPlayer:SetAttribute("DevState", "downed")
 		return true
 	end
@@ -3229,158 +3324,166 @@ local function applyPlayerState(targetPlayer, stateName)
 	return false
 end
 
-local function handleAction(player, payload)
-	if typeof(payload) ~= "table" then
-		return
+function InventoryService._handleDepositAction(player, itemId, payload, state)
+	if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+		sendNotice(player, "Invalid item")
+		return true
 	end
 
-	local action = payload.action
-	local itemId = payload.itemId
-	local amount = clampAmount(payload.amount or 1)
-	local state = getState(player)
-	if not state then
-		return
+	local amount = clampAmountForItem(itemId, payload.amount or 1)
+	local moved = removeCarriedItems(player, itemId, amount)
+	if moved > 0 then
+		state.safe[itemId] = (state.safe[itemId] or 0) + moved
+		markDirty(player)
+		pushUpdate(player)
+		sendNotice(player, string.format("Deposited %s x%d", InventoryConfig.getDisplayName(itemId), moved))
+	else
+		sendNotice(player, "You do not have that item in inventory")
 	end
 
-	if action == "Deposit" then
-		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
-			sendNotice(player, "Invalid item")
-			return
-		end
-		amount = clampAmountForItem(itemId, payload.amount or 1)
-		local moved = removeCarriedItems(player, itemId, amount)
-		if moved > 0 then
-			state.safe[itemId] = (state.safe[itemId] or 0) + moved
-			markDirty(player)
-			pushUpdate(player)
-			sendNotice(player, string.format("Deposited %s x%d", InventoryConfig.getDisplayName(itemId), moved))
-		else
-			sendNotice(player, "You do not have that item in inventory")
-		end
-		return
+	return true
+end
+
+function InventoryService._handleWithdrawAction(player, itemId, payload, state)
+	if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+		sendNotice(player, "Invalid item")
+		return true
 	end
 
-	if action == "Withdraw" then
-		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
-			sendNotice(player, "Invalid item")
-			return
+	local amount = clampAmountForItem(itemId, payload.amount or 1)
+	local moved = transferBetweenMaps(state.safe, {}, itemId, amount, availableCarryAmountForItem(player, state, itemId))
+	if moved > 0 then
+		local granted = addCarriedItem(player, itemId, moved)
+		if granted < moved then
+			state.safe[itemId] = (state.safe[itemId] or 0) + (moved - granted)
 		end
-		amount = clampAmountForItem(itemId, payload.amount or 1)
-		local moved = transferBetweenMaps(state.safe, {}, itemId, amount, availableCarryAmountForItem(player, state, itemId))
-		if moved > 0 then
-			local granted = addCarriedItem(player, itemId, moved)
-			if granted < moved then
-				state.safe[itemId] = (state.safe[itemId] or 0) + (moved - granted)
-			end
-			markDirty(player)
-			pushUpdate(player)
-			if granted <= 0 then
-				sendNotice(player, "Inventory full")
-				return
-			end
-			if granted > 0 then
-				sendNotice(player, string.format("Withdrew %s x%d", InventoryConfig.getDisplayName(itemId), granted))
-			end
-			if granted < moved then
-				sendNotice(player, "Inventory full: partial withdraw")
-			end
-		else
-			sendNotice(player, "No item available to withdraw")
+		markDirty(player)
+		pushUpdate(player)
+		if granted <= 0 then
+			sendNotice(player, "Inventory full")
+			return true
 		end
-		return
+		if granted > 0 then
+			sendNotice(player, string.format("Withdrew %s x%d", InventoryConfig.getDisplayName(itemId), granted))
+		end
+		if granted < moved then
+			sendNotice(player, "Inventory full: partial withdraw")
+		end
+	else
+		sendNotice(player, "No item available to withdraw")
 	end
 
+	return true
+end
+
+function InventoryService._handleCloseAccessAction(player, action)
 	if action == "CloseSafe" then
 		revokeSafeAccess(player)
-		return
+		return true
 	end
 
 	if action == "CloseVendor" then
 		revokeVendorAccess(player)
-		return
+		return true
 	end
 
 	if action == "CloseRepair" then
 		revokeRepairAccess(player)
-		return
+		return true
 	end
 
 	if action == "ClosePawn" then
 		revokePawnAccess(player)
-		return
+		return true
 	end
 
 	if action == "CloseStore" then
 		revokeStoreAccess(player)
-		return
+		return true
 	end
 
+	return false
+end
+
+function InventoryService._handleStorageAction(player, action, itemId, payload, state)
+	if action == "Deposit" then
+		return InventoryService._handleDepositAction(player, itemId, payload, state)
+	end
+
+	if action == "Withdraw" then
+		return InventoryService._handleWithdrawAction(player, itemId, payload, state)
+	end
+
+	return InventoryService._handleCloseAccessAction(player, action)
+end
+
+function InventoryService._handleCarryAction(player, action, itemId, payload, state)
 	if action == "DropItem" then
-		if typeof(itemId) ~= "string" then
-			return
+		if typeof(itemId) == "string" then
+			dropCarriedItem(player, itemId, clampAmount(payload.amount or 1))
 		end
-		dropCarriedItem(player, itemId, amount)
-		return
+		return true
 	end
 
 	if action == "DropAll" then
 		dropAllCarried(player)
-		return
+		return true
 	end
 
 	if action == "ConsumeCarried" then
 		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
-			return
+			return true
 		end
 		if not canUseCarriedItem(player, itemId) then
-			return
+			return true
 		end
 		if itemId == BODY_ARMOR_ITEM_ID then
 			local canUseArmor, reason = ShieldService.CanUseBodyArmor(player)
 			if not canUseArmor then
 				sendNotice(player, reason or "Shield is already full")
-				return
+				return true
 			end
 
 			local removedArmor = removeCarriedItems(player, itemId, 1)
 			if removedArmor <= 0 then
-				return
+				return true
 			end
 
 			local applied, applyReason = ShieldService.ApplyBodyArmor(player)
 			if not applied then
 				addCarriedItem(player, itemId, removedArmor)
 				sendNotice(player, applyReason or "Could not equip body armor")
-				return
+				return true
 			end
 
 			pushUpdate(player)
 			sendNotice(player, "Body armor equipped")
-			return
+			return true
 		end
-		amount = clampAmountForItem(itemId, payload.amount or 1)
+
+		local amount = clampAmountForItem(itemId, payload.amount or 1)
 		local removed = removeCarriedItems(player, itemId, amount)
 		if removed > 0 then
 			pushUpdate(player)
 		end
-		return
+		return true
 	end
 
 	if action == "EquipItem" then
 		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
 			sendNotice(player, "Invalid item")
-			return
+			return true
 		end
 		if not itemUsesToolRepresentation(itemId) then
 			sendNotice(player, "That item cannot be equipped")
-			return
+			return true
 		end
 
-		amount = clampAmountForItem(itemId, payload.amount or 1)
+		local amount = clampAmountForItem(itemId, payload.amount or 1)
 		local availableInState = clampAmountForItem(itemId, state.carried[itemId] or 0)
 		if availableInState <= 0 then
 			sendNotice(player, "Item is already equipped")
-			return
+			return true
 		end
 
 		if InventoryConfig.isWeaponItem(itemId) or FishingConfig.isRodItemId(itemId) then
@@ -3390,20 +3493,20 @@ local function handleAction(player, payload)
 			local durability = clampWeaponDurability(itemId, weaponMeta and weaponMeta.durability or maxDurability, maxDurability)
 			if durability <= 0 then
 				sendNotice(player, string.format("%s is broken. Repair it before equipping.", InventoryConfig.getDisplayName(itemId)))
-				return
+				return true
 			end
 		end
 
 		if countEquippedInventoryTools(player) >= MAX_EQUIPPED_TOOL_SLOTS then
 			sendNotice(player, string.format("Only %d items can be equipped. Unequip one first.", MAX_EQUIPPED_TOOL_SLOTS))
-			return
+			return true
 		end
 
 		local equipAmount = math.min(amount, availableInState)
 		local granted = giveToolItem(player, itemId, equipAmount, state.weaponMeta and state.weaponMeta[itemId] or nil, true)
 		if granted <= 0 then
 			sendNotice(player, "Could not equip item")
-			return
+			return true
 		end
 
 		local remainingState = availableInState - granted
@@ -3415,24 +3518,24 @@ local function handleAction(player, payload)
 		markDirty(player)
 		pushUpdate(player)
 		sendNotice(player, string.format("Equipped %s", InventoryConfig.getDisplayName(itemId)))
-		return
+		return true
 	end
 
 	if action == "UnequipItem" then
 		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
 			sendNotice(player, "Invalid item")
-			return
+			return true
 		end
 		if not itemUsesToolRepresentation(itemId) then
 			sendNotice(player, "That item cannot be unequipped")
-			return
+			return true
 		end
 
-		amount = clampAmountForItem(itemId, payload.amount or 1)
+		local amount = clampAmountForItem(itemId, payload.amount or 1)
 		local removed = removeToolItems(player, itemId, amount)
 		if removed <= 0 then
 			sendNotice(player, "Item is not equipped")
-			return
+			return true
 		end
 
 		local added = addStateCarriedItems(state, itemId, removed)
@@ -3443,72 +3546,76 @@ local function handleAction(player, payload)
 		markDirty(player)
 		pushUpdate(player)
 		sendNotice(player, string.format("Unequipped %s", InventoryConfig.getDisplayName(itemId)))
-		return
+		return true
 	end
 
+	return false
+end
+
+function InventoryService._handleCommerceAction(player, action, itemId, payload)
 	if action == "RepairWeapon" then
 		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
 			sendNotice(player, "Invalid item")
-			return
+			return true
 		end
 		local targetPlayer = player
 		if RunService:IsStudio() or AdminConfig.isAdmin(player.UserId) then
 			targetPlayer = resolveTargetPlayer(player, payload)
 		elseif not _hasRepairAccess(player) then
 			sendNotice(player, "Use a repair table first")
-			return
+			return true
 		end
 		repairWeaponTool(targetPlayer, itemId)
-		return
+		return true
 	end
 
 	if action == "SellWeapon" then
 		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
 			sendNotice(player, "Invalid item")
-			return
+			return true
 		end
 		local targetPlayer = player
 		if RunService:IsStudio() or AdminConfig.isAdmin(player.UserId) then
 			targetPlayer = resolveTargetPlayer(player, payload)
 		elseif not _hasPawnAccess(player) then
 			sendNotice(player, "Use a pawn shop first")
-			return
+			return true
 		end
 		sellWeaponTool(targetPlayer, itemId)
-		return
+		return true
 	end
 
 	if action == "BuyPawnItem" then
 		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
 			sendNotice(player, "Invalid item")
-			return
+			return true
 		end
 		if not (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) and not _hasPawnAccess(player) then
 			sendNotice(player, "Use a pawn shop first")
-			return
+			return true
 		end
 		buyPawnItem(player, itemId)
-		return
+		return true
 	end
 
 	if action == "BuyWeaponCase" then
 		local caseId = payload.caseId
 		if typeof(caseId) ~= "string" or not InventoryConfig.isWeaponCaseId(caseId) then
 			sendNotice(player, "Invalid weapon case")
-			return
+			return true
 		end
 		if not (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) and not _hasVendorAccess(player) then
 			sendNotice(player, "Use a weapon vendor first")
-			return
+			return true
 		end
 		buyWeaponCaseWithWallet(player, caseId)
-		return
+		return true
 	end
 
 	if action == "BuyStoreItem" then
 		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
 			sendNotice(player, "Invalid item")
-			return
+			return true
 		end
 		local category = InventoryConfig.getCategory(itemId)
 		local requiredStoreType = nil
@@ -3521,7 +3628,7 @@ local function handleAction(player, payload)
 		end
 		if not (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) and not _hasStoreAccess(player, requiredStoreType) then
 			sendNotice(player, "Use a store first")
-			return
+			return true
 		end
 		if category == "ammo" then
 			buyStoreAmmo(player, itemId)
@@ -3532,20 +3639,20 @@ local function handleAction(player, payload)
 		else
 			sendNotice(player, "That item is not sold here")
 		end
-		return
+		return true
 	end
 
 	if action == "SellFish" then
 		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
 			sendNotice(player, "Invalid item")
-			return
+			return true
 		end
 		if not (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) and not _hasStoreAccess(player, "fishing") then
 			sendNotice(player, "Use a fishing shop first")
-			return
+			return true
 		end
-		sellFishItem(player, itemId, amount)
-		return
+		sellFishItem(player, itemId, clampAmount(payload.amount or 1))
+		return true
 	end
 
 	if action == "CallVehicle" then
@@ -3558,78 +3665,81 @@ local function handleAction(player, payload)
 			sendNotice(player, message)
 		end
 		pushUpdate(player)
-		return
+		return true
 	end
 
-	if action == "DebugGrant" and (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) then
+	return false
+end
+
+function InventoryService._handleDebugAction(player, action, itemId, payload)
+	if not (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) then
+		return false
+	end
+
+	if action == "DebugGrant" then
 		local targetPlayer = resolveTargetPlayer(player, payload)
 		if not getState(targetPlayer) then
-			return
+			return true
 		end
 		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
-			return
+			return true
 		end
-
-		-- Grant item directly to inventory
-		local granted = addCarriedItem(targetPlayer, itemId, amount or 1)
+		local granted = addCarriedItem(targetPlayer, itemId, clampAmount(payload.amount or 1))
 		if granted > 0 then
 			pushUpdate(targetPlayer)
 			sendNotice(targetPlayer, string.format("Received %s (x%d)", InventoryConfig.getDisplayName(itemId), granted))
 		else
 			sendNotice(targetPlayer, "Inventory full")
 		end
-		return
+		return true
 	end
 
-	if action == "DebugSetState" and (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) then
+	if action == "DebugSetState" then
 		local targetPlayer = resolveTargetPlayer(player, payload)
-		if applyPlayerState(targetPlayer, payload.stateName) then
+		if InventoryService._applyPlayerState(targetPlayer, payload.stateName) then
 			pushUpdate(targetPlayer)
 		end
-		return
+		return true
 	end
 
-	if action == "DebugTakeDamage" and (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) then
+	if action == "DebugTakeDamage" then
 		local targetPlayer = resolveTargetPlayer(player, payload)
 		local requested = payload.amount
 		if typeof(requested) ~= "number" then
 			requested = 25
 		end
 		local damageAmount = math.clamp(math.floor(requested), 1, 1000)
-
 		local healthDamage, absorbedByShield = ShieldService.ApplyDamage(targetPlayer, damageAmount)
 		sendNotice(player, string.format("Debug damage -> %s | requested:%d absorbed:%d health:%d", targetPlayer.Name, damageAmount, absorbedByShield, healthDamage))
-		return
+		return true
 	end
 
-	if action == "DebugAddShield" and (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) then
+	if action == "DebugAddShield" then
 		local targetPlayer = resolveTargetPlayer(player, payload)
 		local requested = payload.amount
 		if typeof(requested) ~= "number" then
 			requested = 25
 		end
 		local shieldAmount = math.clamp(math.floor(requested), 1, 1000)
-
 		local added, currentShield, maxShield = ShieldService.AddShield(targetPlayer, shieldAmount)
 		sendNotice(player, string.format("Debug shield -> %s | +%d (%d/%d)", targetPlayer.Name, added, currentShield, maxShield))
-		return
+		return true
 	end
 
-	if action == "DebugSetWeaponDurability" and (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) then
+	if action == "DebugSetWeaponDurability" then
 		local targetPlayer = resolveTargetPlayer(player, payload)
 		local targetState = getState(targetPlayer)
 		if not targetState then
-			return
+			return true
 		end
 		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) or not InventoryConfig.isWeaponItem(itemId) then
 			sendNotice(player, "Invalid weapon item")
-			return
+			return true
 		end
-
 		local tool = findToolByItemId(targetPlayer, itemId)
 		if not tool then
 			sendNotice(player, "Target does not have that weapon equipped/in inventory")
-			return
+			return true
 		end
 
 		local maxDurability = clampWeaponDurability(itemId, tool:GetAttribute("MaxDurability"), InventoryConfig.getWeaponMaxDurability(itemId))
@@ -3638,7 +3748,6 @@ local function handleAction(player, payload)
 			desiredDurability = maxDurability
 		end
 		desiredDurability = clampWeaponDurability(itemId, desiredDurability, maxDurability)
-
 		applyWeaponStatsToTool(tool, itemId, desiredDurability, maxDurability)
 		targetState.weaponMeta[itemId] = {
 			maxDurability = maxDurability,
@@ -3647,26 +3756,53 @@ local function handleAction(player, payload)
 		markDirty(targetPlayer)
 		pushUpdate(targetPlayer)
 		sendNotice(player, string.format("Set %s durability to %d/%d for %s", InventoryConfig.getDisplayName(itemId), desiredDurability, maxDurability, targetPlayer.Name))
-		return
+		return true
 	end
 
-	if action == "DebugInspectWeapon" and (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) then
+	if action == "DebugInspectWeapon" then
 		local targetPlayer = resolveTargetPlayer(player, payload)
 		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) or not InventoryConfig.isWeaponItem(itemId) then
 			sendNotice(player, "Invalid weapon item")
-			return
+			return true
 		end
-
 		local tool = findToolByItemId(targetPlayer, itemId)
 		if not tool then
 			sendNotice(player, "Target does not have that weapon equipped/in inventory")
-			return
+			return true
 		end
-
 		local value, durability, maxDurability = getWeaponCurrentValueFromTool(tool, itemId)
 		sendNotice(player, string.format("%s (%s): durability %d/%d, value $%d", InventoryConfig.getDisplayName(itemId), targetPlayer.Name, durability, maxDurability, value))
+		return true
+	end
+
+	return false
+end
+
+function InventoryService._handleAction(player, payload)
+	if typeof(payload) ~= "table" then
 		return
 	end
+
+	local action = payload.action
+	local itemId = payload.itemId
+	local state = getState(player)
+	if not state then
+		return
+	end
+
+	if InventoryService._handleStorageAction(player, action, itemId, payload, state) then
+		return
+	end
+
+	if InventoryService._handleCarryAction(player, action, itemId, payload, state) then
+		return
+	end
+
+	if InventoryService._handleCommerceAction(player, action, itemId, payload) then
+		return
+	end
+
+	InventoryService._handleDebugAction(player, action, itemId, payload)
 end
 
 local function hookCharacter(player)
@@ -3737,7 +3873,7 @@ function InventoryService._createRemotes()
 	remotes.getSnapshot.OnServerInvoke = function(player)
 		return getSnapshot(player)
 	end
-	remotes.action.OnServerEvent:Connect(handleAction)
+	remotes.action.OnServerEvent:Connect(InventoryService._handleAction)
 end
 
 function InventoryService._autosaveLoop()

@@ -1,5 +1,9 @@
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
 local MapOptimizer = require(script:WaitForChild("MapOptimizer"))
 local SoundSanitizer = require(script:WaitForChild("SoundSanitizer"))
+local SoundManager = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("SoundManager"))
 local InventoryService = require(script:WaitForChild("InventoryService"))
 local MoneyService = require(script:WaitForChild("MoneyService"))
 local GamePassService = require(script:WaitForChild("GamePassService"))
@@ -24,8 +28,17 @@ local MapChunkStreamingService = require(script:WaitForChild("MapChunkStreamingS
 require(script:WaitForChild("AmmoManagerInit"))
 require(script:WaitForChild("AmmoPickup"))
 
+local function printMissingSoundAssignments()
+	return SoundManager.printMissingAssignments("[SoundManagerDebug]")
+end
+
+_G.PrintMissingSoundAssignments = printMissingSoundAssignments
+
 task.spawn(MapOptimizer.Init)    -- background: must not delay PhoneService or other Init calls
 SoundSanitizer.Init()            -- run immediately so invalid SoundIds are cleared before other systems start
+if RunService:IsStudio() then
+	printMissingSoundAssignments()
+end
 task.spawn(MapChunkStreamingService.Init) -- optional runtime chunk load/unload (requires workspace attribute)
 ReceiptRouter.Init()
 InventoryService.Init()

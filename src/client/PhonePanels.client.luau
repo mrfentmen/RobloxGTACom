@@ -25,6 +25,7 @@ local RunService         = game:GetService("RunService")
 
 local PhoneRemotes = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("PhoneRemotes"))
 local GamePassConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("GamePassConfig"))
+local SoundManager = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("SoundManager"))
 
 local localPlayer = Players.LocalPlayer
 local playerGui   = localPlayer:WaitForChild("PlayerGui")
@@ -121,6 +122,10 @@ local function fireAction(action, extra)
 	actionRemote:FireServer(payload)
 end
 
+local function playAction(actionPath)
+	SoundManager.play(actionPath)
+end
+
 local function normalizeApp(appId)
 	return string.lower(tostring(appId or "home"))
 end
@@ -133,6 +138,7 @@ local function openApp(appId, options)
 	if not opts.preserveStore then
 		passesStoreOpen = false
 	end
+	playAction("ui.buttonPressPhone")
 	applyClockColorForApp(appId, nil)
 	fireAction("OpenApp", { appId = normalizeApp(appId) })
 end
@@ -140,6 +146,7 @@ end
 local function goPhoneHome()
 	marketRealtyOpen = false
 	passesStoreOpen = false
+	playAction("phone.navigate")
 	applyClockColorForApp("home", nil)
 	fireAction("ReturnHome")
 end
@@ -147,6 +154,7 @@ end
 local function goPhoneBack()
 	marketRealtyOpen = false
 	passesStoreOpen = false
+	playAction("phone.navigate")
 	fireAction("GoBack")
 end
 
@@ -236,6 +244,7 @@ local function renderStore()
 						warn("[PhonePanels] Pass '" .. passKey .. "' has no gamepass id set in GamePassConfig")
 						return
 					end
+					playAction("ui.buttonPress")
 					MarketplaceService:PromptGamePassPurchase(localPlayer, passId)
 				end)
 			end
@@ -1383,8 +1392,8 @@ local function updatePhoneNotifications(snapshot)
 		end
 		local answerButton  = findButtonByName(callFrame, "Answer")
 		local declineButton = findButtonByName(callFrame, "Decline")
-		if answerButton  then connectButton(answerButton,  function() fireAction("AcceptCall") end) end
-		if declineButton then connectButton(declineButton, function() fireAction("EndCall") end) end
+		if answerButton  then connectButton(answerButton,  function() playAction("phone.acceptCall"); fireAction("AcceptCall") end) end
+		if declineButton then connectButton(declineButton, function() playAction("phone.declineCall"); fireAction("EndCall") end) end
 	end
 
 	local unreadTotal = 0
@@ -2070,10 +2079,11 @@ applyPhoneCommunicationState = function(snapshot)
 	end
 	bindByNames(callingFrame,       { "Answer", "Accept", "Pickup", "PickUp" }, function()
 		if PHONEPANELS_VERBOSE_LOGS then print("[CallDiag] AcceptCall button clicked — firing AcceptCall action") end
+		playAction("phone.acceptCall")
 		fireAction("AcceptCall")
 	end)
-	bindByNames(callingFrame,       { "Decline", "Hangup", "EndCall", "Cancel" }, function() fireAction("EndCall") end)
-	bindByNames(connectedCallFrame, { "Decline", "Hangup", "EndCall", "Cancel" }, function() fireAction("EndCall") end)
+	bindByNames(callingFrame,       { "Decline", "Hangup", "EndCall", "Cancel" }, function() playAction("phone.declineCall"); fireAction("EndCall") end)
+	bindByNames(connectedCallFrame, { "Decline", "Hangup", "EndCall", "Cancel" }, function() playAction("phone.declineCall"); fireAction("EndCall") end)
 
 	-- Messenger panel
 	local messengerPanel = phoneModelFrame:FindFirstChild("Messenger")
@@ -2282,6 +2292,7 @@ task.spawn(function()
 	task.wait()
 
 	phoneGui = playerGui:WaitForChild("PhoneGUI")
+	phoneGui:SetAttribute("NoGuiSounds", true)
 	local rootFrame = phoneGui:WaitForChild("Frame")
 	local model     = rootFrame:WaitForChild("PhoneModel")
 	phoneModelFrame = model
@@ -2432,8 +2443,8 @@ task.spawn(function()
 
 	wire(TAG_PHONE_BACK_BUTTON,  goPhoneBack)
 	wire(TAG_PHONE_HOME_BUTTON,  goPhoneHome)
-	wire(TAG_CLOSE_PHONE_BUTTON, function() fireAction("ClosePhone") end)
-	wire(TAG_CLOSE_PHONE_GUI,    function() fireAction("ClosePhone") end)
+	wire(TAG_CLOSE_PHONE_BUTTON, function() playAction("phone.close"); fireAction("ClosePhone") end)
+	wire(TAG_CLOSE_PHONE_GUI,    function() playAction("phone.close"); fireAction("ClosePhone") end)
 
 	-- ── RealtyMarket button → show/hide tagged Realty GUI ────────────────────
 	local function setAnyTaggedUiVisible(tag: string, visible: boolean)

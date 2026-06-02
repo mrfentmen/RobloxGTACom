@@ -55,10 +55,10 @@ local sections = {
 local gui=Instance.new("ScreenGui") gui.Name="Store" gui.ResetOnSpawn=false
 gui.ZIndexBehavior=Enum.ZIndexBehavior.Sibling gui.IgnoreGuiInset=true gui.DisplayOrder=50 gui.Parent=playerGui
 
-local openBtn=Instance.new("TextButton") openBtn.Name="OpenStore"
-openBtn.Size=UDim2.fromOffset(120,40) openBtn.Position=UDim2.new(1,-16,0,90) openBtn.AnchorPoint=Vector2.new(1,0)
-openBtn.BackgroundColor3=C.accent openBtn.Text="Store" openBtn.TextColor3=C.text
-openBtn.Font=Enum.Font.GothamBold openBtn.TextSize=16 openBtn.Parent=gui corner(openBtn,10)
+local openBtn=Instance.new("ImageButton") openBtn.Name="OpenStore"
+openBtn.Size=UDim2.fromOffset(176,55) openBtn.Position=UDim2.new(0.965,0,0.66,0) openBtn.AnchorPoint=Vector2.new(1,0)
+openBtn.BackgroundTransparency=1 openBtn.Image="rbxassetid://104191766720888" openBtn.ScaleType=Enum.ScaleType.Fit openBtn.Parent=gui
+local openAR=Instance.new("UIAspectRatioConstraint") openAR.AspectRatio=3.2 openAR.Parent=openBtn
 
 local dim=Instance.new("TextButton") dim.Name="Dim" dim.Size=UDim2.fromScale(1,1)
 dim.BackgroundColor3=Color3.new(0,0,0) dim.BackgroundTransparency=0.45 dim.Text="" dim.AutoButtonColor=false dim.Visible=false dim.Parent=gui
@@ -162,3 +162,47 @@ local function setOpen(o) dim.Visible=o panel.Visible=o end
 openBtn.Activated:Connect(function() setOpen(true) end)
 closeBtn.Activated:Connect(function() setOpen(false) end)
 dim.Activated:Connect(function() setOpen(false) end)
+
+-- Keep the Store button anchored just BELOW the phone trigger (right-aligned to
+-- the phone's right edge so it never runs off-screen on narrow displays).
+local function positionBelowPhone()
+	local hud = playerGui:FindFirstChild("GUIHUD")
+	local right = hud and hud:FindFirstChild("Right")
+	local phone = right and right:FindFirstChild("PhoneTrigger")
+	if not (phone and phone:IsA("GuiObject")) then return end
+	local pos, size = phone.AbsolutePosition, phone.AbsoluteSize
+	if size.X <= 0 then return end
+	-- Size proportional to the phone so it scales on every device.
+	local w = size.X * 1.6
+	openBtn.Size = UDim2.fromOffset(w, w / 3.2)
+	openBtn.AnchorPoint = Vector2.new(1, 0)
+	openBtn.Position = UDim2.fromOffset(pos.X + size.X, pos.Y + size.Y + size.Y * 0.12)
+end
+
+-- Also open the store from the "+" button next to the money in the HUD.
+local function wireHudPlus()
+	local hud = playerGui:FindFirstChild("GUIHUD")
+	local top = hud and hud:FindFirstChild("Top")
+	local plus = top and top:FindFirstChild("GamePassStore")
+	if plus and plus:IsA("GuiButton") and not plus:GetAttribute("StoreWired") then
+		plus:SetAttribute("StoreWired", true)
+		plus.Activated:Connect(function() setOpen(true) end)
+	end
+	local right = hud and hud:FindFirstChild("Right")
+	local phone = right and right:FindFirstChild("PhoneTrigger")
+	if phone and not phone:GetAttribute("StorePosHooked") then
+		phone:SetAttribute("StorePosHooked", true)
+		phone:GetPropertyChangedSignal("AbsolutePosition"):Connect(positionBelowPhone)
+		phone:GetPropertyChangedSignal("AbsoluteSize"):Connect(positionBelowPhone)
+	end
+	positionBelowPhone()
+end
+wireHudPlus()
+playerGui.ChildAdded:Connect(function(child)
+	if child.Name == "GUIHUD" then
+		task.wait(0.15)
+		wireHudPlus()
+	end
+end)
+local cam = workspace.CurrentCamera
+if cam then cam:GetPropertyChangedSignal("ViewportSize"):Connect(positionBelowPhone) end

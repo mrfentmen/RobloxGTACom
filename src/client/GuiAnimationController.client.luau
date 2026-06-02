@@ -1,5 +1,8 @@
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TweenService = game:GetService("TweenService")
+
+local SoundManager = require(ReplicatedStorage.Shared.SoundManager)
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -13,6 +16,21 @@ local SCREEN_FADE_TIME = 0.18
 
 local buttonStates = setmetatable({}, { __mode = "k" })
 local screenStates = setmetatable({}, { __mode = "k" })
+
+local function getButtonSoundAction(button)
+	local current = button
+	while current and current ~= playerGui do
+		if current:GetAttribute("NoGuiSounds") == true then
+			return nil
+		end
+		local actionPath = current:GetAttribute("GuiSoundAction")
+		if typeof(actionPath) == "string" and actionPath ~= "" then
+			return actionPath
+		end
+		current = current.Parent
+	end
+	return "ui.buttonPress"
+end
 
 local function lighten(color, amount)
 	return Color3.new(
@@ -122,6 +140,10 @@ local function bindButton(button)
 	button.Activated:Connect(function()
 		state.pressed = false
 		applyButtonVisual(button, state)
+		local actionPath = getButtonSoundAction(button)
+		if actionPath then
+			SoundManager.play(actionPath)
+		end
 	end)
 end
 

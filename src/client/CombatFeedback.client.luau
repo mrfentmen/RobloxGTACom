@@ -509,10 +509,6 @@ local function findDescendantByNames(root, className, names)
 end
 
 local function getDefaultCursorIcon()
-	local tool = getEquippedTool(localPlayer)
-	if tool and typeof(tool.TextureId) == "string" and tool.TextureId ~= "" then
-		return tool.TextureId
-	end
 	return CURSOR_DEFAULT_ICON
 end
 

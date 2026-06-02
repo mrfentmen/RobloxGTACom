@@ -5,6 +5,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 
 local MoneyRemotes = require(ReplicatedStorage.Shared.MoneyRemotes)
+local SoundManager = require(ReplicatedStorage.Shared.SoundManager)
 
 local localPlayer = Players.LocalPlayer
 local playerGui = localPlayer:WaitForChild("PlayerGui")
@@ -920,11 +921,16 @@ local function bindButtonClick(guiObject, callback)
 	end
 end
 
+local function playAction(actionPath)
+	SoundManager.play(actionPath)
+end
+
 local function resolveAndBindUi()
 	refs.atmGui = findTaggedInPlayerGui("ATMGUI") or playerGui:FindFirstChild("ATMGUI")
 	if not refs.atmGui then
 		return false
 	end
+	refs.atmGui:SetAttribute("NoGuiSounds", true)
 
 	refs.bankHome = findInATM("BankHome", "BankHome")
 	refs.depositPage = findInATM("BankDepositGUI", "BankDepositGUI")
@@ -958,6 +964,7 @@ local function resolveAndBindUi()
 	bindButtonClick(refs.closeButton, closeUi)
 	bindButtonClick(refs.backButton, showHomePage)
 	bindButtonClick(refs.depositStartButton, function()
+		playAction("ui.buttonPress")
 		showPage(refs.depositPage)
 		-- Delay one frame so AbsoluteSize/position are valid for slider internals.
 		task.defer(createDepositSlider)
@@ -966,6 +973,7 @@ local function resolveAndBindUi()
 		if isPointerOverDepositSlider() then
 			return
 		end
+		playAction("ui.buttonPress")
 		showHomePage()
 	end)
 	bindButtonClick(refs.depositMoneyButton, function()
@@ -974,9 +982,11 @@ local function resolveAndBindUi()
 			setStatus("Select an amount above $0", true)
 			return
 		end
+		playAction("atm.deposit")
 		actionRemote:FireServer({ action = "ATMDepositMoney", amount = amount })
 	end)
 	bindButtonClick(refs.withdrawStartButton, function()
+		playAction("ui.buttonPress")
 		showPage(refs.withdrawPage)
 		task.defer(createWithdrawSlider)
 	end)
@@ -984,6 +994,7 @@ local function resolveAndBindUi()
 		if isPointerOverWithdrawSlider() then
 			return
 		end
+		playAction("ui.buttonPress")
 		showHomePage()
 	end)
 	bindButtonClick(refs.withdrawMoneyButton, function()
@@ -992,6 +1003,7 @@ local function resolveAndBindUi()
 			setStatus("Select an amount above $0", true)
 			return
 		end
+		playAction("atm.withdraw")
 		actionRemote:FireServer({ action = "ATMWithdrawMoney", amount = amount })
 		-- Reset slider to zero so the amount shown reflects $0 until the server confirms
 		withdrawSliderFraction = 0
@@ -1013,6 +1025,7 @@ local function resolveAndBindUi()
 			setStatus(hackUnavailableReason, true)
 			return
 		end
+		playAction("ui.buttonPress")
 		startHackPromptFlow()
 	end)
 
@@ -1142,6 +1155,7 @@ atmOpenedRemote.OnClientEvent:Connect(function(payload)
 	withdrawSliderInitialized = false
 	resolveAndBindUi()
 	isAtmOpen = true
+	playAction("atm.open")
 	setRootOpen(true)
 	showHomePage()
 	setStatus("ATM access granted", false)

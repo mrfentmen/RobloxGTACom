@@ -1003,10 +1003,14 @@ local function bindInventoryGui(gui)
 			if not selectedItemId then
 				return
 			end
+			local unequipAmount = 1
+			if InventoryConfig.getCategory(selectedItemId) == "ammo" then
+				unequipAmount = math.max(1, math.floor(currentSnapshot.carried and currentSnapshot.carried[selectedItemId] or 0))
+			end
 			actionRemote:FireServer({
 				action = "UnequipItem",
 				itemId = selectedItemId,
-				amount = 1,
+				amount = unequipAmount,
 			})
 		end)
 	end
@@ -1016,10 +1020,14 @@ local function bindInventoryGui(gui)
 			if not selectedItemId then
 				return
 			end
+			local dropAmount = 1
+			if InventoryConfig.getCategory(selectedItemId) == "ammo" then
+				dropAmount = math.max(1, math.floor(currentSnapshot.carried and currentSnapshot.carried[selectedItemId] or 0))
+			end
 			actionRemote:FireServer({
 				action = "DropItem",
 				itemId = selectedItemId,
-				amount = 1,
+				amount = dropAmount,
 			})
 		end)
 	end
@@ -1231,7 +1239,7 @@ renderVehicles = function()
 			local spawnBtn = row:FindFirstChild("SpawnVehicle")
 			if spawnBtn then
 				local btnLabel = spawnBtn:FindFirstChildWhichIsA("TextLabel")
-				if btnLabel then btnLabel.Text = "Spawn" end
+				if btnLabel then btnLabel.Text = "Respawn" end
 				local clickable = nil
 				if spawnBtn:IsA("GuiButton") then
 					clickable = spawnBtn

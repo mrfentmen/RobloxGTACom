@@ -23,10 +23,31 @@ Each tagged car model must include:
 Expected optional parts:
 - Thruster parts named Thruster (for wheel animation/raycast suspension visuals)
 - WheelWeld under each Thruster (Weld or Motor6D)
+- Explicit wheel parts tagged CarWheel with WheelPosition attribute set to FL, FR, RL, or RR
 - EngineBlock.Running (Sound)
 - LocalCarScript (LocalScript) if using legacy client controller
 
 If BodyPosition or BodyGyro is missing under Chassis, CarService auto-creates them.
+
+## Explicit Wheel Marking
+
+For vehicles with custom mesh hierarchies, mark the real wheel parts explicitly so CarService does not need to guess.
+
+Recommended setup on the actual wheel BaseParts or MeshParts:
+- CollectionService tag: CarWheel
+- Attribute: WheelPosition
+- Allowed WheelPosition values: FL, FR, RL, RR
+
+Example:
+- Front-left wheel mesh: tag CarWheel, set WheelPosition = FL
+- Front-right wheel mesh: tag CarWheel, set WheelPosition = FR
+- Rear-left wheel mesh: tag CarWheel, set WheelPosition = RL
+- Rear-right wheel mesh: tag CarWheel, set WheelPosition = RR
+
+Notes:
+- Apply the tag/attribute to the actual wheel mesh parts only, not to the vehicle model, chassis, seat, or wheel folders.
+- Existing wheel names such as FLW/FRW/RLW/RRW are still used as fallback detection, but explicit tagging is preferred.
+- Use explicit wheel marking for any car whose wheels are mesh parts, are nested under generic folder names, or are not exposed through Thruster -> WheelWeld -> Part1.
 
 ## Drive Modes
 
@@ -78,11 +99,12 @@ Suspension/gyro tuning:
 1. Tag the vehicle model with car.
 2. Verify Chassis is the intended physics body.
 3. Verify DriveSeat is the seat players use.
-4. Add Configurations values for your handling profile.
-5. Decide controller mode:
+4. Tag the four real wheel parts with CarWheel and set WheelPosition to FL/FR/RL/RR.
+5. Add Configurations values for your handling profile.
+6. Decide controller mode:
 - Include LocalCarScript for custom legacy handling, or
 - Omit it to use server fallback handling.
-6. Test collisions with walls/curbs and tune values above.
+7. Test collisions with walls/curbs and tune values above.
 
 ## Troubleshooting
 
@@ -90,6 +112,12 @@ Car does not move:
 - Check output for: "tagged as a car but has no LocalCarScript descendant".
 - If this appears, fallback mode should still drive; confirm seat throttle changes in play test.
 - Confirm model has required Configurations, Chassis, and DriveSeat.
+
+Wheel diagnostics show 0/4 or inconsistent wheel support:
+- Tag the four real wheel parts with CarWheel.
+- Set WheelPosition on those parts to FL, FR, RL, and RR.
+- Do not tag the chassis, seat, thrusters, or parent folders.
+- If the wheel names already contain FLW/FRW/RLW/RRW, keep them, but still prefer the explicit tag + attribute contract.
 
 Car drifts or feels loose:
 - Increase SlipDamping.

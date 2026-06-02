@@ -120,6 +120,33 @@ Recommended:
 Runtime behavior:
 - Server tags valid parts as FishingArea and applies level gating from fishing config.
 
+## Ambient Zones
+
+Purpose:
+- Drive looping environmental ambience by location.
+
+Ambient zone tags:
+- `AmbientZoneLake` -> plays `ambience.lake`
+- `AmbientZoneBeach` -> plays `ambience.beach`
+- `AmbientZoneHarbor` -> plays `ambience.harbor`
+- `AmbientZoneCity` -> plays `ambience.city`
+- `AmbientZoneStorefront` -> plays `ambience.storefront`
+- `AmbientZoneStoreInterior` -> plays `stores.ambient`
+
+Recommended setup:
+- Tag a large invisible anchored part that covers the whole area.
+- Keep `CanCollide = false`, `Transparency = 1`, and leave it queryable.
+- Use one zone part per ambient space instead of tagging tiny prompt parts.
+
+Current fallback behavior:
+- Fishing areas also drive ambience from their `FishingAreaType`:
+- `middle` fishing areas resolve to `ambience.lake`
+- `high` fishing areas resolve to `ambience.ocean`
+- other fishing areas fall back to `ambience.lake`
+- Terrain water under the player also falls back to `ambience.lake`.
+- Stores also fall back to nearby interaction tags: `Store`, `WeaponVendor`, `PawnShop`, `RepairTable`, and `shop`.
+- Explicit ambient zone tags are preferred because they give full-room coverage.
+
 ## Vehicle (CarService)
 
 Purpose:
@@ -135,11 +162,13 @@ Required model children:
 
 Optional children:
 - Thruster parts (for suspension/wheel visual behavior)
+- Wheel parts tagged CarWheel with WheelPosition = FL, FR, RL, RR
 - LocalCarScript (legacy client vehicle controller)
 
 Runtime behavior:
 - Tagged car models are auto-registered at runtime.
 - If LocalCarScript is missing, fallback server drive is used.
+- Explicit CarWheel tagging is preferred for wheel diagnostics and spawn correction.
 
 ## Quick Placement Checklist
 

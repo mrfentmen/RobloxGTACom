@@ -458,12 +458,9 @@ local function setupLevelsGuiFlow(levelsGui)
 	end
 
 	local selectedJobId = nil
-	local selectedMilestoneLevel = nil
-	local selectedDisplayLevel = nil
-	local isDraggingMilestone = false
-	local milestoneThumb = nil
-	local milestoneDragInput = nil
-	local milestoneDragRenderConnection = nil
+	local selectedPreviewLevel = nil
+	local minorGoalsByLevel = {}
+	local majorCardsByLevel = {}
 
 	local function setPage(showProgression)
 		if levelsFrame:IsA("GuiObject") then
@@ -476,12 +473,16 @@ local function setupLevelsGuiFlow(levelsGui)
 
 	local progressionBg         = findFirstDescendantByName(skillProgressionFrame, "ProgressionBG")
 	local progressionFill       = progressionBg and findFirstDescendantByName(progressionBg, "ProgressionFill")
+	local currentProgressionMini = progressionBg and findFirstDescendantByName(progressionBg, "CurrentProgressionMini")
 	local currentProgressionBg  = findFirstDescendantByName(skillProgressionFrame, "CurrentProgressionBG")
 	local currentJobIconRoot    = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "Job")
 	local currentLevelText      = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "TextLabel")
 	local gain1Label            = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "Gain1")
 	local gain2Label            = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "Gain2")
 	local gain3Label            = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "Gain3")
+	local LEVELS_PER_MAJOR      = 5
+	local MAX_LEVEL             = math.max(1, JobConfig.MAX_LEVEL or 40)
+	local TRACK_SIDE_PADDING    = 28
 
 	local rowNameToJobId = {
 		Fishing    = "fishing",
@@ -542,291 +543,26 @@ local function setupLevelsGuiFlow(levelsGui)
 		},
 	}
 
-	local milestoneLevels = { 5, 10, 15, 20, 25, 30, 35, 40 }
-
-	local function getNearestMilestone(level)
-		local value = math.max(1, math.floor(tonumber(level) or 1))
-		local nearest = milestoneLevels[1]
-		local smallestDelta = math.abs(value - nearest)
-		for _, milestone in ipairs(milestoneLevels) do
-			local delta = math.abs(value - milestone)
-			if delta < smallestDelta then
-				smallestDelta = delta
-				nearest = milestone
-			end
-		end
-		return nearest
-	end
-
-	local function getMilestoneRange(requiredLevel)
-		local level = math.max(1, math.floor(tonumber(requiredLevel) or 1))
-		if level >= 40 then
-			return 40, 40
-		end
-		local startRange = math.max(0, level - 5)
-		local endRange = math.min(39, level - 1)
-		return startRange, endRange
-	end
-
-	local function getRequiredLevelForRange(startRange, endRange)
-		if typeof(startRange) == "number" and startRange >= 5 then
-			return math.floor(startRange)
-		end
-		return math.max(5, endRange + 1)
-	end
-
-	local function getMilestoneForRange(startRange, endRange)
-		return getNearestMilestone(getRequiredLevelForRange(startRange, endRange))
-	end
-
-	local function isConfiguredMilestone(level)
-		for _, milestone in ipairs(milestoneLevels) do
-			if milestone == level then
-				return true
-			end
-		end
-		return false
-	end
-
-	local function getTrackRatioForLevel(level)
-		local maxLevel = math.max(1, JobConfig.MAX_LEVEL or 40)
-		return math.clamp((math.max(1, level) - 1) / math.max(1, maxLevel - 1), 0, 1)
-	end
-
-	local function extractGoalRange(goalName)
-		if typeof(goalName) ~= "string" then return nil, nil end
-		local token = string.match(goalName, "^ProgressionGoal(.+)$")
-		if not token then return nil, nil end
-		local s, e = string.match(token, "^(%d+)%-(%d+)$")
-		if s and e then return tonumber(s), tonumber(e) end
-		local single = tonumber(token)
-		if single then return single, single end
-		return nil, nil
-	end
-
-	local function getValidGoalData(goalName)
-		local startRange, endRange = extractGoalRange(goalName)
-		if not startRange then
-			return nil, nil, nil
-		end
-		-- Ignore any goal before the first milestone notch (e.g. 0-4).
-		if startRange < milestoneLevels[1] then
-			return nil, nil, nil
-		end
-		local milestone = getMilestoneForRange(startRange, endRange)
-		if not isConfiguredMilestone(milestone) then
-			return nil, nil, nil
-		end
-		return startRange, endRange, milestone
-	end
-
-	local function ensureFirstMilestoneGoal()
-		if not progressionBg then
-			return
-		end
-
-		local hasLevelFiveGoal = false
-		local templateGoal = nil
-		for _, child in ipairs(progressionBg:GetChildren()) do
-			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
-				if not templateGoal then
-					templateGoal = child
-				end
-				local _, _, milestone = getValidGoalData(child.Name)
-				if milestone == 5 then
-					hasLevelFiveGoal = true
-					break
-				end
-			end
-		end
-
-		if hasLevelFiveGoal or not templateGoal then
-			return
-		end
-
-		local clonedGoal = templateGoal:Clone()
-		clonedGoal.Name = "ProgressionGoal5-9"
-		clonedGoal.Visible = true
-
-		local unmetIcon = clonedGoal:FindFirstChild("ProgressionGoalUnmet")
-		local metIcon = clonedGoal:FindFirstChild("ProgressionGoalmet")
-		if unmetIcon and unmetIcon:IsA("GuiObject") then
-			unmetIcon.Visible = true
-		end
-		if metIcon and metIcon:IsA("GuiObject") then
-			metIcon.Visible = false
-		end
-
-		clonedGoal.Parent = progressionBg
-	end
-
-	local function ensureFinalMilestoneGoal()
-		if not progressionBg then
-			return
-		end
-
-		local hasLevelFortyGoal = false
-		local templateGoal = progressionBg:FindFirstChild("ProgressionGoal35-40")
-		for _, child in ipairs(progressionBg:GetChildren()) do
-			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
-				if not templateGoal then
-					templateGoal = child
-				end
-				local _, _, milestone = getValidGoalData(child.Name)
-				if milestone == 40 then
-					hasLevelFortyGoal = true
-					break
-				end
-			end
-		end
-
-		if hasLevelFortyGoal or not templateGoal then
-			return
-		end
-
-		local clonedGoal = templateGoal:Clone()
-		clonedGoal.Name = "ProgressionGoal40"
-		clonedGoal.Visible = true
-
-		local unmetIcon = clonedGoal:FindFirstChild("ProgressionGoalUnmet")
-		local metIcon = clonedGoal:FindFirstChild("ProgressionGoalmet")
-		if unmetIcon and unmetIcon:IsA("GuiObject") then
-			unmetIcon.Visible = true
-		end
-		if metIcon and metIcon:IsA("GuiObject") then
-			metIcon.Visible = false
-		end
-
-		clonedGoal.Parent = progressionBg
-	end
-
-	local function layoutMilestoneGoals()
-		if not progressionBg then return end
-		ensureFirstMilestoneGoal()
-		ensureFinalMilestoneGoal()
-		local goalsByMilestone = {}
-		for _, child in ipairs(progressionBg:GetChildren()) do
-			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
-				local _, _, milestone = getValidGoalData(child.Name)
-				if milestone and not goalsByMilestone[milestone] then
-					goalsByMilestone[milestone] = child
-					child.Visible = true
-				else
-					child.Visible = false
-				end
-			end
-		end
-
-		local orderedGoals = {}
-		for _, milestone in ipairs(milestoneLevels) do
-			local goal = goalsByMilestone[milestone]
-			if goal then
-				table.insert(orderedGoals, goal)
-			end
-		end
-
-		local count = #orderedGoals
-		if count == 0 then
-			return
-		end
-
-		for index, goal in ipairs(orderedGoals) do
-			local ratio = (count == 1) and 0 or ((index - 1) / (count - 1))
-			goal.AnchorPoint = Vector2.new(0.5, 0.5)
-			goal.Position = UDim2.new(ratio, 0, 0.5, 0)
-		end
-	end
-
-	local function getVisualRatioForMilestone(level)
-		if not progressionBg or not progressionBg:IsA("GuiObject") then
-			return nil
-		end
-		local targetLevel = math.max(1, math.floor(tonumber(level) or 1))
-		if targetLevel ~= getNearestMilestone(targetLevel) then
-			return nil
-		end
-		local absPos = progressionBg.AbsolutePosition
-		local absSize = progressionBg.AbsoluteSize
-		if absSize.X <= 0 then
-			return nil
-		end
-		for _, child in ipairs(progressionBg:GetChildren()) do
-			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
-				local _, _, milestone = getValidGoalData(child.Name)
-				if milestone then
-					if milestone == targetLevel then
-						local centerX = (child.AbsolutePosition.X + child.AbsoluteSize.X * 0.5) - absPos.X
-						return math.clamp(centerX / absSize.X, 0, 1)
-					end
-				end
-			end
-		end
-		return nil
-	end
-
-	local function getDisplayRatioForLevel(level)
-		local parsedLevel = math.max(1, math.floor(tonumber(level) or 1))
-		local visualRatio = getVisualRatioForMilestone(parsedLevel)
-		return visualRatio or getTrackRatioForLevel(parsedLevel)
-	end
-
-	local function getCurrentLevel(snapshot, jobId)
-		if not jobId then return 0 end
-		local jobs  = snapshot and snapshot.jobs
-		local state = jobs and jobs[jobId]
-		if not state then return 0 end
-		return math.max(0, math.floor(state.level or 0))
-	end
-
-	local function updateGoalVisuals(snapshot)
-		if not progressionBg then return end
-		local level = getCurrentLevel(snapshot, selectedJobId)
-		for _, child in ipairs(progressionBg:GetChildren()) do
-			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
-				local startRange, endRange = getValidGoalData(child.Name)
-				if startRange then
-					local requiredLevel = getRequiredLevelForRange(startRange, endRange)
-					local met = level >= requiredLevel
-					local unmetIcon = child:FindFirstChild("ProgressionGoalUnmet")
-					local metIcon   = child:FindFirstChild("ProgressionGoalmet")
-					if unmetIcon and unmetIcon:IsA("GuiObject") then unmetIcon.Visible = not met end
-					if metIcon   and metIcon:IsA("GuiObject")   then metIcon.Visible   = met     end
-				end
-			end
-		end
-	end
-
-	local function updateProgressFill(snapshot)
-		if not (progressionFill and progressionFill:IsA("GuiObject")) then return end
-		local ratio = selectedDisplayLevel
-			and getDisplayRatioForLevel(selectedDisplayLevel)
-			or 0
-		progressionFill.AnchorPoint = Vector2.new(0, 0.5)
-		progressionFill.Position    = UDim2.new(0, 0, 0.5, 0)
-		progressionFill.Size = UDim2.new(ratio, 0, progressionFill.Size.Y.Scale, progressionFill.Size.Y.Offset)
-	end
-
-	local function setCurrentJobIcon(jobId)
-		if not currentProgressionBg then return end
-		local allowedNames = {}
-		for _, iconName in ipairs(jobId and jobIdToIconNames[jobId] or {}) do
-			allowedNames[iconName] = true
-		end
-		local function applyIconVisibility(iconParent)
-			if not iconParent then return end
-			for _, child in ipairs(iconParent:GetChildren()) do
-				if child:IsA("GuiObject") and allIconNames[child.Name] then
-					child.Visible = (jobId ~= nil and allowedNames[child.Name] == true)
-				end
-			end
-		end
-		applyIconVisibility(currentProgressionBg)
-		applyIconVisibility(currentJobIconRoot)
-	end
-
 	local function setGainText(label, text)
 		if label and label:IsA("TextLabel") then
 			label.Text = text
+		end
+	end
+
+	local function setLevelDisplayText(label, level)
+		setGainText(label, tostring(math.max(0, math.floor(tonumber(level) or 0))))
+	end
+
+	local function setLabelFrame(label, position, size, yOffset, extraHeight, textSize)
+		if not (label and label:IsA("TextLabel")) then
+			return
+		end
+		label.Position = UDim2.new(position.X.Scale, position.X.Offset, position.Y.Scale, position.Y.Offset + yOffset)
+		label.Size = UDim2.new(size.X.Scale, size.X.Offset, size.Y.Scale, size.Y.Offset + extraHeight)
+		label.TextWrapped = true
+		label.TextYAlignment = Enum.TextYAlignment.Top
+		if textSize then
+			label.TextSize = textSize
 		end
 	end
 
@@ -836,55 +572,380 @@ local function setupLevelsGuiFlow(levelsGui)
 		end
 	end
 
-	local function setMilestoneThumbPosition(level)
-		if not milestoneThumb or not milestoneThumb:IsA("GuiObject") then
-			return
+	local function getPreviewRange(requiredLevel)
+		local level = math.max(1, math.floor(tonumber(requiredLevel) or 1))
+		if level >= MAX_LEVEL then
+			return MAX_LEVEL, MAX_LEVEL
 		end
-		local ratio = getDisplayRatioForLevel(level)
-		milestoneThumb.AnchorPoint = Vector2.new(0.5, 0.5)
-		milestoneThumb.Position = UDim2.new(ratio, 0, 0.5, 0)
+		return math.max(0, level - LEVELS_PER_MAJOR), math.max(0, level - 1)
 	end
 
-	local function ensureMilestoneThumb()
-		if not progressionBg or not progressionBg:IsA("GuiObject") then
+	local function getGoalTemplate()
+		if not progressionBg then
 			return nil
 		end
-		if milestoneThumb and milestoneThumb.Parent == progressionBg then
-			return milestoneThumb
+		for _, child in ipairs(progressionBg:GetChildren()) do
+			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
+				return child
+			end
 		end
-		local existing = progressionBg:FindFirstChild("MilestoneThumb")
-		if existing and existing:IsA("GuiObject") then
-			milestoneThumb = existing
-			milestoneThumb.ZIndex = math.max(milestoneThumb.ZIndex, progressionBg.ZIndex + 3)
-			return milestoneThumb
-		end
-		local thumb = Instance.new("Frame")
-		thumb.Name = "MilestoneThumb"
-		thumb.Size = UDim2.fromOffset(18, 18)
-		thumb.AnchorPoint = Vector2.new(0.5, 0.5)
-		thumb.Position = UDim2.fromScale(0, 0.5)
-		thumb.BackgroundColor3 = Color3.fromRGB(96, 188, 255)
-		thumb.BorderSizePixel = 0
-		thumb.ZIndex = progressionBg.ZIndex + 3
-		thumb.Parent = progressionBg
-
-		local corner = Instance.new("UICorner")
-		corner.CornerRadius = UDim.new(1, 0)
-		corner.Parent = thumb
-
-		local stroke = Instance.new("UIStroke")
-		stroke.Thickness = 2
-		stroke.Color = Color3.fromRGB(15, 35, 76)
-		stroke.Parent = thumb
-
-		milestoneThumb = thumb
-		return milestoneThumb
+		return nil
 	end
 
-	local function updateGoalDetails(snapshot, startRange, endRange, requiredLevel)
+	local function getMiniTemplate()
+		if currentProgressionMini and currentProgressionMini:IsA("GuiObject") then
+			return currentProgressionMini
+		end
+		return nil
+	end
+
+	local function estimateWidth(guiObject, fallback)
+		if not guiObject or not guiObject:IsA("GuiObject") then
+			return fallback
+		end
+		if guiObject.AbsoluteSize.X > 0 then
+			return guiObject.AbsoluteSize.X
+		end
+		if guiObject.Size.X.Offset > 0 then
+			return guiObject.Size.X.Offset
+		end
+		return fallback
+	end
+
+	local baseGoalTemplate = getGoalTemplate()
+	local baseMiniTemplate = getMiniTemplate()
+	local baseTrackWidth = math.max(1, progressionBg and progressionBg.AbsoluteSize.X > 0 and progressionBg.AbsoluteSize.X or 520)
+	local baseGoalWidth = estimateWidth(baseGoalTemplate, 18)
+	local baseMiniWidth = estimateWidth(baseMiniTemplate, 180)
+	local baseGoalSize = baseGoalTemplate and baseGoalTemplate.Size or UDim2.new(0, 18, 0, 18)
+	local baseMiniSize = baseMiniTemplate and baseMiniTemplate.Size or UDim2.new(0, 180, 0, 120)
+	local baseMiniGain1Label = baseMiniTemplate and findFirstDescendantByName(baseMiniTemplate, "Gain1")
+	local baseMiniGain2Label = baseMiniTemplate and findFirstDescendantByName(baseMiniTemplate, "Gain2")
+	local baseMiniGain3Label = baseMiniTemplate and findFirstDescendantByName(baseMiniTemplate, "Gain3")
+	local baseMiniGain1Position = baseMiniGain1Label and baseMiniGain1Label.Position or UDim2.new(0, 0, 0, 0)
+	local baseMiniGain2Position = baseMiniGain2Label and baseMiniGain2Label.Position or UDim2.new(0, 0, 0, 0)
+	local baseMiniGain3Position = baseMiniGain3Label and baseMiniGain3Label.Position or UDim2.new(0, 0, 0, 0)
+	local baseMiniGain1Size = baseMiniGain1Label and baseMiniGain1Label.Size or UDim2.new(0, 0, 0, 0)
+	local baseMiniGain2Size = baseMiniGain2Label and baseMiniGain2Label.Size or UDim2.new(0, 0, 0, 0)
+	local baseMiniGain3Size = baseMiniGain3Label and baseMiniGain3Label.Size or UDim2.new(0, 0, 0, 0)
+	local baseDetailGain1Position = gain1Label and gain1Label.Position or UDim2.new(0, 0, 0, 0)
+	local baseDetailGain2Position = gain2Label and gain2Label.Position or UDim2.new(0, 0, 0, 0)
+	local baseDetailGain3Position = gain3Label and gain3Label.Position or UDim2.new(0, 0, 0, 0)
+	local baseDetailGain1Size = gain1Label and gain1Label.Size or UDim2.new(0, 0, 0, 0)
+	local baseDetailGain2Size = gain2Label and gain2Label.Size or UDim2.new(0, 0, 0, 0)
+	local baseDetailGain3Size = gain3Label and gain3Label.Size or UDim2.new(0, 0, 0, 0)
+	local TRACK_RIGHT_PADDING = math.max(math.floor(baseMiniWidth * 1.3), 160)
+	local MAJOR_LEVEL_BUFFER = math.max(math.floor(baseGoalWidth * 2.1), 34)
+
+	local function getTrackHost()
+		if progressionBg and progressionBg.Parent and progressionBg.Parent:IsA("ScrollingFrame") then
+			return progressionBg.Parent
+		end
+		return nil
+	end
+
+	local function getTrackMetrics()
+		local stepPx = math.max(baseGoalWidth * 2, baseGoalWidth + 10, 28)
+		local majorBufferCount = math.max(0, math.floor((MAX_LEVEL - 1) / LEVELS_PER_MAJOR))
+		local totalWidth = TRACK_SIDE_PADDING + ((MAX_LEVEL - 1) * stepPx) + (majorBufferCount * MAJOR_LEVEL_BUFFER) + (MAJOR_LEVEL_BUFFER * 0.5)
+		return {
+			goalWidth = baseGoalWidth,
+			miniWidth = baseMiniWidth,
+			majorBuffer = MAJOR_LEVEL_BUFFER,
+			stepPx = stepPx,
+			totalWidth = totalWidth,
+		}
+	end
+
+	local function getTrackXForProgressUnits(progressUnits)
+		local metrics = getTrackMetrics()
+		local clampedUnits = math.clamp(progressUnits, 1, MAX_LEVEL)
+		local wholeLevel = math.floor(clampedUnits)
+		local nextLevel = math.min(MAX_LEVEL, wholeLevel + 1)
+		local alpha = clampedUnits - wholeLevel
+
+		local function getLevelX(level)
+			local clampedLevel = math.clamp(math.floor(level), 1, MAX_LEVEL)
+			local zeroBasedLevel = clampedLevel - 1
+			local completedMajorBreaks = math.floor(zeroBasedLevel / LEVELS_PER_MAJOR)
+			local x = TRACK_SIDE_PADDING + (zeroBasedLevel * metrics.stepPx) + (completedMajorBreaks * metrics.majorBuffer)
+			if clampedLevel % LEVELS_PER_MAJOR == 0 then
+				x += metrics.majorBuffer * 0.5
+			end
+			return x
+		end
+
+		if wholeLevel >= MAX_LEVEL then
+			return getLevelX(MAX_LEVEL)
+		end
+
+		local startX = getLevelX(wholeLevel)
+		local endX = getLevelX(nextLevel)
+		return startX + ((endX - startX) * alpha)
+	end
+
+	local function applyTrackStretchCompensation(guiObject, templateSize)
+		if not guiObject or not guiObject:IsA("GuiObject") then
+			return
+		end
+		local currentTrackWidth = progressionBg and progressionBg.AbsoluteSize.X or 0
+		if currentTrackWidth <= 0 then
+			currentTrackWidth = getTrackMetrics().totalWidth
+		end
+		local widthRatio = math.min(1, baseTrackWidth / math.max(1, currentTrackWidth))
+		guiObject.Size = UDim2.new(templateSize.X.Scale * widthRatio, templateSize.X.Offset, templateSize.Y.Scale, templateSize.Y.Offset)
+	end
+
+	local function applyCompactDescriptionLayout(line1Label, line2Label, line3Label)
+		setLabelFrame(line1Label, baseMiniGain1Position, baseMiniGain1Size, 0, 8, 11)
+		setLabelFrame(line2Label, baseMiniGain2Position, baseMiniGain2Size, 8, 8, 11)
+		setLabelFrame(line3Label, baseMiniGain3Position, baseMiniGain3Size, 16, 10, 11)
+	end
+
+	local function applyDetailDescriptionLayout()
+		setLabelFrame(gain1Label, baseDetailGain1Position, baseDetailGain1Size, 0, 10)
+		setLabelFrame(gain2Label, baseDetailGain2Position, baseDetailGain2Size, 10, 10)
+		setLabelFrame(gain3Label, baseDetailGain3Position, baseDetailGain3Size, 20, 12)
+	end
+
+	local function syncTrackExtent()
+		if not progressionBg or not progressionBg:IsA("GuiObject") then
+			return
+		end
+		local metrics = getTrackMetrics()
+		progressionBg.Size = UDim2.new(0, metrics.totalWidth, progressionBg.Size.Y.Scale, progressionBg.Size.Y.Offset)
+		local host = getTrackHost()
+		if host then
+			host.CanvasSize = UDim2.new(0, metrics.totalWidth + TRACK_RIGHT_PADDING, 0, 0)
+		end
+	end
+
+	local function scrollTrackToCurrentLevel(snapshot, jobId)
+		local host = getTrackHost()
+		if not host then
+			return
+		end
+		local currentLevel = math.max(1, getCurrentLevel(snapshot, jobId))
+		local currentX = getTrackXForLevel(currentLevel)
+		local viewportWidth = host.AbsoluteSize.X > 0 and host.AbsoluteSize.X or 0
+		local canvasWidth = host.CanvasSize.X.Offset
+		local maxCanvasX = math.max(0, canvasWidth - viewportWidth)
+		local targetX = math.clamp(math.floor(math.max(0, currentX - TRACK_SIDE_PADDING)), 0, maxCanvasX)
+		host.CanvasPosition = Vector2.new(targetX, host.CanvasPosition.Y)
+	end
+
+	local function getJobState(snapshot, jobId)
+		local jobs = snapshot and snapshot.jobs
+		local state = jobs and jobs[jobId]
+		if typeof(state) ~= "table" then
+			return nil
+		end
+		return state
+	end
+
+	local function getCurrentLevel(snapshot, jobId)
+		local state = getJobState(snapshot, jobId)
+		if not state then return 0 end
+		return math.max(0, math.floor(state.level or 0))
+	end
+
+	local function getCurrentProgressUnits(snapshot, jobId)
+		local state = getJobState(snapshot, jobId)
+		local currentLevel = math.max(1, math.floor(state and state.level or 1))
+		local xpProgress = math.max(0, math.floor(state and state.xpProgress or 0))
+		local xpForNextLevel = math.max(1, math.floor(state and state.xpForNextLevel or 1))
+		if currentLevel >= MAX_LEVEL then
+			return MAX_LEVEL
+		end
+		return math.clamp(currentLevel + math.clamp(xpProgress / xpForNextLevel, 0, 1), 0, MAX_LEVEL)
+	end
+
+	local function getNextMajorPreviewLevel(snapshot, jobId)
+		local currentLevel = math.max(1, getCurrentLevel(snapshot, jobId))
+		return math.min(MAX_LEVEL, math.max(LEVELS_PER_MAJOR, math.ceil(currentLevel / LEVELS_PER_MAJOR) * LEVELS_PER_MAJOR))
+	end
+
+	local function getTrackXForLevel(level)
+		return getTrackXForProgressUnits(level)
+	end
+
+	local function getTrackXForProgress(snapshot, jobId)
+		local progressUnits = getCurrentProgressUnits(snapshot, jobId)
+		local metrics = getTrackMetrics()
+		if progressUnits >= MAX_LEVEL then
+			return getTrackXForProgressUnits(MAX_LEVEL)
+		end
+		return getTrackXForProgressUnits(progressUnits)
+	end
+
+	local function positionGuiOnTrack(guiObject, xOffset)
+		if not progressionBg or not progressionBg:IsA("GuiObject") or not guiObject or not guiObject:IsA("GuiObject") then
+			return
+		end
+		guiObject.AnchorPoint = Vector2.new(0.5, 0.5)
+		local trackWidth = progressionBg.AbsoluteSize.X
+		if trackWidth <= 0 then
+			trackWidth = getTrackMetrics().totalWidth
+		end
+		local clampedX = math.clamp(xOffset, TRACK_SIDE_PADDING, math.max(TRACK_SIDE_PADDING, trackWidth))
+		guiObject.Position = UDim2.new(clampedX / trackWidth, 0, 0.5, 0)
+	end
+
+	local function applyIconVisibility(iconParent, jobId)
+		if not iconParent then return end
+		local allowedNames = {}
+		for _, iconName in ipairs(jobId and jobIdToIconNames[jobId] or {}) do
+			allowedNames[iconName] = true
+		end
+		for _, child in ipairs(iconParent:GetChildren()) do
+			if child:IsA("GuiObject") and allIconNames[child.Name] then
+				child.Visible = (jobId ~= nil and allowedNames[child.Name] == true)
+			end
+		end
+	end
+
+	local function buildPreviewLines(jobId, neededLevel)
+		local startRange, endRange = getPreviewRange(neededLevel)
+		local tierKey = (startRange == endRange) and tostring(endRange)
+			or string.format("%d-%d", startRange, endRange)
+		local copySet = tierCopyByJob[jobId]
+		local tierCopy = copySet and copySet[tierKey] or nil
+		if tierCopy then
+			return tierCopy[1] or "", tierCopy[2] or "", tierCopy[3] or ""
+		end
+
+		local jobData = JobConfig.Jobs[jobId]
+		local unlockedAtLevel = {}
+		if jobData and typeof(jobData) == "table" and typeof(jobData.skills) == "table" then
+			for _, skill in ipairs(jobData.skills) do
+				if typeof(skill) == "table" and tonumber(skill.requiredLevel) == neededLevel then
+					table.insert(unlockedAtLevel, string.format("- Unlock: %s", tostring(skill.name or skill.id or "Skill")))
+				end
+			end
+		end
+
+		local areaText = JobConfig.getCurrentArea(jobId, neededLevel)
+		local bonusPct = JobConfig.getPayoutBonusPercent(jobId, neededLevel)
+		local line1 = unlockedAtLevel[1] or string.format("- Area: %s", tostring(areaText))
+		local line2 = unlockedAtLevel[2] or (bonusPct > 0 and string.format("- +%d%% payout bonus", bonusPct) or string.format("- Unlock at level %d", neededLevel))
+		local line3 = unlockedAtLevel[3] or "- Keep leveling for next unlock"
+		return line1, line2, line3
+	end
+
+	local function populateMajorCard(card, snapshot, jobId, level)
+		if not card or not card:IsA("GuiObject") then
+			return
+		end
+		applyTrackStretchCompensation(card, baseMiniSize)
+		applyIconVisibility(card, jobId)
+		local levelBg = findFirstDescendantByName(card, "LevelBG")
+		local textLabel = (levelBg and findFirstDescendantByName(levelBg, "TextLabel")) or findFirstDescendantByName(card, "TextLabel")
+		local line1Label = findFirstDescendantByName(card, "Gain1")
+		local line2Label = findFirstDescendantByName(card, "Gain2")
+		local line3Label = findFirstDescendantByName(card, "Gain3")
+		setLevelDisplayText(textLabel, level)
+		applyCompactDescriptionLayout(line1Label, line2Label, line3Label)
+		local line1, line2, line3 = buildPreviewLines(jobId, level)
+		setGainText(line1Label, line1)
+		setGainText(line2Label, line2)
+		setGainText(line3Label, line3)
+		card:SetAttribute("GoalLevel", level)
+	end
+
+	local function ensureTimelineNodes()
+		if not progressionBg then
+			return
+		end
+		syncTrackExtent()
+		local goalTemplate = getGoalTemplate()
+		local miniTemplate = getMiniTemplate()
+		if not goalTemplate or not miniTemplate then
+			return
+		end
+
+		goalTemplate.Visible = false
+		miniTemplate.Visible = false
+
+		for level = 1, MAX_LEVEL do
+			if level % LEVELS_PER_MAJOR == 0 then
+				local card = majorCardsByLevel[level]
+				if not card or card.Parent ~= progressionBg then
+					card = miniTemplate:Clone()
+					card.Name = string.format("CurrentProgressionMini%d", level)
+					card.Visible = true
+					card.Parent = progressionBg
+					majorCardsByLevel[level] = card
+				end
+			else
+				local goal = minorGoalsByLevel[level]
+				if not goal or goal.Parent ~= progressionBg then
+					goal = goalTemplate:Clone()
+					goal.Name = string.format("ProgressionGoalDynamic%d", level)
+					goal.Visible = true
+					goal.Parent = progressionBg
+					minorGoalsByLevel[level] = goal
+				end
+			end
+		end
+	end
+
+	local function updateTimeline(snapshot)
+		if not progressionBg then
+			return
+		end
+		ensureTimelineNodes()
+		if not selectedJobId then
+			for _, goal in pairs(minorGoalsByLevel) do
+				if goal then goal.Visible = false end
+			end
+			for _, card in pairs(majorCardsByLevel) do
+				if card then card.Visible = false end
+			end
+			return
+		end
+
+		for level = 1, MAX_LEVEL do
+			local xOffset = getTrackXForLevel(level)
+			if level % LEVELS_PER_MAJOR == 0 then
+				local card = majorCardsByLevel[level]
+				if card then
+					card.Visible = true
+					positionGuiOnTrack(card, xOffset)
+					populateMajorCard(card, snapshot, selectedJobId, level)
+				end
+			else
+				local goal = minorGoalsByLevel[level]
+				if goal then
+					goal.Visible = true
+					goal:SetAttribute("GoalLevel", level)
+					applyTrackStretchCompensation(goal, baseGoalSize)
+					positionGuiOnTrack(goal, xOffset)
+					local met = getCurrentLevel(snapshot, selectedJobId) >= level
+					local unmetIcon = goal:FindFirstChild("ProgressionGoalUnmet")
+					local metIcon = goal:FindFirstChild("ProgressionGoalmet")
+					if unmetIcon and unmetIcon:IsA("GuiObject") then unmetIcon.Visible = not met end
+					if metIcon and metIcon:IsA("GuiObject") then metIcon.Visible = met end
+				end
+			end
+		end
+	end
+
+	local function updateProgressFill(snapshot)
+		if not (progressionFill and progressionFill:IsA("GuiObject")) then return end
+		local fillWidth = 0
+		if selectedJobId then
+			fillWidth = getTrackXForProgress(snapshot, selectedJobId)
+		end
+		progressionFill.AnchorPoint = Vector2.new(0, 0.5)
+		progressionFill.Position    = UDim2.new(0, 0, 0.5, 0)
+		progressionFill.Size = UDim2.new(0, fillWidth, progressionFill.Size.Y.Scale, progressionFill.Size.Y.Offset)
+	end
+
+	local function updateGoalDetails(snapshot, previewLevel)
 		setDetailPanelVisible(true)
-		setCurrentJobIcon(selectedJobId)
-		local neededLevel = math.max(1, math.floor(tonumber(requiredLevel) or getRequiredLevelForRange(startRange, endRange)))
+		applyIconVisibility(currentProgressionBg, selectedJobId)
+		applyIconVisibility(currentJobIconRoot, selectedJobId)
+		local neededLevel = math.max(1, math.floor(tonumber(previewLevel) or 1))
 		if not selectedJobId then
 			setGainText(currentLevelText, "--")
 			setGainText(gain1Label, "- Placeholder")
@@ -899,99 +960,13 @@ local function setupLevelsGuiFlow(levelsGui)
 			setGainText(gain3Label, "- Check back after unlock setup")
 			return
 		end
-		local level = getCurrentLevel(snapshot, selectedJobId)
-		selectedDisplayLevel = neededLevel
-
-		local tierKey = (startRange == endRange) and tostring(endRange)
-			or string.format("%d-%d", startRange, endRange)
-		setGainText(currentLevelText, string.format("Lvl %d", neededLevel))
-
-		local copySet = tierCopyByJob[selectedJobId]
-		local tierCopy = copySet and copySet[tierKey] or nil
-		local jobData = JobConfig.Jobs[selectedJobId]
-		local unlockedAtLevel = {}
-		if jobData and typeof(jobData) == "table" and typeof(jobData.skills) == "table" then
-			for _, skill in ipairs(jobData.skills) do
-				if typeof(skill) == "table" and tonumber(skill.requiredLevel) == neededLevel then
-					table.insert(unlockedAtLevel, string.format("- Unlock: %s", tostring(skill.name or skill.id or "Skill")))
-				end
-			end
-		end
-		local areaText = JobConfig.getCurrentArea(selectedJobId, neededLevel)
-		local bonusPct = JobConfig.getPayoutBonusPercent(selectedJobId, neededLevel)
-		local line1 = string.format("- Need level %d", neededLevel)
-		local line2 = #unlockedAtLevel > 0 and unlockedAtLevel[1] or string.format("- Area: %s", tostring(areaText))
-		local line3 = #unlockedAtLevel > 1 and unlockedAtLevel[2] or (bonusPct > 0 and string.format("- +%d%% payout bonus", bonusPct) or "- Keep leveling for next unlock")
-
-		if tierCopy then
-			setGainText(gain1Label, line1)
-			setGainText(gain2Label, tierCopy[1] or line2)
-			setGainText(gain3Label, tierCopy[2] or line3)
-		else
-			setGainText(gain1Label, line1)
-			setGainText(gain2Label, line2)
-			setGainText(gain3Label, line3)
-		end
-
-		local tierReached = level >= neededLevel
-		if tierReached then
-			setGainText(gain1Label, "Reached " .. (gain1Label and gain1Label.Text or ""))
-			setGainText(gain2Label, "Reached " .. (gain2Label and gain2Label.Text or ""))
-			setGainText(gain3Label, "Reached " .. (gain3Label and gain3Label.Text or ""))
-		end
-	end
-
-	local function setSelectedMilestone(level, showDetails)
-		if not selectedJobId then
-			return
-		end
-		selectedDisplayLevel = math.max(1, math.floor(tonumber(level) or 1))
-		selectedMilestoneLevel = getNearestMilestone(selectedDisplayLevel)
-		setMilestoneThumbPosition(selectedDisplayLevel)
-		updateProgressFill(currentJobSnapshot)
-		if showDetails then
-			local startRange, endRange = getMilestoneRange(selectedDisplayLevel)
-			updateGoalDetails(currentJobSnapshot, startRange, endRange, selectedDisplayLevel)
-		end
-	end
-
-	local function setMilestoneFromPointer(pointerX, showDetails, snapToNotch)
-		if not progressionBg or not progressionBg:IsA("GuiObject") then
-			return
-		end
-		if not selectedJobId then
-			return
-		end
-		local absPos = progressionBg.AbsolutePosition
-		local absSize = progressionBg.AbsoluteSize
-		if absSize.X <= 0 then
-			return
-		end
-		local ratio = math.clamp((pointerX - absPos.X) / absSize.X, 0, 1)
-		local rawLevel = math.floor((ratio * math.max(1, (JobConfig.MAX_LEVEL or 40) - 1)) + 1.5)
-
-		if not snapToNotch then
-			setSelectedMilestone(rawLevel, showDetails)
-			return
-		end
-
-		-- On release: snap to nearest ProgressionGoal dot by actual screen X position.
-		local bestLevel = nil
-		local bestDist = math.huge
-		for _, child in ipairs(progressionBg:GetChildren()) do
-			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
-				local startRange, endRange, milestone = getValidGoalData(child.Name)
-				if startRange then
-					local dotX = child.AbsolutePosition.X + child.AbsoluteSize.X * 0.5
-					local dist = math.abs(pointerX - dotX)
-					if dist < bestDist then
-						bestDist = dist
-						bestLevel = milestone
-					end
-				end
-			end
-		end
-		setSelectedMilestone(bestLevel or getNearestMilestone(rawLevel), showDetails)
+		selectedPreviewLevel = neededLevel
+		setLevelDisplayText(currentLevelText, neededLevel)
+		applyDetailDescriptionLayout()
+		local line1, line2, line3 = buildPreviewLines(selectedJobId, neededLevel)
+		setGainText(gain1Label, line1)
+		setGainText(gain2Label, line2)
+		setGainText(gain3Label, line3)
 	end
 
 	local function applyLevels(snapshot)
@@ -1006,28 +981,34 @@ local function setupLevelsGuiFlow(levelsGui)
 				end
 			end
 		end
+		updateTimeline(snapshot)
 		updateProgressFill(snapshot)
-		updateGoalVisuals(snapshot)
+		if selectedJobId then
+			local previewLevel = selectedPreviewLevel or getNextMajorPreviewLevel(snapshot, selectedJobId)
+			selectedPreviewLevel = previewLevel
+			if skillProgressionFrame.Visible then
+				updateGoalDetails(snapshot, previewLevel)
+			end
+		end
 	end
 
 	levelsGuiRefreshers[levelsGui] = applyLevels
+	ensureTimelineNodes()
 	applyLevels(currentJobSnapshot)
-	layoutMilestoneGoals()
-	ensureMilestoneThumb()
 
 	local function bindRowToProgression(rowName)
 		local row = findFirstDescendantByName(levelsFrame, rowName)
 		if row and row:IsA("GuiObject") then
 			connectButton(row, function()
 				selectedJobId = rowNameToJobId[rowName]
-				setDetailPanelVisible(false)
-				local currentLevel = getCurrentLevel(currentJobSnapshot, selectedJobId)
-				selectedDisplayLevel = math.max(1, currentLevel)
-				selectedMilestoneLevel = getNearestMilestone(selectedDisplayLevel)
-				setMilestoneThumbPosition(selectedDisplayLevel)
+				selectedPreviewLevel = getNextMajorPreviewLevel(currentJobSnapshot, selectedJobId)
+				updateTimeline(currentJobSnapshot)
 				updateProgressFill(currentJobSnapshot)
-				updateGoalVisuals(currentJobSnapshot)
+				updateGoalDetails(currentJobSnapshot, selectedPreviewLevel)
 				setPage(true)
+				task.defer(function()
+					scrollTrackToCurrentLevel(currentJobSnapshot, selectedJobId)
+				end)
 			end)
 		end
 	end
@@ -1039,72 +1020,6 @@ local function setupLevelsGuiFlow(levelsGui)
 	bindRowToProgression("Unemployed")
 
 	if progressionBg then
-		progressionBg.Active = true
-		local milestoneHandle = ensureMilestoneThumb()
-		if milestoneHandle and milestoneHandle:IsA("GuiObject") then
-			milestoneHandle.Active = true
-		end
-
-		local function stopMilestoneDrag()
-			isDraggingMilestone = false
-			milestoneDragInput = nil
-			if milestoneDragRenderConnection then
-				milestoneDragRenderConnection:Disconnect()
-				milestoneDragRenderConnection = nil
-			end
-		end
-
-		local function getPointerX(input)
-			if input.UserInputType == Enum.UserInputType.Touch then
-				return input.Position.X
-			end
-			return UserInputService:GetMouseLocation().X
-		end
-
-		local function startMilestoneDrag(input)
-			if not selectedJobId then return end
-			if input.UserInputType ~= Enum.UserInputType.MouseButton1
-				and input.UserInputType ~= Enum.UserInputType.Touch then
-				return
-			end
-			isDraggingMilestone = true
-			milestoneDragInput = input
-			setMilestoneFromPointer(getPointerX(input), false, false)
-			if input.UserInputType == Enum.UserInputType.MouseButton1 then
-				if milestoneDragRenderConnection then
-					milestoneDragRenderConnection:Disconnect()
-				end
-				milestoneDragRenderConnection = RunService.RenderStepped:Connect(function()
-					if not isDraggingMilestone then return end
-					setMilestoneFromPointer(UserInputService:GetMouseLocation().X, false, false)
-				end)
-			end
-		end
-
-		progressionBg.InputBegan:Connect(function(input)
-			startMilestoneDrag(input)
-		end)
-		if milestoneHandle and milestoneHandle:IsA("GuiObject") then
-			milestoneHandle.InputBegan:Connect(function(input)
-				startMilestoneDrag(input)
-			end)
-		end
-
-		UserInputService.InputChanged:Connect(function(input)
-			if not isDraggingMilestone or not milestoneDragInput then return end
-			if input == milestoneDragInput and input.UserInputType == Enum.UserInputType.Touch then
-				setMilestoneFromPointer(input.Position.X, false, false)
-			end
-		end)
-
-		UserInputService.InputEnded:Connect(function(input)
-			if input == milestoneDragInput then
-				local releaseX = getPointerX(input)
-				setMilestoneFromPointer(releaseX, true, true)
-				stopMilestoneDrag()
-			end
-		end)
-
 		skillProgressionFrame.Active = true
 		skillProgressionFrame.InputBegan:Connect(function(input)
 			if input.UserInputType ~= Enum.UserInputType.MouseButton1
@@ -1124,18 +1039,21 @@ local function setupLevelsGuiFlow(levelsGui)
 			end
 		end)
 
-		for _, child in ipairs(progressionBg:GetChildren()) do
-			if child:IsA("GuiObject") and string.match(child.Name, "^ProgressionGoal") then
-				local startRange, endRange, milestone = getValidGoalData(child.Name)
-				if startRange then
-					local capturedStart, capturedEnd = startRange, endRange
-					local capturedMilestone = milestone
-					connectButton(child, function()
-						if not selectedJobId then return end
-						setSelectedMilestone(capturedMilestone, false)
-						updateGoalDetails(currentJobSnapshot, capturedStart, capturedEnd, capturedMilestone)
-					end)
-				end
+		for level, goal in pairs(minorGoalsByLevel) do
+			if goal and goal:IsA("GuiObject") then
+				connectButton(goal, function()
+					if not selectedJobId then return end
+					updateGoalDetails(currentJobSnapshot, level)
+				end)
+			end
+		end
+
+		for level, card in pairs(majorCardsByLevel) do
+			if card and card:IsA("GuiObject") then
+				connectButton(card, function()
+					if not selectedJobId then return end
+					updateGoalDetails(currentJobSnapshot, level)
+				end)
 			end
 		end
 	end
@@ -1166,17 +1084,10 @@ local function setupLevelsGuiFlow(levelsGui)
 
 	levelsGuiResetters[levelsGui] = function()
 		selectedJobId = nil
-		selectedMilestoneLevel = nil
-		selectedDisplayLevel = nil
-		isDraggingMilestone = false
-		milestoneDragInput = nil
-		if milestoneDragRenderConnection then
-			milestoneDragRenderConnection:Disconnect()
-			milestoneDragRenderConnection = nil
-		end
+		selectedPreviewLevel = nil
 		setPage(false)
 		setDetailPanelVisible(false)
-		setMilestoneThumbPosition(1)
+		updateTimeline(currentJobSnapshot)
 		applyLevels(currentJobSnapshot)
 	end
 	levelsGuiResetters[levelsGui]()

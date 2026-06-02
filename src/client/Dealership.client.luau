@@ -7,15 +7,29 @@ local UserInputService = game:GetService("UserInputService")
 
 local CarRemotes = require(ReplicatedStorage.Shared.CarRemotes)
 local InventoryRemotes = require(ReplicatedStorage.Shared.InventoryRemotes)
+local SoundManager = require(ReplicatedStorage.Shared.SoundManager)
+
+local DEALERSHIP_DEBUG_LOGS = false
 
 local localPlayer = Players.LocalPlayer
 local playerGui = localPlayer:WaitForChild("PlayerGui") -- luacheck: ignore
 
 local remotesFolder = ReplicatedStorage:WaitForChild(CarRemotes.FolderName)
 local openedRemote = remotesFolder:WaitForChild(CarRemotes.DealershipOpened)
+local closedRemote = remotesFolder:WaitForChild(CarRemotes.DealershipClosed)
 local actionRemote = remotesFolder:WaitForChild(CarRemotes.DealershipAction)
 local inventoryRemoteFolder = ReplicatedStorage:WaitForChild(InventoryRemotes.FolderName)
 local inventoryNoticeRemote = inventoryRemoteFolder:WaitForChild(InventoryRemotes.Notice)
+
+local function debugWarn(...)
+	if DEALERSHIP_DEBUG_LOGS then
+		warn(...)
+	end
+end
+
+local function playAction(actionPath)
+	SoundManager.play(actionPath)
+end
 
 local function findDescendantByName(root, name)
 	if not root then
@@ -116,6 +130,7 @@ if legacyItemTemplate then
 end
 
 if screenGui then
+	screenGui:SetAttribute("NoGuiSounds", true)
 	screenGui.Enabled = false
 end
 
@@ -325,28 +340,28 @@ end
 
 local function findTemplateByName(templateName)
 	if typeof(templateName) ~= "string" or templateName == "" then
-		warn(string.format("[FindTemplate] Invalid templateName: %s", tostring(templateName)))
+		debugWarn(string.format("[FindTemplate] Invalid templateName: %s", tostring(templateName)))
 		return nil
 	end
 
 	local dealershipRoot = ReplicatedStorage:FindFirstChild("Dealership")
-	warn(string.format("[FindTemplate] Searching for '%s', Dealership root exists=%s", templateName, tostring(dealershipRoot ~= nil)))
+	debugWarn(string.format("[FindTemplate] Searching for '%s', Dealership root exists=%s", templateName, tostring(dealershipRoot ~= nil)))
 	if dealershipRoot then
 		local direct = dealershipRoot:FindFirstChild(templateName, true)
 		if direct and direct:IsA("Model") then
-			warn(string.format("[FindTemplate] Found '%s' in Dealership root", templateName))
+			debugWarn(string.format("[FindTemplate] Found '%s' in Dealership root", templateName))
 			return direct
 		end
 	end
 
 	for _, descendant in ipairs(ReplicatedStorage:GetDescendants()) do
 		if descendant:IsA("Model") and descendant.Name == templateName then
-			warn(string.format("[FindTemplate] Found '%s' in ReplicatedStorage descendants", templateName))
+			debugWarn(string.format("[FindTemplate] Found '%s' in ReplicatedStorage descendants", templateName))
 			return descendant
 		end
 	end
 
-	warn(string.format("[FindTemplate] FAILED to find '%s'", templateName))
+	debugWarn(string.format("[FindTemplate] FAILED to find '%s'", templateName))
 	return nil
 end
 
@@ -375,14 +390,14 @@ end
 
 local function showSelectedVehiclePreview(vehicle)
 	cleanupPreviewModel()
-	warn(string.format("[ShowPreview] Called: vehicle=%s, spawnPart=%s", tostring(vehicle and vehicle.templateName), tostring(currentSpawnPart and currentSpawnPart.Name or "nil")))
+	debugWarn(string.format("[ShowPreview] Called: vehicle=%s, spawnPart=%s", tostring(vehicle and vehicle.templateName), tostring(currentSpawnPart and currentSpawnPart.Name or "nil")))
 	if not vehicle or not currentSpawnPart or not currentSpawnPart:IsA("BasePart") then
-		warn(string.format("[ShowPreview] Early return: vehicle=%s, spawnPart=%s, isBasePart=%s", tostring(vehicle ~= nil), tostring(currentSpawnPart ~= nil), tostring(currentSpawnPart and currentSpawnPart:IsA("BasePart") or false)))
+		debugWarn(string.format("[ShowPreview] Early return: vehicle=%s, spawnPart=%s, isBasePart=%s", tostring(vehicle ~= nil), tostring(currentSpawnPart ~= nil), tostring(currentSpawnPart and currentSpawnPart:IsA("BasePart") or false)))
 		return
 	end
 
 	local template = findTemplateByName(vehicle.templateName)
-	warn(string.format("[ShowPreview] Template lookup: '%s' found=%s", vehicle.templateName, tostring(template ~= nil)))
+	debugWarn(string.format("[ShowPreview] Template lookup: '%s' found=%s", vehicle.templateName, tostring(template ~= nil)))
 	if not template then
 		warn(string.format("[Dealership] Could not find template model '%s' for preview", tostring(vehicle.templateName)))
 		return
@@ -399,7 +414,7 @@ local function showSelectedVehiclePreview(vehicle)
 	end
 
 	previewModel = clone
-	warn("[ShowPreview] Preview model created and positioned")
+	debugWarn("[ShowPreview] Preview model created and positioned")
 	updatePreviewTransformLive()
 end
 
@@ -565,7 +580,7 @@ local function showConfirmPanel()
 end
 
 updateSelectionUi = function()
-	warn("[UpdateSelectionUi] Called")
+	debugWarn("[UpdateSelectionUi] Called")
 	local selected = getSelectedVehicle()
 	if not selected then
 		setText(buyItemName, "No Vehicles")
@@ -600,7 +615,7 @@ updateSelectionUi = function()
 		setButtonEnabled(buyButton, canAfford)
 	end
 
-	warn(string.format("[UpdateSelectionUi] Calling showSelectedVehiclePreview with vehicle: %s", selected.templateName))
+	debugWarn(string.format("[UpdateSelectionUi] Calling showSelectedVehiclePreview with vehicle: %s", selected.templateName))
 	showSelectedVehiclePreview(selected)
 
 	refreshArrowState()
@@ -649,14 +664,16 @@ local function renderLegacyList(payload)
 	end
 end
 
-local function closeUi()
+local function closeUi(notifyServer)
 	if screenGui then
 		screenGui.Enabled = false
 	end
 	restoreGameplayCamera()
 	cleanupPreviewModel()
 	setGuiHudHidden(false)
-	actionRemote:FireServer({ action = "CloseDealership" })
+	if notifyServer ~= false then
+		actionRemote:FireServer({ action = "CloseDealership" })
+	end
 end
 
 local function render(payload)
@@ -669,7 +686,7 @@ local function render(payload)
 		end
 	end
 	selectionIndex = 1
-	warn(string.format("[Render] Opened dealership with %d vehicles", #vehicles))
+	debugWarn(string.format("[Render] Opened dealership with %d vehicles", #vehicles))
 
 	local tier = tostring(payload.tier or "")
 	local tierDisplay = string.upper(string.sub(tier, 1, 1)) .. string.sub(tier, 2)
@@ -694,19 +711,19 @@ local function render(payload)
 	end
 
 	local spawnPart = payload.spawnPart
-	warn(string.format("[Render] Payload spawnPart: %s", tostring(spawnPart and spawnPart.Name or "nil")))
+	debugWarn(string.format("[Render] Payload spawnPart: %s", tostring(spawnPart and spawnPart.Name or "nil")))
 	if spawnPart and spawnPart:IsA("BasePart") then
 		currentSpawnPart = spawnPart
-		warn(string.format("[Render] Set currentSpawnPart to %s", spawnPart.Name))
+		debugWarn(string.format("[Render] Set currentSpawnPart to %s", spawnPart.Name))
 		focusCameraAtSpawn(spawnPart)
 	else
 		currentSpawnPart = nil
-		warn("[Render] spawnPart was nil or not a BasePart")
+		debugWarn("[Render] spawnPart was nil or not a BasePart")
 		focusCameraAtSpawn(nil)
 	end
 
 	showBuyPanel()
-	warn("[Render] About to call updateSelectionUi")
+	debugWarn("[Render] About to call updateSelectionUi")
 	restoreDealershipUiState()
 	renderLegacyList(payload)
 
@@ -727,15 +744,24 @@ local function render(payload)
 end
 
 if buyCloseButton and buyCloseButton:IsA("GuiButton") then
-	buyCloseButton.Activated:Connect(closeUi)
+	buyCloseButton.Activated:Connect(function()
+		playAction("ui.buttonPress")
+		closeUi()
+	end)
 end
 
 if confirmCloseButton and confirmCloseButton:IsA("GuiButton") then
-	confirmCloseButton.Activated:Connect(closeUi)
+	confirmCloseButton.Activated:Connect(function()
+		playAction("ui.buttonPress")
+		closeUi()
+	end)
 end
 
 if legacyCloseButton and legacyCloseButton:IsA("GuiButton") then
-	legacyCloseButton.Activated:Connect(closeUi)
+	legacyCloseButton.Activated:Connect(function()
+		playAction("ui.buttonPress")
+		closeUi()
+	end)
 end
 
 if leftButton and leftButton:IsA("GuiButton") then
@@ -743,6 +769,7 @@ if leftButton and leftButton:IsA("GuiButton") then
 		if #vehicles == 0 then
 			return
 		end
+		playAction("ui.buttonPress")
 		selectionIndex = math.max(1, selectionIndex - 1)
 		updateSelectionUi()
 	end)
@@ -753,6 +780,7 @@ if rightButton and rightButton:IsA("GuiButton") then
 		if #vehicles == 0 then
 			return
 		end
+		playAction("ui.buttonPress")
 		selectionIndex = math.min(#vehicles, selectionIndex + 1)
 		updateSelectionUi()
 	end)
@@ -769,6 +797,7 @@ if buyButton and buyButton:IsA("GuiButton") then
 			setHintMessage(string.format("Need $%d more to buy this vehicle", math.max(0, price - currentWallet)))
 			return
 		end
+		playAction("ui.buttonPress")
 		pendingTemplateName = selected.templateName
 		showConfirmPanel()
 		updateSelectionUi()
@@ -777,6 +806,7 @@ end
 
 if confirmNoButton and confirmNoButton:IsA("GuiButton") then
 	confirmNoButton.Activated:Connect(function()
+		playAction("ui.buttonPress")
 		showBuyPanel()
 		updateSelectionUi()
 	end)
@@ -792,6 +822,7 @@ if confirmYesButton and confirmYesButton:IsA("GuiButton") then
 		if typeof(templateName) ~= "string" or templateName == "" then
 			return
 		end
+		playAction("stores.purchase")
 		actionRemote:FireServer({
 			action = "PurchaseVehicle",
 			templateName = templateName,
@@ -804,19 +835,28 @@ openedRemote.OnClientEvent:Connect(function(payload)
 	if typeof(payload) ~= "table" then
 		return
 	end
+	playAction("stores.enter")
 	render(payload)
 	setGuiHudHidden(true)
 	restoreDealershipUiState()
+end)
+
+closedRemote.OnClientEvent:Connect(function()
+	closeUi(false)
 end)
 
 inventoryNoticeRemote.OnClientEvent:Connect(function(message)
 	if typeof(message) ~= "string" or message == "" then
 		return
 	end
+	local lowered = string.lower(message)
+	if string.find(lowered, "purchased ", 1, true) == 1 then
+		playAction("stores.purchase")
+	end
 	if screenGui and screenGui.Enabled then
 		setHintMessage(message)
 	end
-	warn("[DealershipNotice] " .. message)
+	debugWarn("[DealershipNotice] " .. message)
 end)
 
 if screenGui then

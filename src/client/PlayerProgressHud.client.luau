@@ -1,5 +1,6 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 
@@ -372,9 +373,11 @@ updatedRemote.OnClientEvent:Connect(function(snapshot)
 end)
 
 -- ── B key toggle ──────────────────────────────────────────────────────────────
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if gameProcessed then return end
-	if input.KeyCode == Enum.KeyCode.B then
-		screenGui.Enabled = not screenGui.Enabled
-	end
-end)
+if RunService:IsStudio() then
+	UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if gameProcessed then return end
+		if input.KeyCode == Enum.KeyCode.B then
+			screenGui.Enabled = not screenGui.Enabled
+		end
+	end)
+end
