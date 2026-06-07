@@ -293,20 +293,6 @@ local function clearSession(player)
 	sessionsByUserId[player.UserId] = nil
 end
 
-local function ensureStarterRod(player)
-	local hasAnyRod = false
-	for itemId in pairs(FishingConfig.RodByItemId) do
-		if InventoryService.GetCarriedCount(player, itemId) > 0 then
-			hasAnyRod = true
-			break
-		end
-	end
-
-	if not hasAnyRod then
-		InventoryService.GrantCarriedItem(player, FishingConfig.getStarterRodItemId(), 1)
-	end
-end
-
 local function buildSession(player, rodItemId, areaType)
 	local randomSource = Random.new(math.floor(now() * 1000) + player.UserId)
 	local biteWindow = randomSource:NextNumber(FishingConfig.MIN_BITE_SECONDS, FishingConfig.MAX_BITE_SECONDS)
@@ -631,7 +617,6 @@ function FishingService.Init()
 	Players.PlayerAdded:Connect(function(player)
 		task.delay(2, function()
 			if player.Parent then
-				ensureStarterRod(player)
 				ensureTaggedRodTools(player)
 			end
 		end)
@@ -659,7 +644,6 @@ function FishingService.Init()
 	for _, player in ipairs(Players:GetPlayers()) do
 		task.delay(1, function()
 			if player.Parent then
-				ensureStarterRod(player)
 				ensureTaggedRodTools(player)
 			end
 		end)

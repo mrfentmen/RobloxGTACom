@@ -572,14 +572,6 @@ function QuestService.NotifyObjectiveEvent(player, eventType, eventData)
 end
 
 function QuestService.NotifyJobChanged(player)
-	local jobId = getJobId(player)
-	local giverTag = jobId and JOB_GIVER_TAG_BY_JOB[jobId] or nil
-	if giverTag then
-		handleVisitNpcObjective(player, {
-			tag = giverTag,
-			skipDistanceCheck = true,
-		})
-	end
 	fireUpdated(player)
 end
 

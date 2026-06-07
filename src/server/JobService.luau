@@ -16,6 +16,7 @@ local jobStore = DataStoreAdapter.GetDataStore(DATASTORE_NAME)
 local playerData = {}
 local isDirty    = {}
 local remotes: any = {}
+local starterRewardClaimHandlers = {}
 
 -- ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -26,6 +27,7 @@ end
 local function defaultData()
 	return {
 		activeJobId = JobConfig.JobOrder[1],
+		starterRewardsClaimed = {},
 		jobs = {
 			fishing = { totalXp = 0 },
 			burglary = { totalXp = 0 },
@@ -63,6 +65,14 @@ local function sanitizeData(raw)
 		data.jobs[legacyJobId] = { totalXp = math.max(0, math.floor(raw.totalXp)) }
 	end
 
+	if typeof(raw.starterRewardsClaimed) == "table" then
+		for jobId, claimed in pairs(raw.starterRewardsClaimed) do
+			if JobConfig.isValidJob(jobId) and claimed == true then
+				data.starterRewardsClaimed[jobId] = true
+			end
+		end
+	end
+
 	return data
 end
 
@@ -85,6 +95,7 @@ local function savePlayer(player)
 	local ok, err = pcall(function()
 		jobStore:SetAsync(keyForPlayer(player), {
 			activeJobId = data.activeJobId,
+			starterRewardsClaimed = data.starterRewardsClaimed,
 			jobs = data.jobs,
 		})
 	end)
@@ -122,6 +133,7 @@ local function buildSnapshot(player)
 	return {
 		activeJobId = data.activeJobId,
 		activeJob = jobs[data.activeJobId],
+		starterRewardsClaimed = data.starterRewardsClaimed,
 		jobs = jobs,
 	}
 end
@@ -142,6 +154,20 @@ local function resolveTarget(sender, targetName)
 	return nil
 end
 
+local function tryClaimStarterReward(player, jobId, data)
+	if not data or typeof(jobId) ~= "string" or data.starterRewardsClaimed[jobId] == true then
+		return
+	end
+
+	for _, handler in ipairs(starterRewardClaimHandlers) do
+		local ok, claimed = pcall(handler, player, jobId, data)
+		if ok and claimed == true then
+			data.starterRewardsClaimed[jobId] = true
+			return
+		end
+	end
+end
+
 -- ── Action handler ───────────────────────────────────────────────────────────
 
 local function handleAction(sender, payload)
@@ -160,6 +186,7 @@ local function handleAction(sender, payload)
 		end
 
 		data.activeJobId = requestedJobId
+		tryClaimStarterReward(sender, requestedJobId, data)
 		isDirty[sender] = true
 		fireUpdated(sender)
 		-- Notify QuestService so locked quests re-evaluate their job requirement.
@@ -225,6 +252,14 @@ function JobService.GetJobLevel(player, jobId)
 	return level
 end
 
+function JobService.HasClaimedStarterReward(player, jobId)
+	local data = playerData[player]
+	if not data or typeof(jobId) ~= "string" then
+		return false
+	end
+	return data.starterRewardsClaimed[jobId] == true
+end
+
 function JobService.HasSkill(player, skillId, jobId)
 	local data = playerData[player]
 	if not data or typeof(skillId) ~= "string" then
@@ -261,6 +296,13 @@ function JobService.AddXp(player, jobIdOrAmount, maybeAmount)
 	data.jobs[jobId].totalXp += math.floor(amount)
 	isDirty[player] = true
 	fireUpdated(player)
+end
+
+function JobService.RegisterStarterRewardClaimHandler(handler)
+	if typeof(handler) ~= "function" then
+		return
+	end
+	table.insert(starterRewardClaimHandlers, handler)
 end
 
 -- ── Init ─────────────────────────────────────────────────────────────────────

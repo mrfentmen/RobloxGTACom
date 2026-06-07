@@ -17,6 +17,7 @@ local RunService        = game:GetService("RunService")
 
 local JobConfig  = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("JobConfig"))
 local JobRemotes = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("JobRemotes"))
+local InventoryRemotes = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("InventoryRemotes"))
 
 local localPlayer = Players.LocalPlayer
 local playerGui   = localPlayer:WaitForChild("PlayerGui")
@@ -26,6 +27,8 @@ local jobRemoteFolder    = ReplicatedStorage:WaitForChild(JobRemotes.FolderName)
 local getSnapshotRemote  = jobRemoteFolder:WaitForChild(JobRemotes.GetSnapshot)
 local jobActionRemote    = jobRemoteFolder:WaitForChild(JobRemotes.Action)
 local jobUpdatedRemote   = jobRemoteFolder:WaitForChild(JobRemotes.Updated)
+local inventoryRemoteFolder = ReplicatedStorage:WaitForChild(InventoryRemotes.FolderName)
+local inventoryActionRemote = inventoryRemoteFolder:WaitForChild(InventoryRemotes.Action)
 
 -- ── State ─────────────────────────────────────────────────────────────────────
 local currentJobSnapshot    = nil
@@ -146,6 +149,19 @@ local function bindTaggedGuiClose(buttonTag, guiTag)
 	CollectionService:GetInstanceAddedSignal(buttonTag):Connect(connectIfValid)
 end
 
+local function bindTaggedInventoryAction(buttonTag, payload)
+	local function connectIfValid(instance)
+		if not instance:IsDescendantOf(playerGui) then return end
+		connectButton(instance, function()
+			inventoryActionRemote:FireServer(payload)
+		end)
+	end
+	for _, tagged in ipairs(CollectionService:GetTagged(buttonTag)) do
+		connectIfValid(tagged)
+	end
+	CollectionService:GetInstanceAddedSignal(buttonTag):Connect(connectIfValid)
+end
+
 -- ── Job-snapshot application ──────────────────────────────────────────────────
 local function applyJobSnapshot(snapshot)
 	if typeof(snapshot) ~= "table" then return end
@@ -174,11 +190,15 @@ local function setupJobsGuiFlow(jobsGui)
 
 	local selectionFrame = findFirstDescendantByName(jobsGui, "Job Selection")
 	local confirmFrame   = findFirstDescendantByName(jobsGui, "Confirm Job")
+	local lockpickFrame  = findFirstDescendantByName(jobsGui, "LockPick")
 	if not selectionFrame or not confirmFrame
 		or not selectionFrame:IsA("GuiObject") or not confirmFrame:IsA("GuiObject")
 	then
 		warn("[JobsGUI] Missing 'Job Selection' or 'Confirm Job' frame")
 		return
+	end
+	if lockpickFrame and not lockpickFrame:IsA("GuiObject") then
+		lockpickFrame = nil
 	end
 
 	local confirmTitle = findFirstDescendantByName(confirmFrame, "Title")
@@ -206,9 +226,22 @@ local function setupJobsGuiFlow(jobsGui)
 	local pendingNpcJobId = nil
 	local confirmMode    = "menu"
 	local promptConnections = setmetatable({}, { __mode = "k" })
+	local promptJobIds = setmetatable({}, { __mode = "k" })
 	local guideBeam             = nil
 	local guideFromAttachment   = nil
 	local guideToAttachment     = nil
+
+	local function playerHasClaimedStarterReward(jobId)
+		if typeof(jobId) ~= "string" then return false end
+		local snapshot = currentJobSnapshot
+		if typeof(snapshot) ~= "table" then return false end
+		local claimed = snapshot.starterRewardsClaimed
+		return typeof(claimed) == "table" and claimed[jobId] == true
+	end
+
+	local function shouldOpenBurglaryLockpickShop()
+		return playerHasClaimedStarterReward("burglary") and lockpickFrame ~= nil
+	end
 
 	local function findBasePartInInstance(instance)
 		if not instance then return nil end
@@ -286,9 +319,16 @@ local function setupJobsGuiFlow(jobsGui)
 		end
 	end
 
+	local function setJobsPage(pageName)
+		selectionFrame.Visible = pageName == "selection"
+		confirmFrame.Visible = pageName == "confirm"
+		if lockpickFrame then
+			lockpickFrame.Visible = pageName == "lockpick"
+		end
+	end
+
 	local function showJobSelection()
-		selectionFrame.Visible = true
-		confirmFrame.Visible   = false
+		setJobsPage("selection")
 		selectedJobId  = nil
 		confirmMode    = "menu"
 		showOnlySelectedInConfirm(nil)
@@ -297,18 +337,20 @@ local function setupJobsGuiFlow(jobsGui)
 	local function showConfirmFor(jobId, mode)
 		selectedJobId = jobId
 		if mode then confirmMode = mode end
-		selectionFrame.Visible = false
-		confirmFrame.Visible   = true
+		setJobsPage("confirm")
 		showOnlySelectedInConfirm(jobId)
+	end
+
+	local function showLockpickShop()
+		selectedJobId = "burglary"
+		confirmMode = "npc"
+		setJobsPage("lockpick")
 	end
 
 	local function playerAlreadyOwnsJob(jobId)
 		if typeof(jobId) ~= "string" then return false end
 		local snapshot = currentJobSnapshot
 		if typeof(snapshot) ~= "table" then return false end
-		if snapshot.activeJobId == jobId then
-			return true
-		end
 		local jobs = snapshot.jobs
 		local jobState = typeof(jobs) == "table" and jobs[jobId] or nil
 		if typeof(jobState) ~= "table" then
@@ -330,6 +372,18 @@ local function setupJobsGuiFlow(jobsGui)
 			pendingNpcJobId = nil
 			clearGuideLine()
 		end
+		for prompt, promptJobId in pairs(promptJobIds) do
+			if prompt and prompt.Parent then
+				local displayName = jobIdToConfirmName[promptJobId] or promptJobId
+				if promptJobId == "burglary" and shouldOpenBurglaryLockpickShop() then
+					prompt.ActionText = "Buy Lockpicks"
+					prompt.ObjectText = "Thief Giver"
+				else
+					prompt.ActionText = string.format("Confirm %s Job", displayName)
+					prompt.ObjectText = "Job Giver"
+				end
+			end
+		end
 	end
 
 	local function ensureJobGiverPrompt(instance, jobId)
@@ -345,12 +399,25 @@ local function setupJobsGuiFlow(jobsGui)
 			prompt.Parent = giverPart
 		end
 		local displayName = jobIdToConfirmName[jobId] or jobId
-		prompt.ActionText = string.format("Confirm %s Job", displayName)
-		prompt.ObjectText = "Job Giver"
+		if jobId == "burglary" and shouldOpenBurglaryLockpickShop() then
+			prompt.ActionText = "Buy Lockpicks"
+			prompt.ObjectText = "Thief Giver"
+		else
+			prompt.ActionText = string.format("Confirm %s Job", displayName)
+			prompt.ObjectText = "Job Giver"
+		end
 		prompt.Enabled    = true
+		promptJobIds[prompt] = jobId
 		if not promptConnections[prompt] then
 			promptConnections[prompt] = prompt.Triggered:Connect(function(triggeringPlayer)
 				if triggeringPlayer and triggeringPlayer ~= localPlayer then return end
+				if jobId == "burglary" and shouldOpenBurglaryLockpickShop() then
+					pendingNpcJobId = nil
+					clearGuideLine()
+					setGuiVisible(jobsGui, true)
+					showLockpickShop()
+					return
+				end
 				openNpcConfirmFor(jobId)
 			end)
 		end
@@ -434,6 +501,24 @@ local function setupJobsGuiFlow(jobsGui)
 			setGuiVisible(jobsGui, false)
 			showJobSelection()
 		end)
+	end
+
+	if lockpickFrame then
+		local lockpickNo = findFirstDescendantByName(lockpickFrame, "No")
+		if lockpickNo and lockpickNo:IsA("GuiObject") then
+			connectButton(lockpickNo, function()
+				setGuiVisible(jobsGui, false)
+				showJobSelection()
+			end)
+		end
+
+		local lockpickClose = findFirstDescendantByName(lockpickFrame, "CloseButton")
+		if lockpickClose and lockpickClose:IsA("GuiObject") then
+			connectButton(lockpickClose, function()
+				setGuiVisible(jobsGui, false)
+				showJobSelection()
+			end)
+		end
 	end
 
 	jobsGuiResetters[jobsGui] = showJobSelection
@@ -1126,6 +1211,8 @@ task.spawn(function()
 	end)
 
 	bindTaggedGuiOpen("LevelsButton", "LevelsGUI", setupLevelsGuiFlow)
+	bindTaggedInventoryAction("BuyLockPIck", { action = "BuyPawnItem", itemId = "lockpick" })
+	bindTaggedInventoryAction("BuyLockPick", { action = "BuyPawnItem", itemId = "lockpick" })
 	for _, gui in ipairs(CollectionService:GetTagged("LevelsGUI")) do
 		if gui:IsDescendantOf(playerGui) then
 			setupLevelsGuiFlow(gui)

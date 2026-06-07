@@ -28,23 +28,16 @@ local MAX_DROP_STACK = 10
 local MAX_EQUIPPED_TOOL_SLOTS = 4
 local SAFE_TAG = "Safe"
 local SAFE_TEST_TAG = "TestSafe"
-local TEST_SAFE_OWNER_USER_ID = BurglaryConfig["TEST_SAFE_OWNER_USER_ID"] or 123456789
-local TEST_SAFE_OWNER_NAME = BurglaryConfig["TEST_SAFE_OWNER_NAME"] or "testsafe"
-local SAFE_ACCESS_SECONDS = 120
 local WEAPON_VENDOR_TAG = "WeaponVendor"
-local VENDOR_ACCESS_SECONDS = 120
 local DEBUG_WEAPON_VENDOR_FLOW = false
 local WEAPON_CASE_PUSH_DELAY_SECONDS = 6.5  -- delay inventory update until after roulette + close animation
 local REPAIR_TABLE_TAG = "RepairTable"
-local REPAIR_ACCESS_SECONDS = 120
 local PAWN_SHOP_TAG = "PawnShop"
-local PAWN_ACCESS_SECONDS = 120
 local SHOP_TAG = "shop"
 local LEGACY_STORE_TAG = "Store"
 local SHOP_TYPE_AMMO_TAG = "ammo"
 local SHOP_TYPE_FISHING_TAG = "fishing"
 local SHOP_TYPE_HACKING_TAG = "hacking"
-local STORE_ACCESS_SECONDS = 120
 
 local inventoryStore = require(script.Parent:WaitForChild("DataStoreAdapter")).GetDataStore(DATASTORE_NAME)
 local playerData = {}
@@ -2088,20 +2081,23 @@ local function buyStoreRod(player, itemId)
 	end
 
 	local cost = InventoryConfig.getItemBaseValue(itemId)
-	if cost <= 0 then
+	if cost < 0 then
 		sendNotice(player, "That rod is not available for purchase")
 		return
 	end
 
-	local spent = MoneyService.TrySpendMoney(player, cost)
-	if typeof(spent) ~= "number" or spent < cost then
-		local walletMoney = 0
-		if MoneyService.GetMoney then
-			walletMoney = select(1, MoneyService.GetMoney(player)) or 0
+	local spent = 0
+	if cost > 0 then
+		spent = MoneyService.TrySpendMoney(player, cost)
+		if typeof(spent) ~= "number" or spent < cost then
+			local walletMoney = 0
+			if MoneyService.GetMoney then
+				walletMoney = select(1, MoneyService.GetMoney(player)) or 0
+			end
+			local shortfall = math.max(0, cost - walletMoney)
+			sendNotice(player, string.format("%s costs $%d. Wallet: $%d. Need $%d more.", InventoryConfig.getDisplayName(itemId), cost, walletMoney, shortfall))
+			return
 		end
-		local shortfall = math.max(0, cost - walletMoney)
-		sendNotice(player, string.format("%s costs $%d. Wallet: $%d. Need $%d more.", InventoryConfig.getDisplayName(itemId), cost, walletMoney, shortfall))
-		return
 	end
 
 	local granted = addCarriedItem(player, itemId, 1)
@@ -2252,8 +2248,9 @@ end
 
 local function getSafeOwnerUserId(safeInstance)
 	if CollectionService:HasTag(safeInstance, SAFE_TEST_TAG) then
-		safeOwnerByInstance[safeInstance] = TEST_SAFE_OWNER_USER_ID
-		return TEST_SAFE_OWNER_USER_ID
+		local testSafeOwnerUserId = BurglaryConfig["TEST_SAFE_OWNER_USER_ID"] or 123456789
+		safeOwnerByInstance[safeInstance] = testSafeOwnerUserId
+		return testSafeOwnerUserId
 	end
 
 	local ownedBy = safeOwnerByInstance[safeInstance]
@@ -2318,7 +2315,7 @@ local function claimSafeOwnership(player, safeInstance)
 end
 
 local function grantSafeAccess(player, safeInstance)
-	safeAccessUntil[player.UserId] = os.clock() + SAFE_ACCESS_SECONDS
+	safeAccessUntil[player.UserId] = os.clock() + 120
 	safeAccessTarget[player.UserId] = safeInstance
 end
 
@@ -2328,7 +2325,7 @@ local function grantExternalSafeAccess(player, safeInstance, durationSeconds)
 	end
 	local duration = durationSeconds
 	if typeof(duration) ~= "number" or duration <= 0 then
-		duration = SAFE_ACCESS_SECONDS
+		duration = 120
 	end
 	safeExternalAccessUntil[player.UserId] = os.clock() + duration
 	safeExternalAccessTarget[player.UserId] = safeInstance
@@ -2374,10 +2371,12 @@ local function ensureSafePrompt(safeInstance)
 	end
 
 	if CollectionService:HasTag(safeInstance, SAFE_TEST_TAG) then
-		safeOwnerByInstance[safeInstance] = TEST_SAFE_OWNER_USER_ID
-		safeInstance:SetAttribute("owner", TEST_SAFE_OWNER_USER_ID)
-		safeInstance:SetAttribute("OwnerName", TEST_SAFE_OWNER_NAME)
-		safeInstance:SetAttribute("OwnerUserId", TEST_SAFE_OWNER_USER_ID)
+		local testSafeOwnerUserId = BurglaryConfig["TEST_SAFE_OWNER_USER_ID"] or 123456789
+		local testSafeOwnerName = BurglaryConfig["TEST_SAFE_OWNER_NAME"] or "testsafe"
+		safeOwnerByInstance[safeInstance] = testSafeOwnerUserId
+		safeInstance:SetAttribute("owner", testSafeOwnerUserId)
+		safeInstance:SetAttribute("OwnerName", testSafeOwnerName)
+		safeInstance:SetAttribute("OwnerUserId", testSafeOwnerUserId)
 
 		local existingPrompt = promptPart:FindFirstChild("SafeOpenPrompt")
 		if existingPrompt and existingPrompt:IsA("ProximityPrompt") then
@@ -2481,7 +2480,7 @@ local function resolveVendorPromptPart(vendorInstance)
 end
 
 local function grantVendorAccess(player, vendorInstance)
-	vendorAccessUntil[player.UserId] = os.clock() + VENDOR_ACCESS_SECONDS
+	vendorAccessUntil[player.UserId] = os.clock() + 120
 	vendorAccessTarget[player.UserId] = vendorInstance
 	local prompt = vendorPromptInstances[vendorInstance]
 	if prompt and prompt.Parent then
@@ -2625,7 +2624,7 @@ local function getOwnerUserIdFromHierarchy(instance)
 end
 
 local function grantRepairAccess(player, repairInstance)
-	repairAccessUntil[player.UserId] = os.clock() + REPAIR_ACCESS_SECONDS
+	repairAccessUntil[player.UserId] = os.clock() + 120
 	repairAccessTarget[player.UserId] = repairInstance
 end
 
@@ -2635,7 +2634,7 @@ local function revokeRepairAccess(player)
 end
 
 local function grantPawnAccess(player, pawnInstance)
-	pawnAccessUntil[player.UserId] = os.clock() + PAWN_ACCESS_SECONDS
+	pawnAccessUntil[player.UserId] = os.clock() + 120
 	pawnAccessTarget[player.UserId] = pawnInstance
 end
 
@@ -2687,7 +2686,7 @@ local function getStoreDisplayLabel(storeType)
 end
 
 local function grantStoreAccess(player, storeInstance)
-	storeAccessUntil[player.UserId] = os.clock() + STORE_ACCESS_SECONDS
+	storeAccessUntil[player.UserId] = os.clock() + 120
 	storeAccessTarget[player.UserId] = storeInstance
 	storeAccessType[player.UserId] = getStoreType(storeInstance)
 end
@@ -2881,6 +2880,36 @@ local function _hasStoreAccess(player, expectedType)
 	end
 
 	return true
+end
+
+local function isPlayerNearTaggedInstance(player, tagName, maxDistance)
+	local character = player.Character
+	if not character then
+		return false
+	end
+
+	local rootPart = character:FindFirstChild("HumanoidRootPart")
+	if not (rootPart and rootPart:IsA("BasePart")) then
+		return false
+	end
+
+	for _, tagged in ipairs(CollectionService:GetTagged(tagName)) do
+		if tagged:IsDescendantOf(workspace) then
+			local taggedPart = nil
+			if tagged:IsA("BasePart") then
+				taggedPart = tagged
+			elseif tagged:IsA("Model") then
+				taggedPart = tagged.PrimaryPart or tagged:FindFirstChildWhichIsA("BasePart", true)
+			else
+				taggedPart = tagged:FindFirstChildWhichIsA("BasePart", true)
+			end
+			if taggedPart and (rootPart.Position - taggedPart.Position).Magnitude <= maxDistance then
+				return true
+			end
+		end
+	end
+
+	return false
 end
 
 local function ensureStorePrompt(storeInstance)
@@ -3590,8 +3619,15 @@ function InventoryService._handleCommerceAction(player, action, itemId, payload)
 			sendNotice(player, "Invalid item")
 			return true
 		end
-		if not (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) and not _hasPawnAccess(player) then
-			sendNotice(player, "Use a pawn shop first")
+		local hasThiefGiverAccess = itemId == (BurglaryConfig.LOCKPICK_ITEM_ID or "lockpick")
+			and JobService.HasClaimedStarterReward(player, "burglary")
+			and isPlayerNearTaggedInstance(player, "ThiefJobGiver", 12)
+		if not (RunService:IsStudio() or AdminConfig.isAdmin(player.UserId)) and not (_hasPawnAccess(player) or hasThiefGiverAccess) then
+			if itemId == (BurglaryConfig.LOCKPICK_ITEM_ID or "lockpick") then
+				sendNotice(player, "Visit the thief giver or use a pawn shop first")
+			else
+				sendNotice(player, "Use a pawn shop first")
+			end
 			return true
 		end
 		buyPawnItem(player, itemId)
@@ -4111,7 +4147,7 @@ function InventoryService.StealFromSafeOwner(thiefPlayer, ownerUserId, maxItemTy
 		return false, "Cannot steal from your own safe", {}
 	end
 
-	if ownerUserId == TEST_SAFE_OWNER_USER_ID then
+	if ownerUserId == (BurglaryConfig["TEST_SAFE_OWNER_USER_ID"] or 123456789) then
 		return false, "Safe is empty", {}
 	end
 
@@ -4235,6 +4271,28 @@ function InventoryService.Init()
 	end
 	InventoryService._createRemotes()
 	ensureReplicatedInventoryResources()
+	JobService.RegisterStarterRewardClaimHandler(function(player, jobId)
+		if jobId ~= "burglary" then
+			return false
+		end
+		local itemId = BurglaryConfig.LOCKPICK_ITEM_ID or "lockpick"
+		if typeof(itemId) ~= "string" or not InventoryConfig.isValidItem(itemId) then
+			return false
+		end
+
+		local maxStack = InventoryConfig.getMaxStack(itemId)
+		if typeof(maxStack) ~= "number" or maxStack <= 0 then
+			return false
+		end
+
+		local currentCount = math.max(0, InventoryService.GetCarriedCount(player, itemId) or 0)
+		if currentCount >= maxStack then
+			return true
+		end
+
+		local granted = math.max(0, InventoryService.GrantCarriedItem(player, itemId, maxStack - currentCount) or 0)
+		return currentCount + granted >= maxStack
+	end)
 	CarService.SetInventoryChangedCallback(function(player)
 		pushUpdate(player)
 	end)
