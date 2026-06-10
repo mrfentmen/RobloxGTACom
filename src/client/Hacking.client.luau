@@ -431,6 +431,9 @@ local function showClaimRewardsGui(amount)
 		atmScreenGui.Enabled = false
 	end
 	setClaimPanelEnabled(claimPanel, true)
+	if claimPanel:IsA("GuiObject") then
+		claimPanel.Active = true
+	end
 
 	disconnectClaimRewardConnection()
 	local claimButton = getClaimRewardButtonGui(claimPanel)
@@ -443,14 +446,23 @@ local function showClaimRewardsGui(amount)
 		end
 
 		if claimButton:IsA("GuiButton") then
+			claimButton.Active = true
+			claimButton.AutoButtonColor = true
 			claimRewardConnection = claimButton.Activated:Connect(onClaimed)
 		else
 			claimButton.Active = true
+			local clickableDescendant = claimButton:FindFirstChildWhichIsA("GuiButton", true)
+			if clickableDescendant then
+				clickableDescendant.Active = true
+				clickableDescendant.AutoButtonColor = true
+				claimRewardConnection = clickableDescendant.Activated:Connect(onClaimed)
+			else
 			claimRewardConnection = claimButton.InputBegan:Connect(function(input)
 				if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 					onClaimed()
 				end
 			end)
+			end
 		end
 	else
 		hackLog("showClaimRewardsGui: WARNING - ClaimRewardButton not found")

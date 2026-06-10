@@ -5,6 +5,7 @@ local RunService = game:GetService("RunService")
 local SoundService = game:GetService("SoundService")
 local Workspace = game:GetService("Workspace")
 
+local BurglaryConfig = require(ReplicatedStorage.Shared.BurglaryConfig)
 local FishingConfig = require(ReplicatedStorage.Shared.FishingConfig)
 local SoundManager = require(ReplicatedStorage.Shared.SoundManager)
 
@@ -15,6 +16,8 @@ local WATER_CHECK_DEPTH = 18
 local WATER_MARGIN = 12
 local TAG_ZONE_MARGIN = 10
 local STORE_FALLBACK_MARGIN = 24
+local HOME_DOOR_MARGIN = 18
+local INTERACTION_SILENCE_MARGIN = 14
 local LOOP_FADE_SPEED = 3.5
 local DEFAULT_AMBIENT_VOLUME = 0.7
 local STORE_AMBIENT_VOLUME = 0.1
@@ -32,9 +35,16 @@ local STORE_FALLBACK_TAGS = {
 	"Store",
 	"WeaponVendor",
 	"PawnShop",
-	"RepairTable",
 	"shop",
 }
+
+local SILENT_INTERACTION_TAGS = {
+	BurglaryConfig.Tags.Safe,
+	BurglaryConfig.Tags.TestSafe,
+	"RepairTable",
+}
+
+local MARKET_HOME_TAG = BurglaryConfig.Tags.MarketHome
 
 local activeZone = nil
 local activeSound = nil
@@ -43,6 +53,7 @@ local elapsedSinceUpdate = 0
 local activeTrackName = nil
 local activeSoundToken = 0
 local fadingSounds = {}
+local homeDoorCandidates = {}
 
 local function isStoreZone(zonePath)
 	return zonePath == "stores.ambient" or zonePath == "ambience.storefront"
@@ -166,16 +177,119 @@ local function hasTaggedZone(tagName, position, margin)
 	return false
 end
 
+local function isInsideTaggedAncestor(instance, tagName)
+	local current = instance
+	while current do
+		if CollectionService:HasTag(current, tagName) then
+			return true
+		end
+		current = current.Parent
+	end
+	return false
+end
+
+local function isInsideHomeDoorMarker(instance)
+	local current = instance
+	while current do
+		if current:GetAttribute("IsHomeDoorModel") == true
+			or current:GetAttribute("IsHomeDoor") == true
+			or current:GetAttribute("IsBurglaryDoor") == true
+			or CollectionService:HasTag(current, BurglaryConfig.Tags.Door)
+			or CollectionService:HasTag(current, BurglaryConfig.Tags.TestDoor) then
+			return true
+		end
+		current = current.Parent
+	end
+	return false
+end
+
+local function isHomeDoorCandidateInstance(instance)
+	return instance:GetAttribute("IsHomeDoorModel") == true
+		or instance:GetAttribute("IsHomeDoor") == true
+		or instance:GetAttribute("IsBurglaryDoor") == true
+		or CollectionService:HasTag(instance, BurglaryConfig.Tags.Door)
+		or CollectionService:HasTag(instance, BurglaryConfig.Tags.TestDoor)
+end
+
+local function trackHomeDoorCandidate(instance)
+	if isHomeDoorCandidateInstance(instance) then
+		homeDoorCandidates[instance] = true
+	end
+end
+
+local function modelDoorDistance(position, model)
+	local bestDistance = math.huge
+	for _, descendant in ipairs(model:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			bestDistance = math.min(bestDistance, pointBoxDistance(position, descendant))
+		end
+	end
+	if bestDistance < math.huge then
+		return bestDistance
+	end
+	return (model:GetPivot().Position - position).Magnitude
+end
+
+local function isNearHomeDoor(position)
+	for _, instance in ipairs(CollectionService:GetTagged(BurglaryConfig.Tags.Door)) do
+		if distanceToInstance(position, instance) <= HOME_DOOR_MARGIN then
+			return true
+		end
+	end
+
+	for instance in pairs(homeDoorCandidates) do
+		if not instance.Parent then
+			homeDoorCandidates[instance] = nil
+		elseif instance:IsA("BasePart") then
+			if pointBoxDistance(position, instance) <= HOME_DOOR_MARGIN then
+				return true
+			end
+		elseif instance:IsA("Model") then
+			if modelDoorDistance(position, instance) <= HOME_DOOR_MARGIN then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
+local function isNearSilentInteraction(position)
+	for _, tagName in ipairs(SILENT_INTERACTION_TAGS) do
+		for _, instance in ipairs(CollectionService:GetTagged(tagName)) do
+			if distanceToInstance(position, instance) <= INTERACTION_SILENCE_MARGIN then
+				return true
+			end
+		end
+	end
+
+	return false
+end
+
 local function resolveTaggedZone(position)
+	local nearHomeDoor = isNearHomeDoor(position)
+	local nearSilentInteraction = isNearSilentInteraction(position)
+
 	for _, zoneDef in ipairs(AMBIENT_ZONE_DEFS) do
+		if (nearHomeDoor or nearSilentInteraction) and isStoreZone(zoneDef.action) then
+			continue
+		end
 		if hasTaggedZone(zoneDef.tag, position, zoneDef.margin) then
 			return zoneDef.action
 		end
 	end
 
+	if nearHomeDoor or nearSilentInteraction then
+		return nil
+	end
+
 	for _, tagName in ipairs(STORE_FALLBACK_TAGS) do
-		if hasTaggedZone(tagName, position, STORE_FALLBACK_MARGIN) then
-			return "stores.ambient"
+		for _, instance in ipairs(CollectionService:GetTagged(tagName)) do
+			if not isInsideTaggedAncestor(instance, MARKET_HOME_TAG)
+				and not isInsideHomeDoorMarker(instance)
+				and distanceToInstance(position, instance) <= STORE_FALLBACK_MARGIN then
+				return "stores.ambient"
+			end
 		end
 	end
 
@@ -386,6 +500,12 @@ localPlayer.CharacterAdded:Connect(bindCharacter)
 if localPlayer.Character then
 	bindCharacter(localPlayer.Character)
 end
+
+for _, instance in ipairs(Workspace:GetDescendants()) do
+	trackHomeDoorCandidate(instance)
+end
+
+Workspace.DescendantAdded:Connect(trackHomeDoorCandidate)
 
 RunService.RenderStepped:Connect(function(dt)
 	elapsedSinceUpdate += dt

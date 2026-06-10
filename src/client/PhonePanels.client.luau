@@ -694,6 +694,94 @@ local function resolveUserIdByDisplayName(name: string?)
 	return nil
 end
 
+local function getLivePhoneRoster(snapshot)
+	local rosterByUserId = {}
+
+	local function ensureEntry(userId, displayName)
+		if not isValidUserId(userId) or userId == localPlayer.UserId then
+			return nil
+		end
+
+		local entry = rosterByUserId[userId]
+		if not entry then
+			entry = {
+				userId = userId,
+				displayName = displayName or ("User " .. tostring(userId)),
+				unread = 0,
+				hasConversation = false,
+				hasCallHistory = false,
+				latestMessageStamp = 0,
+				latestCallStamp = 0,
+			}
+			rosterByUserId[userId] = entry
+		elseif typeof(displayName) == "string" and displayName ~= "" then
+			entry.displayName = displayName
+		end
+
+		return entry
+	end
+
+	if typeof(snapshot) == "table" then
+		for _, contact in ipairs(snapshot.contacts or {}) do
+			local userId = normalizeUserId(contact.userId)
+			ensureEntry(userId, tostring(contact.displayName or contact.name or ""))
+		end
+
+		for _, convo in ipairs(snapshot.conversations or {}) do
+			local userId = normalizeUserId(convo.otherUserId)
+			local entry = ensureEntry(userId, tostring(convo.otherDisplayName or convo.otherName or ""))
+			if entry then
+				entry.hasConversation = true
+				entry.unread = math.max(entry.unread or 0, tonumber(convo.unread) or 0)
+				local latestStamp = 0
+				for _, message in ipairs(convo.messages or {}) do
+					latestStamp = math.max(latestStamp, tonumber(message.sentAt) or tonumber(message.createdAt) or 0)
+				end
+				entry.latestMessageStamp = math.max(entry.latestMessageStamp or 0, latestStamp)
+			end
+		end
+
+		for _, callEntry in ipairs(snapshot.callHistory or {}) do
+			local userId = normalizeUserId(callEntry.otherUserId)
+			local entry = ensureEntry(userId, tostring(callEntry.otherDisplayName or callEntry.otherName or ""))
+			if entry then
+				entry.hasCallHistory = true
+				entry.latestCallStamp = math.max(entry.latestCallStamp or 0, tonumber(callEntry.sentAt) or tonumber(callEntry.order) or 0)
+			end
+		end
+
+		local activeCall = typeof(snapshot.call) == "table" and snapshot.call or nil
+		local activeCallUserId = activeCall and normalizeUserId(activeCall.withUserId) or nil
+		local activeCallEntry = ensureEntry(activeCallUserId, "")
+		if activeCallEntry then
+			activeCallEntry.hasCallHistory = true
+			activeCallEntry.latestCallStamp = math.max(activeCallEntry.latestCallStamp or 0, tonumber(activeCall.startedAt) or 0)
+		end
+	end
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= localPlayer then
+			ensureEntry(player.UserId, player.DisplayName)
+		end
+	end
+
+	local roster = {}
+	for _, entry in pairs(rosterByUserId) do
+		roster[#roster + 1] = entry
+	end
+
+	table.sort(roster, function(a, b)
+		local aRank = math.max(a.latestMessageStamp or 0, a.latestCallStamp or 0)
+		local bRank = math.max(b.latestMessageStamp or 0, b.latestCallStamp or 0)
+		if aRank ~= bRank then
+			return aRank > bRank
+		end
+		return string.lower(tostring(a.displayName or "")) < string.lower(tostring(b.displayName or ""))
+	end)
+
+	return roster
+end
+
 local function attachUserIdToGoToMessengerButtons(root, userId)
 	if not root or not isValidUserId(userId) then return end
 	if CollectionService:HasTag(root, TAG_GOTO_MESSENGER_BUTTON) or root.Name == TAG_GOTO_MESSENGER_BUTTON then
@@ -1019,6 +1107,7 @@ buildContactsList = function()
 	local addedContacts = 0
 	local seenUserIds = {}
 	local snap = currentSnapshot
+	local roster = getLivePhoneRoster(snap)
 
 	local function shouldKeepByLatest(targetUserId: number): boolean
 		if contactsFilter ~= "latest" then
@@ -1089,20 +1178,8 @@ buildContactsList = function()
 		addedContacts += 1
 	end
 
-	if snap then
-		for _, contact in ipairs(snap.contacts or {}) do
-			local contactUserId = normalizeUserId(contact.userId)
-			if contactUserId then
-				local displayName = tostring(contact.displayName or contact.name or ("User " .. tostring(contactUserId)))
-				addContactRow(contactUserId, displayName)
-			end
-		end
-	end
-
-	for _, player in ipairs(Players:GetPlayers()) do
-		if player ~= localPlayer then
-			addContactRow(player.UserId, player.DisplayName)
-		end
+	for _, rosterEntry in ipairs(roster) do
+		addContactRow(rosterEntry.userId, tostring(rosterEntry.displayName or ("User " .. tostring(rosterEntry.userId))))
 	end
 
 	if addedContacts == 0 then
@@ -1122,13 +1199,12 @@ buildMessagesList = function()
 	clearListExcept(messagesScrollFrame, messagesTemplate)
 
 	local snapshot = currentSnapshot
-	if not snapshot then messagesDirty = false; return end
+	local roster = getLivePhoneRoster(snapshot)
 
-	for _, summary in ipairs(snapshot.conversations or {}) do
-		local convoUserId = normalizeUserId(summary.otherUserId)
-		if not convoUserId then continue end
+	for _, summary in ipairs(roster) do
+		local convoUserId = summary.userId
 		local unread = tonumber(summary.unread) or 0
-		if messagesFilter == "latest" and unread == 0 then continue end
+		if messagesFilter == "latest" and not summary.hasConversation and unread == 0 then continue end
 
 		local entry = messagesTemplate:Clone()
 		entry.Name    = "Convo_" .. tostring(convoUserId)
@@ -1161,7 +1237,15 @@ buildMessagesList = function()
 		end
 
 		local targetUserId  = convoUserId
-		local displayName   = summary.otherDisplayName or summary.otherName or ("User " .. tostring(convoUserId))
+		local displayName   = tostring(summary.displayName or ("User " .. tostring(convoUserId)))
+		local nameLabel = findFirstDescendantByName(entry, "Username")
+			or findFirstDescendantByName(entry, "UserName")
+			or entry:FindFirstChildWhichIsA("TextLabel", true)
+		if nameLabel and nameLabel:IsA("TextLabel") then
+			nameLabel.Text = displayName
+		elseif entry:IsA("TextButton") or entry:IsA("TextLabel") then
+			entry.Text = displayName
+		end
 		connectRowSelection(entry, function()
 			if PHONEPANELS_VERBOSE_LOGS then print(string.format("[MessengerDiag] Messages list row clicked -> targetUserId=%s displayName=%s", tostring(targetUserId), tostring(displayName))) end
 			selectedContactUserId      = targetUserId
@@ -1182,28 +1266,15 @@ buildInOutCallsList = function(snapshot)
 	if not inOutCallsScrollFrame or not inOutCallsTemplate then return end
 	clearListExcept(inOutCallsScrollFrame, inOutCallsTemplate)
 
-	local entries = {}
-	for _, item in ipairs((snapshot and snapshot.callHistory) or {}) do
-		entries[#entries + 1] = item
-	end
+	local roster = getLivePhoneRoster(snapshot)
 
-	if inOutCallsFilter == "latest" then
-		table.sort(entries, function(a, b)
-			local ao = tonumber(a.order) or 0
-			local bo = tonumber(b.order) or 0
-			if ao ~= bo then return ao > bo end
-			return (tonumber(a.sentAt) or 0) > (tonumber(b.sentAt) or 0)
-		end)
-	end
-
-	for _, entryData in ipairs(entries) do
-		if typeof(entryData) ~= "table" then continue end
-		local targetUserId  = normalizeUserId(entryData.otherUserId)
-		if not targetUserId then continue end
-		local displayName   = entryData.otherDisplayName or entryData.otherName or ("User " .. tostring(targetUserId))
+	for _, entryData in ipairs(roster) do
+		if inOutCallsFilter == "latest" and not entryData.hasCallHistory then continue end
+		local targetUserId  = entryData.userId
+		local displayName   = tostring(entryData.displayName or ("User " .. tostring(targetUserId)))
 
 		local row = inOutCallsTemplate:Clone()
-		row.Name    = "CallRow_" .. tostring(targetUserId) .. "_" .. tostring(entryData.order or entryData.sentAt or os.clock())
+		row.Name    = "CallRow_" .. tostring(targetUserId)
 		row.Visible = true
 		row:SetAttribute("UserId", targetUserId)
 		attachUserIdToGoToMessengerButtons(row, targetUserId)
@@ -2126,8 +2197,6 @@ applyPhoneCommunicationState = function(snapshot)
 			or findFirstDescendantByName(messengerPanel, "SendButton")
 
 		if inputBox and inputBox:IsA("TextBox") and sendButton and sendButton:IsA("GuiObject") then
-			if isConsole then inputBox.Selectable = false end
-
 			local function doSend()
 				local targetUserId = getCurrentMessengerTargetUserId(messengerPanel)
 				local text = inputBox.Text
@@ -2141,12 +2210,12 @@ applyPhoneCommunicationState = function(snapshot)
 			end
 
 			connectButton(sendButton, function()
-				if isConsole then showConsoleKeyboard(inputBox, doSend) else doSend() end
+				doSend()
 			end)
 
 			if not textBoxSendConns[inputBox] then
 				local conn = inputBox.FocusLost:Connect(function(enterPressed)
-					if enterPressed and not isConsole then doSend() end
+					if enterPressed then doSend() end
 				end)
 				textBoxSendConns[inputBox] = conn
 				inputBox.Destroying:Connect(function()
@@ -2154,36 +2223,31 @@ applyPhoneCommunicationState = function(snapshot)
 					if c then c:Disconnect(); textBoxSendConns[inputBox] = nil end
 				end)
 			end
-
-			if isConsole and not textBoxFocusConns[inputBox] then
-				local conn = inputBox.Focused:Connect(function()
-					task.defer(function()
-						if inputBox and inputBox.Parent then inputBox:ReleaseFocus(false) end
-					end)
-					showConsoleKeyboard(inputBox, doSend)
-				end)
-				textBoxFocusConns[inputBox] = conn
-				inputBox.Destroying:Connect(function()
-					local c = textBoxFocusConns[inputBox]
-					if c then c:Disconnect(); textBoxFocusConns[inputBox] = nil end
-				end)
-			end
 		end
 	end
 end
 
--- ── Contacts dirty tracking ───────────────────────────────────────────────────
-local function markContactsDirty()
+
+-- ── Phone roster dirty tracking ───────────────────────────────────────────────
+local function markPhoneRosterDirty()
 	contactsDirty = true
+	messagesDirty = true
+	inOutCallsDirty = true
 	if currentSnapshot and currentSnapshot.isOpen == true
-		and string.lower(tostring(currentSnapshot.activeApp or "")) == "contacts"
 	then
-		buildContactsList()
+		local activeApp = string.lower(tostring(currentSnapshot.activeApp or ""))
+		if activeApp == "contacts" then
+			buildContactsList()
+		elseif activeApp == "messenger" then
+			buildMessagesList()
+		elseif activeApp == "phone" then
+			buildInOutCallsList(currentSnapshot)
+		end
 	end
 end
 
-Players.PlayerAdded:Connect(markContactsDirty)
-Players.PlayerRemoving:Connect(markContactsDirty)
+Players.PlayerAdded:Connect(markPhoneRosterDirty)
+Players.PlayerRemoving:Connect(markPhoneRosterDirty)
 
 -- ── Snapshot handler ──────────────────────────────────────────────────────────
 local function onSnapshot(snapshot)

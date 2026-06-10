@@ -12,6 +12,7 @@
 local Players          = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CollectionService = game:GetService("CollectionService")
+local ProximityPromptService = game:GetService("ProximityPromptService")
 local UserInputService  = game:GetService("UserInputService")
 local RunService        = game:GetService("RunService")
 
@@ -47,12 +48,29 @@ local HUD_EXCLUSIVE_GUI_TAGS = {
 }
 
 -- ── Utilities ─────────────────────────────────────────────────────────────────
+local function ensureGuiChainVisible(instance)
+	local current = instance
+	while current do
+		if current:IsA("ScreenGui") then
+			current.Enabled = true
+			break
+		end
+		if current:IsA("GuiObject") then
+			current.Visible = true
+		end
+		current = current.Parent
+	end
+end
+
 local function setGuiVisible(instance, visible)
 	if not instance then return end
 	if instance:IsA("ScreenGui") then
 		instance.Enabled = visible
 	elseif instance:IsA("GuiObject") then
 		instance.Visible = visible
+		if visible then
+			ensureGuiChainVisible(instance)
+		end
 	end
 end
 
@@ -227,6 +245,7 @@ local function setupJobsGuiFlow(jobsGui)
 	local confirmMode    = "menu"
 	local promptConnections = setmetatable({}, { __mode = "k" })
 	local promptJobIds = setmetatable({}, { __mode = "k" })
+	local handledPromptAt = setmetatable({}, { __mode = "k" })
 	local guideBeam             = nil
 	local guideFromAttachment   = nil
 	local guideToAttachment     = nil
@@ -382,8 +401,37 @@ local function setupJobsGuiFlow(jobsGui)
 	local function openNpcConfirmFor(jobId)
 		pendingNpcJobId = jobId
 		selectedJobId   = jobId
+		closeExclusiveHudGuis("JobsGUI")
 		setGuiVisible(jobsGui, true)
 		showConfirmFor(jobId, "npc")
+	end
+
+	local function handleJobPromptTriggered(prompt, triggeringPlayer)
+		local jobId = promptJobIds[prompt]
+		if not jobId then
+			return
+		end
+		if triggeringPlayer and triggeringPlayer ~= localPlayer then
+			return
+		end
+
+		local lastHandledAt = handledPromptAt[prompt] or 0
+		local now = os.clock()
+		if now - lastHandledAt < 0.15 then
+			return
+		end
+		handledPromptAt[prompt] = now
+
+		if jobId == "burglary" and shouldOpenBurglaryLockpickShop() then
+			pendingNpcJobId = nil
+			clearGuideLine()
+			closeExclusiveHudGuis("JobsGUI")
+			setGuiVisible(jobsGui, true)
+			showLockpickShop()
+			return
+		end
+
+		openNpcConfirmFor(jobId)
 	end
 
 	jobsGuiSnapshotHandlers[jobsGui] = function(snapshot)
@@ -425,22 +473,21 @@ local function setupJobsGuiFlow(jobsGui)
 			prompt.ActionText = string.format("Confirm %s Job", displayName)
 			prompt.ObjectText = "Job Giver"
 		end
+		prompt.KeyboardKeyCode = Enum.KeyCode.E
+		prompt.GamepadKeyCode = Enum.KeyCode.ButtonY
+		prompt.Style = Enum.ProximityPromptStyle.Default
 		prompt.Enabled    = true
 		promptJobIds[prompt] = jobId
 		if not promptConnections[prompt] then
 			promptConnections[prompt] = prompt.Triggered:Connect(function(triggeringPlayer)
-				if triggeringPlayer and triggeringPlayer ~= localPlayer then return end
-				if jobId == "burglary" and shouldOpenBurglaryLockpickShop() then
-					pendingNpcJobId = nil
-					clearGuideLine()
-					setGuiVisible(jobsGui, true)
-					showLockpickShop()
-					return
-				end
-				openNpcConfirmFor(jobId)
+				handleJobPromptTriggered(prompt, triggeringPlayer)
 			end)
 		end
 	end
+
+	ProximityPromptService.PromptTriggered:Connect(function(prompt, triggeringPlayer)
+		handleJobPromptTriggered(prompt, triggeringPlayer)
+	end)
 
 	for jobId, tagName in pairs(jobIdToNpcTag) do
 		for _, tagged in ipairs(CollectionService:GetTagged(tagName)) do
