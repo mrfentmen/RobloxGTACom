@@ -522,6 +522,45 @@ local function applySnapshot(snapshot)
 	end
 end
 
+local function bindPhoneGuiRefs()
+	local resolvedPhoneGui = playerGui:FindFirstChild("PhoneGUI")
+	if not (resolvedPhoneGui and resolvedPhoneGui:IsA("ScreenGui")) then
+		return false
+	end
+
+	resolvedPhoneGui.ResetOnSpawn = false
+	phoneGui = resolvedPhoneGui
+
+	local rootFrame = phoneGui:FindFirstChild("Frame")
+	if not (rootFrame and rootFrame:IsA("GuiObject")) then
+		return false
+	end
+
+	local phoneModel = rootFrame:FindFirstChild("PhoneModel")
+	if not (phoneModel and phoneModel:IsA("GuiObject")) then
+		return false
+	end
+
+	local appGrid = phoneModel:FindFirstChild("Frame")
+	if not (appGrid and appGrid:IsA("GuiObject")) then
+		appGrid = phoneModel
+	end
+
+	phoneRootFrame = rootFrame
+	phoneModelFrame = phoneModel
+	phoneAppGrid = appGrid
+
+	if currentSnapshot then
+		applyPhoneVisualState(currentSnapshot)
+	else
+		setGuiObjectVisible(phoneRootFrame, false)
+		setGuiObjectVisible(phoneModelFrame, false)
+		setGuiObjectVisible(phoneAppGrid, false)
+	end
+
+	return true
+end
+
 task.spawn(function()
 	if not ENABLE_PHONE_DIAGNOSTICS then
 		return
@@ -560,7 +599,7 @@ end)
 
 print("[Cellphone] Starting UI bootstrap...")
 
-task.spawn(function()
+local function bootstrapPhoneUi()
 	if not localPlayer.Character then
 		localPlayer.CharacterAdded:Wait()
 	end
@@ -568,14 +607,10 @@ task.spawn(function()
 
 	print("[Cellphone] Waiting for PhoneGUI...")
 	phoneGui = playerGui:WaitForChild("PhoneGUI") :: ScreenGui
-	phoneGui.ResetOnSpawn = false
-
-	local rootFrame  = phoneGui:WaitForChild("Frame")
-	local phoneModel = rootFrame:WaitForChild("PhoneModel")
-	local appGrid    = phoneModel:FindFirstChild("Frame") or phoneModel
-	phoneRootFrame  = rootFrame
-	phoneModelFrame = phoneModel
-	phoneAppGrid    = appGrid
+	if not bindPhoneGuiRefs() then
+		warn("[Cellphone] Failed to resolve PhoneGUI refs")
+		return
+	end
 
 	if not chromeEnforcerBound then
 		chromeEnforcerBound = true
@@ -592,14 +627,6 @@ task.spawn(function()
 		end)
 	end
 
-	if currentSnapshot then
-		applyPhoneVisualState(currentSnapshot)
-	else
-		setGuiObjectVisible(phoneRootFrame,  false)
-		setGuiObjectVisible(phoneModelFrame, false)
-		setGuiObjectVisible(phoneAppGrid,    false)
-	end
-
 	local ok, snapshot = pcall(function()
 		return getSnapshotRemote:InvokeServer()
 	end)
@@ -612,4 +639,25 @@ task.spawn(function()
 	end
 	
 	print("[Cellphone] Ready chrome-enforcer-v1")
+end
+
+task.spawn(bootstrapPhoneUi)
+
+localPlayer.CharacterAdded:Connect(function()
+	task.defer(function()
+		bindPhoneGuiRefs()
+		if typeof(currentSnapshot) == "table" then
+			applyPhoneVisualState(currentSnapshot)
+		end
+	end)
+end)
+
+playerGui.ChildAdded:Connect(function(child)
+	if child.Name == "PhoneGUI" then
+		task.defer(function()
+			if bindPhoneGuiRefs() and typeof(currentSnapshot) == "table" then
+				applyPhoneVisualState(currentSnapshot)
+			end
+		end)
+	end
 end)

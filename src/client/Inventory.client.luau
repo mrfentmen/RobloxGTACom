@@ -1098,13 +1098,13 @@ end
 -- ── StartMenu "Items" button wiring ──────────────────────────────────────────
 -- Opens the Inventory GUI directly to the Items home tab when the player
 -- clicks the "Items" button inside GUIHUD sections (Frame/Bottom/Right/Top).
-task.spawn(function()
-	if not localPlayer.Character then
-		localPlayer.CharacterAdded:Wait()
-	end
-	task.wait()
+local startMenuButtonConnections = setmetatable({}, { __mode = "k" })
 
-	local guiHud    = playerGui:WaitForChild("GUIHUD")
+local function bindStartMenuItemsButton()
+	local guiHud = playerGui:WaitForChild("GUIHUD")
+	if guiHud:IsA("ScreenGui") then
+		guiHud.ResetOnSpawn = false
+	end
 	local function findInHudSections(targetName)
 		local sections = {
 			guiHud,
@@ -1142,16 +1142,19 @@ task.spawn(function()
 
 	if not (startMenu and startMenu:IsA("GuiObject")) then
 		warn("[InventoryUI] StartMenu not found in GUIHUD sections — Items button not wired")
-		return
+		return false
 	end
 
 	local itemsButton = startMenu:FindFirstChild("Items")
 	if not (itemsButton and (itemsButton:IsA("TextButton") or itemsButton:IsA("ImageButton"))) then
 		warn("[InventoryUI] Items button not found under StartMenu")
-		return
+		return false
 	end
 
-	itemsButton.MouseButton1Click:Connect(function()
+	if startMenuButtonConnections[itemsButton] then
+		return true
+	end
+	startMenuButtonConnections[itemsButton] = itemsButton.MouseButton1Click:Connect(function()
 		local gui = findInventoryGui()
 		if not gui then
 			warn("[InventoryUI] Inventory GUI not found (tag/name = Inventory)")
@@ -1168,6 +1171,32 @@ task.spawn(function()
 		startMenu.Visible = false
 		print("[InventoryUI] Items button opened Inventory on Items home")
 	end)
+	itemsButton.Destroying:Connect(function()
+		local existing = startMenuButtonConnections[itemsButton]
+		if existing then
+			existing:Disconnect()
+			startMenuButtonConnections[itemsButton] = nil
+		end
+	end)
+	return true
+end
+
+task.spawn(function()
+	if not localPlayer.Character then
+		localPlayer.CharacterAdded:Wait()
+	end
+	task.wait()
+	bindStartMenuItemsButton()
+end)
+
+localPlayer.CharacterAdded:Connect(function()
+	task.defer(bindStartMenuItemsButton)
+end)
+
+playerGui.ChildAdded:Connect(function(child)
+	if child.Name == "GUIHUD" then
+		task.defer(bindStartMenuItemsButton)
+	end
 end)
 
 local function ensureVehiclesList()
@@ -1192,7 +1221,16 @@ end
 local function getVehicleItemTemplate()
 	local list = ensureVehiclesList()
 	if not list then return nil end
-	return list:FindFirstChild("Item")
+	local namedTemplate = findAnyDescendantByNames(list, { "Item", "VehicleItem", "SpawnVehicle", "VehicleRow" })
+	if namedTemplate and namedTemplate:IsA("GuiObject") and namedTemplate.Parent == list then
+		return namedTemplate
+	end
+	for _, child in ipairs(list:GetChildren()) do
+		if child:IsA("GuiObject") and findAnyDescendantByNames(child, { "SpawnVehicle", "Spawn", "Respawn" }) then
+			return child
+		end
+	end
+	return nil
 end
 
 local function clearVehiclesList()
@@ -1230,16 +1268,24 @@ renderVehicles = function()
 			row.Visible = true
 
 			-- Vehicle name label (ItemName if present, else any direct TextLabel)
-			local nameLabel = row:FindFirstChild("ItemName") or row:FindFirstChildWhichIsA("TextLabel")
+			local nameLabel = findAnyDescendantByNames(row, { "ItemName", "Name", "VehicleName" }) or row:FindFirstChildWhichIsA("TextLabel", true)
 			if nameLabel then
 				nameLabel.Text = tostring(vehicle.displayName or vehicle.templateName or "Vehicle")
 			end
 
 			-- Spawn button
-			local spawnBtn = row:FindFirstChild("SpawnVehicle")
+			local spawnBtn = findAnyDescendantByNames(row, { "SpawnVehicle", "Spawn", "Respawn" })
 			if spawnBtn then
 				local btnLabel = spawnBtn:FindFirstChildWhichIsA("TextLabel")
 				if btnLabel then btnLabel.Text = "Respawn" end
+				local function requestVehicleSpawn()
+					actionRemote:FireServer({
+						action = "CallVehicle",
+						vehicleId = vehicle.vehicleId,
+						templateName = vehicle.templateName,
+					})
+				end
+
 				local clickable = nil
 				if spawnBtn:IsA("GuiButton") then
 					clickable = spawnBtn
@@ -1248,12 +1294,13 @@ renderVehicles = function()
 				end
 
 				if clickable then
-					clickable.Activated:Connect(function()
-						actionRemote:FireServer({
-							action = "CallVehicle",
-							vehicleId = vehicle.vehicleId,
-							templateName = vehicle.templateName,
-						})
+					clickable.Activated:Connect(requestVehicleSpawn)
+				elseif spawnBtn:IsA("GuiObject") then
+					spawnBtn.Active = true
+					spawnBtn.InputBegan:Connect(function(input)
+						if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+							requestVehicleSpawn()
+						end
 					end)
 				end
 			end

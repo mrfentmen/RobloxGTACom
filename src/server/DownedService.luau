@@ -49,6 +49,8 @@ local getState
 local tryStomp = nil
 local triggerOfficialDeath = nil
 local maintainDownedStability = nil
+local performReviveTarget = nil
+local toggleCarryTarget = nil
 
 local function getSnapshot(player)
 	local state = getState(player)
@@ -582,6 +584,95 @@ local function dropCarriedTarget(targetPlayer)
 	end
 end
 
+performReviveTarget = function(actor, targetPlayer)
+	local actorState = getState(actor)
+	if actor == targetPlayer then
+		return
+	end
+	if actorState and (actorState.isDowned or actorState.hasOfficialDeath) then
+		return
+	end
+
+	local targetState = getState(targetPlayer)
+	if not targetState.isDowned then
+		return
+	end
+
+	dropCarriedTarget(targetPlayer)
+
+	local _, targetHumanoid = getCharacterParts(targetPlayer)
+	if not targetHumanoid then
+		return
+	end
+
+	targetState.isDowned = false
+	targetState.downedStartedAt = 0
+	activeToken[targetPlayer.UserId] = (activeToken[targetPlayer.UserId] or 0) + 1
+	targetPlayer:SetAttribute(ATTR_IS_DOWNED, false)
+	setAnimationState(targetPlayer, ANIMATION_STATE_NORMAL)
+	setRagdollState(targetPlayer, false)
+	targetHumanoid.Health = math.min(targetHumanoid.MaxHealth, REVIVE_HEALTH)
+	setMovement(targetHumanoid, NORMAL_WALK_SPEED, NORMAL_JUMP_POWER)
+	unstuckCharacterAfterRevive(targetPlayer.Character)
+	setPromptState(targetPlayer)
+	pushSnapshot(targetPlayer)
+end
+
+toggleCarryTarget = function(actor, targetPlayer)
+	local actorState = getState(actor)
+	if actorState and (actorState.isDowned or actorState.hasOfficialDeath) then
+		return
+	end
+
+	if actor == targetPlayer then
+		return
+	end
+
+	local targetState = getState(targetPlayer)
+	if not targetState.isDowned then
+		return
+	end
+
+	local _, actorHumanoid, actorRoot = getCharacterParts(actor)
+	local _, targetHumanoid, targetRoot = getCharacterParts(targetPlayer)
+	if not actorHumanoid or not actorRoot or not targetHumanoid or not targetRoot then
+		return
+	end
+	if actorHumanoid.Health <= 0 then
+		return
+	end
+
+	if carryByTarget[targetPlayer.UserId] == actor.UserId then
+		dropCarriedTarget(targetPlayer)
+		setPromptState(targetPlayer)
+		return
+	end
+
+	if carryByTarget[targetPlayer.UserId] then
+		return
+	end
+
+	if carryByCarrier[actor.UserId] then
+		return
+	end
+
+	carryByTarget[targetPlayer.UserId] = actor.UserId
+	carryByCarrier[actor.UserId] = targetPlayer.UserId
+
+	targetRoot.CFrame = actorRoot.CFrame * CFrame.new(0, 0, -2)
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = actorRoot
+	weld.Part1 = targetRoot
+	weld.Parent = targetRoot
+	carryWeldByTarget[targetPlayer.UserId] = weld
+
+	targetHumanoid.PlatformStand = true
+	targetRoot:SetAttribute("CarriedBy", actor.UserId)
+	setAnimationState(targetPlayer, ANIMATION_STATE_CARRIED)
+	setMovement(actorHumanoid, 10, NORMAL_JUMP_POWER)
+	setPromptState(targetPlayer)
+end
+
 local function setPromptState(targetPlayer)
 	local state = getState(targetPlayer)
 	if not state.prompts then
@@ -594,14 +685,15 @@ local function setPromptState(targetPlayer)
 	local selfKillPrompt = state.prompts.selfKillPrompt
 
 	local isDowned = state.isDowned
-	revivePrompt.Enabled = isDowned
+	local isBeingCarried = carryByTarget[targetPlayer.UserId] ~= nil
+	revivePrompt.Enabled = isDowned and not isBeingCarried
 	carryPrompt.Enabled = isDowned
-	stompPrompt.Enabled = isDowned
+	stompPrompt.Enabled = isDowned and not isBeingCarried
 	if selfKillPrompt then
 		selfKillPrompt.Enabled = isDowned
 	end
 
-	if carryByTarget[targetPlayer.UserId] then
+	if isBeingCarried then
 		carryPrompt.ActionText = "Drop"
 	else
 		carryPrompt.ActionText = "Carry"
@@ -626,6 +718,7 @@ local function createPrompts(targetPlayer, root)
 	revivePrompt.ObjectText = targetPlayer.Name
 	revivePrompt.HoldDuration = REVIVE_HOLD_SECONDS
 	revivePrompt.MaxActivationDistance = 10
+	revivePrompt.Style = Enum.ProximityPromptStyle.Custom
 	revivePrompt.KeyboardKeyCode = Enum.KeyCode.R
 	revivePrompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 	revivePrompt.RequiresLineOfSight = false
@@ -638,6 +731,7 @@ local function createPrompts(targetPlayer, root)
 	carryPrompt.ObjectText = targetPlayer.Name
 	carryPrompt.HoldDuration = CARRY_HOLD_SECONDS
 	carryPrompt.MaxActivationDistance = 10
+	carryPrompt.Style = Enum.ProximityPromptStyle.Custom
 	carryPrompt.KeyboardKeyCode = Enum.KeyCode.E
 	carryPrompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 	carryPrompt.RequiresLineOfSight = false
@@ -650,6 +744,7 @@ local function createPrompts(targetPlayer, root)
 	stompPrompt.ObjectText = targetPlayer.Name
 	stompPrompt.HoldDuration = 0
 	stompPrompt.MaxActivationDistance = STOMP_MAX_DISTANCE
+	stompPrompt.Style = Enum.ProximityPromptStyle.Custom
 	stompPrompt.KeyboardKeyCode = Enum.KeyCode.T
 	stompPrompt.GamepadKeyCode = Enum.KeyCode.ButtonY
 	stompPrompt.RequiresLineOfSight = false
@@ -687,92 +782,11 @@ local function createPrompts(targetPlayer, root)
 	end)
 
 	revivePrompt.Triggered:Connect(function(actor)
-		local actorState = getState(actor)
-		if actor == targetPlayer then
-			return
-		end
-		if actorState and (actorState.isDowned or actorState.hasOfficialDeath) then
-			return
-		end
-
-		local targetState = getState(targetPlayer)
-		if not targetState.isDowned then
-			return
-		end
-
-		dropCarriedTarget(targetPlayer)
-
-		local _, targetHumanoid = getCharacterParts(targetPlayer)
-		if not targetHumanoid then
-			return
-		end
-
-		targetState.isDowned = false
-		targetState.downedStartedAt = 0
-		activeToken[targetPlayer.UserId] = (activeToken[targetPlayer.UserId] or 0) + 1
-		targetPlayer:SetAttribute(ATTR_IS_DOWNED, false)
-		setAnimationState(targetPlayer, ANIMATION_STATE_NORMAL)
-		setRagdollState(targetPlayer, false)
-		targetHumanoid.Health = math.min(targetHumanoid.MaxHealth, REVIVE_HEALTH)
-		setMovement(targetHumanoid, NORMAL_WALK_SPEED, NORMAL_JUMP_POWER)
-		unstuckCharacterAfterRevive(targetPlayer.Character)
-		setPromptState(targetPlayer)
-		pushSnapshot(targetPlayer)
+		performReviveTarget(actor, targetPlayer)
 	end)
 
 	carryPrompt.Triggered:Connect(function(actor)
-		local actorState = getState(actor)
-		if actorState and (actorState.isDowned or actorState.hasOfficialDeath) then
-			return
-		end
-
-		if actor == targetPlayer then
-			return
-		end
-
-		local targetState = getState(targetPlayer)
-		if not targetState.isDowned then
-			return
-		end
-
-		local _, actorHumanoid, actorRoot = getCharacterParts(actor)
-		local _, targetHumanoid, targetRoot = getCharacterParts(targetPlayer)
-		if not actorHumanoid or not actorRoot or not targetHumanoid or not targetRoot then
-			return
-		end
-		if actorHumanoid.Health <= 0 then
-			return
-		end
-
-		if carryByTarget[targetPlayer.UserId] == actor.UserId then
-			dropCarriedTarget(targetPlayer)
-			setPromptState(targetPlayer)
-			return
-		end
-
-		if carryByTarget[targetPlayer.UserId] then
-			return
-		end
-
-		if carryByCarrier[actor.UserId] then
-			return
-		end
-
-		carryByTarget[targetPlayer.UserId] = actor.UserId
-		carryByCarrier[actor.UserId] = targetPlayer.UserId
-
-		targetRoot.CFrame = actorRoot.CFrame * CFrame.new(0, 0, -2)
-		local weld = Instance.new("WeldConstraint")
-		weld.Part0 = actorRoot
-		weld.Part1 = targetRoot
-		weld.Parent = targetRoot
-		carryWeldByTarget[targetPlayer.UserId] = weld
-
-		targetHumanoid.PlatformStand = true
-		targetRoot:SetAttribute("CarriedBy", actor.UserId)
-		setAnimationState(targetPlayer, ANIMATION_STATE_CARRIED)
-		setMovement(actorHumanoid, 10, NORMAL_JUMP_POWER)
-		setPromptState(targetPlayer)
+		toggleCarryTarget(actor, targetPlayer)
 	end)
 
 	state.prompts = {
@@ -953,7 +967,7 @@ local function handleAction(player, payload)
 		return
 	end
 
-	if payload.action ~= "Stomp" then
+	if payload.action ~= "Stomp" and payload.action ~= "ReviveTarget" and payload.action ~= "ToggleCarryTarget" then
 		return
 	end
 
@@ -969,7 +983,17 @@ local function handleAction(player, payload)
 		return
 	end
 
-	tryStomp(player, targetPlayer)
+	if payload.action == "Stomp" then
+		tryStomp(player, targetPlayer)
+		return
+	end
+
+	if payload.action == "ReviveTarget" then
+		performReviveTarget(player, targetPlayer)
+		return
+	end
+
+	toggleCarryTarget(player, targetPlayer)
 end
 
 local function reviveSelfFromDowned(player)

@@ -31,6 +31,7 @@ local getSnapshotRemote = remoteFolder:WaitForChild(PhoneRemotes.GetSnapshot)
 local updatedRemote     = remoteFolder:WaitForChild(PhoneRemotes.Updated)
 
 local taggedButtonConnections = setmetatable({}, { __mode = "k" })
+local guiHudConnections = setmetatable({}, { __mode = "k" })
 local HUD_EXCLUSIVE_GUI_TAGS = {
 	"EmotesGUI",
 	"QuestGUI",
@@ -67,6 +68,32 @@ local function connectButton(instance, callback)
 	instance.Destroying:Connect(function()
 		local c = taggedButtonConnections[instance]
 		if c then c:Disconnect(); taggedButtonConnections[instance] = nil end
+	end)
+end
+
+local function connectHudButton(instance, callback)
+	if not instance or guiHudConnections[instance] then return end
+	local connection = nil
+	if instance:IsA("GuiButton") then
+		connection = instance.Activated:Connect(callback)
+	elseif instance:IsA("GuiObject") then
+		instance.Active = true
+		connection = instance.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1
+				or input.UserInputType == Enum.UserInputType.Touch
+			then
+				callback()
+			end
+		end)
+	end
+	if not connection then return end
+	guiHudConnections[instance] = connection
+	instance.Destroying:Connect(function()
+		local existing = guiHudConnections[instance]
+		if existing then
+			existing:Disconnect()
+			guiHudConnections[instance] = nil
+		end
 	end)
 end
 
@@ -183,12 +210,8 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 end)
 
 -- ── HUD setup ─────────────────────────────────────────────────────────────────
-task.spawn(function()
-	if not localPlayer.Character then
-		localPlayer.CharacterAdded:Wait()
-	end
-	task.wait()
 
+local function bindGuiHud()
 	-- Hide PhoneGUI immediately; Cellphone.client will manage it from snapshots.
 	-- We still watch updatedRemote here to hide badges before first real snapshot arrives.
 	local phoneGui = playerGui:WaitForChild("PhoneGUI")
@@ -243,12 +266,15 @@ task.spawn(function()
 
 	-- ── GUIHUD ────────────────────────────────────────────────────────────────
 	local guiHud       = playerGui:WaitForChild("GUIHUD")
+	if guiHud:IsA("ScreenGui") then
+		guiHud.ResetOnSpawn = false
+	end
 	local startMenu    = findInHudSections(guiHud, "StartMenu")
 	local startMenuBtn = findInHudSections(guiHud, "StartMenuButton")
 	local phoneTrigger = findInHudSections(guiHud, "PhoneTrigger")
 
-	if phoneTrigger and (phoneTrigger:IsA("TextButton") or phoneTrigger:IsA("ImageButton")) then
-		phoneTrigger.MouseButton1Click:Connect(function()
+	if phoneTrigger and phoneTrigger:IsA("GuiObject") then
+		connectHudButton(phoneTrigger, function()
 			fireAction("ToggleOpen")
 		end)
 	else
@@ -256,9 +282,9 @@ task.spawn(function()
 	end
 
 	if startMenu and startMenu:IsA("GuiObject")
-		and startMenuBtn and (startMenuBtn:IsA("TextButton") or startMenuBtn:IsA("ImageButton"))
+		and startMenuBtn and startMenuBtn:IsA("GuiObject")
 	then
-		startMenuBtn.MouseButton1Click:Connect(function()
+		connectHudButton(startMenuBtn, function()
 			startMenu.Visible = not startMenu.Visible
 		end)
 	else
@@ -274,4 +300,22 @@ task.spawn(function()
 	bindTaggedGuiClose("CloseGameSettings", "GameSettingsGUI")
 
 	print("[PhoneHud] Ready")
+end
+
+task.spawn(function()
+	if not localPlayer.Character then
+		localPlayer.CharacterAdded:Wait()
+	end
+	task.wait()
+	bindGuiHud()
+end)
+
+localPlayer.CharacterAdded:Connect(function()
+	task.defer(bindGuiHud)
+end)
+
+playerGui.ChildAdded:Connect(function(child)
+	if child.Name == "GUIHUD" then
+		task.defer(bindGuiHud)
+	end
 end)

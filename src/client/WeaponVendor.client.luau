@@ -88,6 +88,9 @@ local caseCameraTween = nil
 local cameraLockedCFrame = nil
 local CASE_CAMERA_BIND_NAME = "WeaponVendorCaseCameraLock"
 local caseCameraDebugLastLogAt = 0
+local caseWatchdogToken = 0
+local caseSequenceActive = false
+local CASE_SEQUENCE_TIMEOUT = 15
 local hiddenCharacterParts = {}
 local savedCamera = {
 	cameraType = nil,
@@ -364,6 +367,7 @@ restoreGameplayCamera = function()
 		return
 	end
 	caseCameraActive = false
+	caseSequenceActive = false
 	cameraLockedCFrame = nil
 	setLocalCharacterHidden(false)
 	logCaseCamera("Restore begin")
@@ -577,6 +581,30 @@ local function startPurchaseRoulette(caseId, winnerItemId, caseModel)
 
 	cleanupRoulettePreview()
 	local spinToken = rouletteSpinToken
+
+	-- Skip Crate Spinning game pass: reveal the won item immediately (no roulette),
+	-- then run the SAME close path so the camera lock is always released.
+	if localPlayer:GetAttribute("GP_SkipCrate") == true then
+		task.spawn(function()
+			showRouletteRewardPreview(winnerItemId)
+			if winnerItemId then
+				print(string.format("[WeaponVendorFlow][Client] Skip-crate winner: %s", InventoryConfig.getDisplayName(winnerItemId)))
+			end
+			task.wait(1.5)
+			if spinToken ~= rouletteSpinToken then
+				return
+			end
+			cleanupRoulettePreview(false)
+			task.wait(0.4)
+			if spinToken ~= rouletteSpinToken then
+				return
+			end
+			if closeAndFadeCaseModel then
+				closeAndFadeCaseModel(caseModel)
+			end
+		end)
+		return
+	end
 
 	task.spawn(function()
 		local spinList = {}
@@ -1593,18 +1621,54 @@ weaponCasePurchasedRemote.OnClientEvent:Connect(function(payload)
 
 	pendingPurchaseCaseId = nil
 
+	if caseSequenceActive then
+		logCaseCamera("Duplicate purchase event ignored (case sequence already active)")
+		return
+	end
+	caseSequenceActive = true
+
 	if not crateUi.previewModel or not crateUi.previewModel.Parent then
 		logCaseCamera("Preview model missing at purchase time; rebuilding closed preview before focus")
 		showClosedCasePreview(caseId)
 	end
 
 	if crateUi.previewModel and crateUi.previewModel.Parent then
+		-- Safety watchdog: if the open/roulette/close chain is ever interrupted,
+		-- force the case to tear down and the camera to restore so the player is
+		-- never left permanently stuck on the crate.
+		caseWatchdogToken += 1
+		local watchdogToken = caseWatchdogToken
+		task.delay(CASE_SEQUENCE_TIMEOUT, function()
+			if watchdogToken ~= caseWatchdogToken then
+				return
+			end
+			if not caseCameraActive and not caseSequenceActive then
+				return
+			end
+			logCaseCamera("Watchdog: forcing case teardown after timeout")
+			cleanupRoulettePreview()
+			local stuckModel = crateUi.previewModel
+			if stuckModel and stuckModel.Parent then
+				stuckModel:Destroy()
+			end
+			if crateUi.previewModel == stuckModel then
+				crateUi.previewModel = nil
+				crateUi.previewBaseTransparencyByPart = nil
+			end
+			if restoreGameplayCamera then
+				restoreGameplayCamera()
+			end
+			caseSequenceActive = false
+			inventoryActionRemote:FireServer({ action = "CloseVendor" })
+		end)
+
 		focusCameraOnCase(crateUi.previewModel)
 		playPurchasedCaseOpenSequence(crateUi.previewModel, function()
 			startPurchaseRoulette(caseId, winnerItemId, crateUi.previewModel)
 		end)
 	else
 		logCaseCamera("Purchase event could not focus camera: preview model still missing")
+		caseSequenceActive = false
 	end
 end)
 

@@ -9,6 +9,10 @@ local InventoryConfig = require(ReplicatedStorage.Shared.InventoryConfig)
 local AdminConfig = require(ReplicatedStorage.Shared.AdminConfig)
 local JobConfig = require(ReplicatedStorage.Shared.JobConfig)
 local JobRemotes = require(ReplicatedStorage.Shared.JobRemotes)
+local ProductConfig = require(ReplicatedStorage.Shared.ProductConfig)
+local SubscriptionConfig = require(ReplicatedStorage.Shared.SubscriptionConfig)
+local GamePassConfig = require(ReplicatedStorage.Shared.GamePassConfig)
+local AdminPurchaseRemotes = require(ReplicatedStorage.Shared.AdminPurchaseRemotes)
 
 local localPlayer = Players.LocalPlayer
 local FPS_HUD_ATTRIBUTE_NAME = "EnableTempPerfHud"
@@ -31,6 +35,9 @@ local moneyActionRemote = moneyRemoteFolder:WaitForChild(MoneyRemotes.Action)
 
 local jobRemoteFolder = ReplicatedStorage:WaitForChild(JobRemotes.FolderName)
 local jobActionRemote = jobRemoteFolder:WaitForChild(JobRemotes.Action)
+
+local adminPurchaseFolder = ReplicatedStorage:WaitForChild(AdminPurchaseRemotes.FolderName)
+local adminPurchaseActionRemote = adminPurchaseFolder:WaitForChild(AdminPurchaseRemotes.Action)
 
 local function themeColor(r, g, b)
 	return Color3.fromRGB(r, g, b)
@@ -107,6 +114,14 @@ hudPage.Size = UDim2.new(1, 0, 1, -88)
 hudPage.Visible = false
 hudPage.Parent = root
 
+local storePage = Instance.new("Frame")
+storePage.Name = "StorePage"
+storePage.BackgroundTransparency = 1
+storePage.Position = UDim2.fromOffset(0, 64)
+storePage.Size = UDim2.new(1, 0, 1, -88)
+storePage.Visible = false
+storePage.Parent = root
+
 local statusLabel = Instance.new("TextLabel")
 statusLabel.Size = UDim2.new(1, -20, 0, 24)
 statusLabel.Position = UDim2.fromOffset(10, 400)
@@ -174,19 +189,22 @@ local function createButton(parent, text, x, y, width, color)
 	return button
 end
 
-local generalTabButton = createButton(root, "General", 246, 10, 70, themeColor(73, 121, 206))
-local weaponsTabButton = createButton(root, "Weapons", 321, 10, 76, themeColor(52, 63, 81))
-local jobsTabButton    = createButton(root, "Jobs",    402, 10, 62, themeColor(52, 63, 81))
-local hudTabButton     = createButton(root, "HUD",     469, 10, 31, themeColor(52, 63, 81))
+local generalTabButton = createButton(root, "General", 236, 10, 54, themeColor(73, 121, 206))
+local weaponsTabButton = createButton(root, "Weapons", 292, 10, 58, themeColor(52, 63, 81))
+local jobsTabButton    = createButton(root, "Jobs",    352, 10, 40, themeColor(52, 63, 81))
+local storeTabButton   = createButton(root, "Store",   394, 10, 52, themeColor(52, 63, 81))
+local hudTabButton     = createButton(root, "HUD",     448, 10, 52, themeColor(52, 63, 81))
 
 local function setTab(activeName)
 	generalPage.Visible = activeName == "general"
 	weaponsPage.Visible = activeName == "weapons"
 	jobsPage.Visible    = activeName == "jobs"
+	storePage.Visible   = activeName == "store"
 	hudPage.Visible     = activeName == "hud"
 	generalTabButton.BackgroundColor3 = activeName == "general" and themeColor(73, 121, 206) or themeColor(52, 63, 81)
 	weaponsTabButton.BackgroundColor3 = activeName == "weapons" and themeColor(73, 121, 206) or themeColor(52, 63, 81)
 	jobsTabButton.BackgroundColor3    = activeName == "jobs"    and themeColor(73, 121, 206) or themeColor(52, 63, 81)
+	storeTabButton.BackgroundColor3   = activeName == "store"   and themeColor(73, 121, 206) or themeColor(52, 63, 81)
 	hudTabButton.BackgroundColor3     = activeName == "hud"     and themeColor(73, 121, 206) or themeColor(52, 63, 81)
 end
 
@@ -198,6 +216,9 @@ weaponsTabButton.MouseButton1Click:Connect(function()
 end)
 jobsTabButton.MouseButton1Click:Connect(function()
 	setTab("jobs")
+end)
+storeTabButton.MouseButton1Click:Connect(function()
+	setTab("store")
 end)
 hudTabButton.MouseButton1Click:Connect(function()
 	setTab("hud")
@@ -665,6 +686,116 @@ playerGui:GetAttributeChangedSignal(HUD_DEBUG_SUMMARY_ATTRIBUTE):Connect(refresh
 playerGui:GetAttributeChangedSignal(HUD_DEBUG_PROFILE_ATTRIBUTE):Connect(refreshHudDebugPanel)
 playerGui:GetAttributeChangedSignal(HUD_DEBUG_VIEWPORT_ATTRIBUTE):Connect(refreshHudDebugPanel)
 playerGui:GetAttributeChangedSignal(HUD_DEBUG_INPUT_ATTRIBUTE):Connect(refreshHudDebugPanel)
+
+-- Store Page (admin test purchases) --------------------------------------------
+local function sendStoreAction(payload)
+	adminPurchaseActionRemote:FireServer(payload)
+	statusLabel.Text = "Sent: " .. tostring(payload.action)
+end
+
+local function resolveTargetPlayer(box)
+	local name = getTargetName(box)
+	if name == "me" then return localPlayer end
+	local lower = string.lower(name)
+	for _, p in ipairs(Players:GetPlayers()) do
+		if string.lower(p.Name):sub(1, #lower) == lower then return p end
+	end
+	return localPlayer
+end
+
+local function storeSortedKeys(tbl, byField)
+	local arr = {}
+	for k in pairs(tbl) do arr[#arr + 1] = k end
+	table.sort(arr, function(a, b)
+		if byField then
+			return (tonumber(tbl[a][byField]) or 0) < (tonumber(tbl[b][byField]) or 0)
+		end
+		return a < b
+	end)
+	return arr
+end
+
+createLabel(storePage, "Target Player", 6)
+local storeTargetBox = createTextBox(storePage, "me", 10, 28, 250)
+storeTargetBox.Text = "me"
+local viceToggle = createButton(storePage, "Vice: ?", 270, 28, 110, themeColor(52, 63, 81))
+local skipCrateToggle = createButton(storePage, "SkipCrate: ?", 385, 28, 115, themeColor(52, 63, 81))
+
+local VICE_ATTR = SubscriptionConfig.VicePremium.attribute or "VicePremium"
+local SKIP_ATTR = (GamePassConfig.AttributePrefix or "GP_") .. "SkipCrate"
+
+local function isOnFor(attr)
+	local target = resolveTargetPlayer(storeTargetBox)
+	return target:GetAttribute(attr) == true
+end
+local function paintToggle(btn, label, on)
+	btn.Text = label .. (on and ": ON" or ": OFF")
+	btn.BackgroundColor3 = on and themeColor(47, 155, 91) or themeColor(120, 60, 60)
+end
+local function refreshToggles()
+	paintToggle(viceToggle, "Vice", isOnFor(VICE_ATTR))
+	paintToggle(skipCrateToggle, "SkipCrate", isOnFor(SKIP_ATTR))
+end
+
+viceToggle.MouseButton1Click:Connect(function()
+	local newOn = not isOnFor(VICE_ATTR)
+	sendStoreAction({ action = "SetVice", targetName = getTargetName(storeTargetBox), on = newOn })
+	paintToggle(viceToggle, "Vice", newOn)
+end)
+skipCrateToggle.MouseButton1Click:Connect(function()
+	local newOn = not isOnFor(SKIP_ATTR)
+	sendStoreAction({ action = "SetGamePass", key = "SkipCrate", targetName = getTargetName(storeTargetBox), on = newOn })
+	paintToggle(skipCrateToggle, "SkipCrate", newOn)
+end)
+storeTargetBox:GetPropertyChangedSignal("Text"):Connect(refreshToggles)
+refreshToggles()
+
+local function makeCycleRow(labelText, y, keys, getDisplay, onGive)
+	createLabel(storePage, labelText, y)
+	local idx = 1
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.fromOffset(200, 30)
+	label.Position = UDim2.fromOffset(46, y + 22)
+	label.BackgroundColor3 = themeColor(35, 42, 53)
+	label.TextColor3 = themeColor(240, 245, 255)
+	label.Font = Enum.Font.GothamSemibold
+	label.TextSize = 13
+	label.TextTruncate = Enum.TextTruncate.AtEnd
+	label.BorderSizePixel = 0
+	label.Parent = storePage
+	local lc = Instance.new("UICorner") lc.CornerRadius = UDim.new(0, 6) lc.Parent = label
+	local prev = createButton(storePage, "\xE2\x97\x80", 10, y + 22, 30, themeColor(52, 63, 81))
+	local nxt = createButton(storePage, "\xE2\x96\xB6", 252, y + 22, 30, themeColor(52, 63, 81))
+	local give = createButton(storePage, "Give", 292, y + 22, 100, themeColor(47, 155, 91))
+	local function upd()
+		if #keys == 0 then label.Text = " (none)" return end
+		label.Text = " " .. getDisplay(keys[idx])
+	end
+	prev.MouseButton1Click:Connect(function() idx -= 1 if idx < 1 then idx = math.max(1, #keys) end upd() end)
+	nxt.MouseButton1Click:Connect(function() idx += 1 if idx > #keys then idx = 1 end upd() end)
+	give.MouseButton1Click:Connect(function() if keys[idx] then onGive(keys[idx]) end end)
+	upd()
+end
+
+local currencyKeys = storeSortedKeys(ProductConfig.Currency, "amount")
+makeCycleRow("Currency", 68, currencyKeys,
+	function(key) local d = ProductConfig.Currency[key] return string.format("%s  ($%d)", d.displayName or key, d.amount or 0) end,
+	function(key) sendStoreAction({ action = "GiveCurrency", key = key, targetName = getTargetName(storeTargetBox) }) end)
+
+local weaponKeys = storeSortedKeys(ProductConfig.Weapons)
+makeCycleRow("Weapons", 130, weaponKeys,
+	function(key) local d = ProductConfig.Weapons[key] return (d.displayName or key) .. ((not d.item or d.item == "") and "  (no id)" or "") end,
+	function(key) sendStoreAction({ action = "GiveWeapon", key = key, targetName = getTargetName(storeTargetBox) }) end)
+
+local itemKeys = storeSortedKeys(ProductConfig.Items)
+makeCycleRow("Items", 192, itemKeys,
+	function(key) return ProductConfig.Items[key].displayName or key end,
+	function(key) sendStoreAction({ action = "GiveItem", key = key, targetName = getTargetName(storeTargetBox) }) end)
+
+local boostKeys = storeSortedKeys(ProductConfig.Boosts)
+makeCycleRow("Boosts", 254, boostKeys,
+	function(key) local d = ProductConfig.Boosts[key] return string.format("%s  (%dm)", d.displayName or key, math.floor((d.durationSeconds or 0) / 60)) end,
+	function(key) sendStoreAction({ action = "GiveBoost", key = key, targetName = getTargetName(storeTargetBox) }) end)
 
 -- ── F8 toggle ───────────────────────────────────────────────────────────────
 UserInputService.InputBegan:Connect(function(input, gameProcessed)

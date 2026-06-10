@@ -942,6 +942,37 @@ local function computeSpawnCFrame(player, templateModel, preferredSpawnPart)
 		forward = forward.Unit
 	end
 
+	if not preferredSpawnPart then
+		local right = Vector3.new(root.CFrame.RightVector.X, 0, root.CFrame.RightVector.Z)
+		if right.Magnitude < 0.01 then
+			right = Vector3.new(1, 0, 0)
+		else
+			right = right.Unit
+		end
+
+		local nearbyOffsets = {
+			(forward * 18),
+			(forward * 14) + (right * 10),
+			(forward * 14) - (right * 10),
+			(right * 14),
+			-(right * 14),
+			(forward * -12),
+		}
+
+		for _, offset in ipairs(nearbyOffsets) do
+			local targetPosition = root.Position + offset
+			local groundedPosition = getGroundPosition(targetPosition, ignore, extents.Y)
+			local alignedCFrame = alignSpawnCFrameToSurface(
+				templateModel,
+				makeUprightSpawnCFrame(groundedPosition, forward),
+				groundedPosition
+			)
+			if isSpawnClear(alignedCFrame, extents, ignore) then
+				return alignedCFrame
+			end
+		end
+	end
+
 	local roadCandidates = computeRoadSpawnCandidates(player, extents.Y, forward, preferredSpawnPart)
 	for _, candidate in ipairs(roadCandidates) do
 		local alignedCFrame = alignSpawnCFrameToSurface(templateModel, candidate.cframe, candidate.cframe.Position)

@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
+local CollectionService = game:GetService("CollectionService")
 
 local localPlayer = Players.LocalPlayer
 
@@ -49,6 +50,10 @@ local function chunkKey(x, z)
 end
 
 local function setPartShadow(part, enabled)
+	-- Never re-enable shadows on parts we deliberately disabled (tagged NoCastShadow).
+	if enabled and CollectionService:HasTag(part, "NoCastShadow") then
+		enabled = false
+	end
 	if part.CastShadow ~= enabled then
 		part.CastShadow = enabled
 	end

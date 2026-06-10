@@ -239,8 +239,20 @@ local function setupJobsGuiFlow(jobsGui)
 		return typeof(claimed) == "table" and claimed[jobId] == true
 	end
 
+	local function isBurglaryJobActive()
+		local snapshot = currentJobSnapshot
+		if typeof(snapshot) ~= "table" then
+			return false
+		end
+		return snapshot.activeJobId == "burglary"
+	end
+
+	local function resolveBurglaryLockpickGui()
+		return resolveFirstTaggedGui("BuyLockPick") or resolveFirstTaggedGui("BuyLockPIck")
+	end
+
 	local function shouldOpenBurglaryLockpickShop()
-		return playerHasClaimedStarterReward("burglary") and lockpickFrame ~= nil
+		return isBurglaryJobActive() and (resolveBurglaryLockpickGui() ~= nil or lockpickFrame ~= nil)
 	end
 
 	local function findBasePartInInstance(instance)
@@ -344,6 +356,13 @@ local function setupJobsGuiFlow(jobsGui)
 	local function showLockpickShop()
 		selectedJobId = "burglary"
 		confirmMode = "npc"
+		local taggedLockpickGui = resolveBurglaryLockpickGui()
+		if taggedLockpickGui then
+			closeExclusiveHudGuis(nil)
+			setGuiVisible(jobsGui, false)
+			setGuiVisible(taggedLockpickGui, true)
+			return
+		end
 		setJobsPage("lockpick")
 	end
 
@@ -560,7 +579,7 @@ local function setupLevelsGuiFlow(levelsGui)
 	local progressionFill       = progressionBg and findFirstDescendantByName(progressionBg, "ProgressionFill")
 	local currentProgressionMini = progressionBg and findFirstDescendantByName(progressionBg, "CurrentProgressionMini")
 	local currentProgressionBg  = findFirstDescendantByName(skillProgressionFrame, "CurrentProgressionBG")
-	local currentJobIconRoot    = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "Job")
+	local currentJobIconRoot    = (currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "Job")) or skillProgressionFrame
 	local currentLevelText      = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "TextLabel")
 	local gain1Label            = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "Gain1")
 	local gain2Label            = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "Gain2")
@@ -591,6 +610,7 @@ local function setupLevelsGuiFlow(levelsGui)
 			allIconNames[iconName] = true
 		end
 	end
+	allIconNames.BGICON = true
 
 	local tierCopyByJob = {
 		fishing = {
@@ -721,6 +741,8 @@ local function setupLevelsGuiFlow(levelsGui)
 	local baseDetailGain3Size = gain3Label and gain3Label.Size or UDim2.new(0, 0, 0, 0)
 	local TRACK_RIGHT_PADDING = math.max(math.floor(baseMiniWidth * 1.3), 160)
 	local MAJOR_LEVEL_BUFFER = math.max(math.floor(baseGoalWidth * 2.1), 34)
+	local TRACK_SPACING_MULTIPLIER = 1.2
+	local EXTRA_LEVEL_SPACING = 14
 
 	local function getTrackHost()
 		if progressionBg and progressionBg.Parent and progressionBg.Parent:IsA("ScrollingFrame") then
@@ -730,13 +752,18 @@ local function setupLevelsGuiFlow(levelsGui)
 	end
 
 	local function getTrackMetrics()
-		local stepPx = math.max(baseGoalWidth * 2, baseGoalWidth + 10, 28)
+		local stepPx = math.max(
+			math.floor(baseGoalWidth * 2 * TRACK_SPACING_MULTIPLIER) + EXTRA_LEVEL_SPACING,
+			math.floor((baseGoalWidth + 10) * TRACK_SPACING_MULTIPLIER) + EXTRA_LEVEL_SPACING,
+			28
+		)
+		local majorBuffer = math.max(math.floor(MAJOR_LEVEL_BUFFER * TRACK_SPACING_MULTIPLIER), MAJOR_LEVEL_BUFFER)
 		local majorBufferCount = math.max(0, math.floor((MAX_LEVEL - 1) / LEVELS_PER_MAJOR))
-		local totalWidth = TRACK_SIDE_PADDING + ((MAX_LEVEL - 1) * stepPx) + (majorBufferCount * MAJOR_LEVEL_BUFFER) + (MAJOR_LEVEL_BUFFER * 0.5)
+		local totalWidth = TRACK_SIDE_PADDING + ((MAX_LEVEL - 1) * stepPx) + (majorBufferCount * majorBuffer) + (majorBuffer * 0.5)
 		return {
 			goalWidth = baseGoalWidth,
 			miniWidth = baseMiniWidth,
-			majorBuffer = MAJOR_LEVEL_BUFFER,
+			majorBuffer = majorBuffer,
 			stepPx = stepPx,
 			totalWidth = totalWidth,
 		}
@@ -805,6 +832,9 @@ local function setupLevelsGuiFlow(levelsGui)
 		end
 	end
 
+	local getTrackXForLevel
+	local getCurrentLevel
+
 	local function scrollTrackToCurrentLevel(snapshot, jobId)
 		local host = getTrackHost()
 		if not host then
@@ -828,7 +858,7 @@ local function setupLevelsGuiFlow(levelsGui)
 		return state
 	end
 
-	local function getCurrentLevel(snapshot, jobId)
+	getCurrentLevel = function(snapshot, jobId)
 		local state = getJobState(snapshot, jobId)
 		if not state then return 0 end
 		return math.max(0, math.floor(state.level or 0))
@@ -850,7 +880,7 @@ local function setupLevelsGuiFlow(levelsGui)
 		return math.min(MAX_LEVEL, math.max(LEVELS_PER_MAJOR, math.ceil(currentLevel / LEVELS_PER_MAJOR) * LEVELS_PER_MAJOR))
 	end
 
-	local function getTrackXForLevel(level)
+	getTrackXForLevel = function(level)
 		return getTrackXForProgressUnits(level)
 	end
 
@@ -882,7 +912,10 @@ local function setupLevelsGuiFlow(levelsGui)
 		for _, iconName in ipairs(jobId and jobIdToIconNames[jobId] or {}) do
 			allowedNames[iconName] = true
 		end
-		for _, child in ipairs(iconParent:GetChildren()) do
+		if jobId ~= nil then
+			allowedNames.BGICON = true
+		end
+		for _, child in ipairs(iconParent:GetDescendants()) do
 			if child:IsA("GuiObject") and allIconNames[child.Name] then
 				child.Visible = (jobId ~= nil and allowedNames[child.Name] == true)
 			end
