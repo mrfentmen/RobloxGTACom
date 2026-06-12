@@ -6,6 +6,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local MoneyService = require(script.Parent.MoneyService)
 local DataStoreAdapter = require(script.Parent:WaitForChild("DataStoreAdapter"))
 local SoundManager = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("SoundManager"))
+local sharedLocalCarController = ReplicatedStorage:WaitForChild("Shared"):WaitForChild("LocalCarController")
 
 local CarService = {}
 
@@ -62,7 +63,7 @@ local SPAWN_GROUND_CLEARANCE = 1
 local MIN_EFFECTIVE_HEIGHT = 2.1
 local AUTO_FIX_TAGGED_CARS = true
 local AUTO_FIX_CLEAR_OWNERSHIP_ATTRS_IN_STUDIO = true
-local ENABLE_LEGACY_LOCAL_CAR_SCRIPT = false
+local ENABLE_LEGACY_LOCAL_CAR_SCRIPT = true
 local DEFAULT_STEERING_WHEEL_ANGLE = math.rad(28)
 local EXPLICIT_WHEEL_TOKENS = { "_flw", "_frw", "_rlw", "_rrw" }
 local CAR_WHEEL_TAG = "CarWheel"
@@ -2064,12 +2065,12 @@ local function configureMoverTuning(state)
 end
 
 local function findLocalControllerSource(model)
-	if not ENABLE_LEGACY_LOCAL_CAR_SCRIPT then
-		return nil
-	end
 	local scriptObject = model:FindFirstChild("LocalCarScript", true)
 	if scriptObject and scriptObject:IsA("LocalScript") then
 		return scriptObject
+	end
+	if ENABLE_LEGACY_LOCAL_CAR_SCRIPT and sharedLocalCarController:IsA("LocalScript") then
+		return sharedLocalCarController
 	end
 	return nil
 end
@@ -2231,6 +2232,8 @@ local function updateSuspension(state, occupied)
 	end
 end
 
+local getSeatInput
+
 local function updateEngineSound(state)
 	local sounds = state.engineSounds
 	if not sounds then
@@ -2308,7 +2311,7 @@ local function stopEngineSounds(state)
 	state.lastSpeedRatio = 0
 end
 
-local function getSeatInput(seat)
+getSeatInput = function(seat)
 	local throttle = 0
 	local steer = 0
 	if seat:IsA("VehicleSeat") then
@@ -2417,11 +2420,7 @@ local function handleOccupantChanged(state)
 			state.localControllerSource = source
 
 			pcall(function()
-				if source then
-					state.chassis:SetNetworkOwner(player)
-				else
-					state.chassis:SetNetworkOwner(nil)
-				end
+				state.chassis:SetNetworkOwner(player)
 			end)
 
 			if source and player:FindFirstChildOfClass("PlayerGui") then
@@ -2458,6 +2457,13 @@ end
 local function updateCar(state, dt)
 	if not state.model.Parent then
 		return false
+	end
+
+	if state.driveSeat.Occupant then
+		local _, steer = getSeatInput(state.driveSeat)
+		state.steerInput = math.clamp(steer, -1, 1)
+	else
+		state.steerInput = 0
 	end
 
 	tryAutoFlipCar(state, dt)

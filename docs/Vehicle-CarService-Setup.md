@@ -25,7 +25,7 @@ Expected optional parts:
 - WheelWeld under each Thruster (Weld or Motor6D)
 - Explicit wheel parts tagged CarWheel with WheelPosition attribute set to FL, FR, RL, or RR
 - EngineBlock.Running (Sound)
-- LocalCarScript (LocalScript) if using legacy client controller
+- LocalCarScript (LocalScript) only if a vehicle needs a custom per-model client controller override
 
 If BodyPosition or BodyGyro is missing under Chassis, CarService auto-creates them.
 
@@ -51,15 +51,17 @@ Notes:
 
 ## Drive Modes
 
-Mode 1: Legacy local controller
-- Used when LocalCarScript exists in car model.
-- Script is cloned into occupant PlayerGui and gets Car ObjectValue.
-- Chassis network ownership is assigned to occupant.
+Default mode: Shared local controller
+- Used for every occupied car by default.
+- A shared LocalCarController script is cloned into the occupant PlayerGui and gets a Car ObjectValue.
+- Chassis network ownership is assigned to the occupant while driving.
 
-Mode 2: Server fallback controller
-- Used when LocalCarScript is missing.
+Override mode: Per-model LocalCarScript
+- If a car model includes LocalCarScript, that script is used instead of the shared controller.
+
+Fallback mode: Server controller
+- Only used if no local controller source is available.
 - Server applies seat-based throttle/steer directly to chassis velocity.
-- Chassis is forced to server ownership.
 
 ## Stability and Collision Handling
 
@@ -102,15 +104,15 @@ Suspension/gyro tuning:
 4. Tag the four real wheel parts with CarWheel and set WheelPosition to FL/FR/RL/RR.
 5. Add Configurations values for your handling profile.
 6. Decide controller mode:
-- Include LocalCarScript for custom legacy handling, or
-- Omit it to use server fallback handling.
+- Omit LocalCarScript to use the shared local controller, or
+- Include LocalCarScript only for a custom per-vehicle local override.
 7. Test collisions with walls/curbs and tune values above.
 
 ## Troubleshooting
 
 Car does not move:
-- Check output for: "tagged as a car but has no LocalCarScript descendant".
-- If this appears, fallback mode should still drive; confirm seat throttle changes in play test.
+- Confirm ReplicatedStorage.Shared contains LocalCarController.
+- If a car includes LocalCarScript, confirm it still clones and initializes correctly.
 - Confirm model has required Configurations, Chassis, and DriveSeat.
 
 Wheel diagnostics show 0/4 or inconsistent wheel support:

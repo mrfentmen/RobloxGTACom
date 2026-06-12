@@ -626,7 +626,7 @@ local function setupLevelsGuiFlow(levelsGui)
 	local progressionFill       = progressionBg and findFirstDescendantByName(progressionBg, "ProgressionFill")
 	local currentProgressionMini = progressionBg and findFirstDescendantByName(progressionBg, "CurrentProgressionMini")
 	local currentProgressionBg  = findFirstDescendantByName(skillProgressionFrame, "CurrentProgressionBG")
-	local currentJobIconRoot    = (currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "Job")) or skillProgressionFrame
+	local currentJobIconRoot    = skillProgressionFrame
 	local currentLevelText      = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "TextLabel")
 	local gain1Label            = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "Gain1")
 	local gain2Label            = currentProgressionBg and findFirstDescendantByName(currentProgressionBg, "Gain2")
@@ -692,6 +692,22 @@ local function setupLevelsGuiFlow(levelsGui)
 			["30-34"] = { "- Quantum Spike unlocked", "- +60% payout bonus", "- Major late-game hack boost" },
 			["35-39"] = { "- +70% payout bonus", "- Near-max hack economy", "- Bank/Ultimate unlock at 40" },
 			["40"]    = { "- Bank District ATMs unlocked", "- Ultimate Deck unlocked", "- +80% payout bonus cap" },
+		},
+	}
+
+	local rewardPreviewLevelsByJob = {
+		fishing = {
+			[15] = true,
+			[25] = true,
+			[35] = true,
+			[40] = true,
+		},
+		hacking = {
+			[5] = true,
+			[15] = true,
+			[25] = true,
+			[35] = true,
+			[40] = true,
 		},
 	}
 
@@ -963,10 +979,38 @@ local function setupLevelsGuiFlow(levelsGui)
 			allowedNames.BGICON = true
 		end
 		for _, child in ipairs(iconParent:GetDescendants()) do
-			if child:IsA("GuiObject") and allIconNames[child.Name] then
+			if (child:IsA("ImageLabel") or child:IsA("ImageButton")) and allIconNames[child.Name] then
 				child.Visible = (jobId ~= nil and allowedNames[child.Name] == true)
 			end
 		end
+	end
+
+	local function applySelectedJobIconVisibility(iconParent, jobId)
+		if not iconParent then return end
+		local allowedNames = {}
+		for _, iconName in ipairs(jobId and jobIdToIconNames[jobId] or {}) do
+			allowedNames[iconName] = true
+		end
+		if jobId ~= nil then
+			allowedNames.BGICON = true
+		end
+		for _, child in ipairs(iconParent:GetChildren()) do
+			if (child:IsA("ImageLabel") or child:IsA("ImageButton")) and allIconNames[child.Name] then
+				child.Visible = (jobId ~= nil and allowedNames[child.Name] == true)
+			end
+		end
+	end
+
+	local function previewHasRewardIcon(jobId, neededLevel)
+		local rewardLevels = rewardPreviewLevelsByJob[jobId]
+		return rewardLevels ~= nil and rewardLevels[neededLevel] == true
+	end
+
+	local function getPreviewIconJobId(jobId, neededLevel)
+		if previewHasRewardIcon(jobId, neededLevel) then
+			return jobId
+		end
+		return nil
 	end
 
 	local function buildPreviewLines(jobId, neededLevel)
@@ -1002,7 +1046,7 @@ local function setupLevelsGuiFlow(levelsGui)
 			return
 		end
 		applyTrackStretchCompensation(card, baseMiniSize)
-		applyIconVisibility(card, jobId)
+		applyIconVisibility(card, getPreviewIconJobId(jobId, level))
 		local levelBg = findFirstDescendantByName(card, "LevelBG")
 		local textLabel = (levelBg and findFirstDescendantByName(levelBg, "TextLabel")) or findFirstDescendantByName(card, "TextLabel")
 		local line1Label = findFirstDescendantByName(card, "Gain1")
@@ -1108,9 +1152,8 @@ local function setupLevelsGuiFlow(levelsGui)
 
 	local function updateGoalDetails(snapshot, previewLevel)
 		setDetailPanelVisible(true)
-		applyIconVisibility(currentProgressionBg, selectedJobId)
-		applyIconVisibility(currentJobIconRoot, selectedJobId)
 		local neededLevel = math.max(1, math.floor(tonumber(previewLevel) or 1))
+		applySelectedJobIconVisibility(currentJobIconRoot, selectedJobId)
 		if not selectedJobId then
 			setGainText(currentLevelText, "--")
 			setGainText(gain1Label, "- Placeholder")

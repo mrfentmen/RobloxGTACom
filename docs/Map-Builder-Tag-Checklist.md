@@ -163,11 +163,12 @@ Required model children:
 Optional children:
 - Thruster parts (for suspension/wheel visual behavior)
 - Wheel parts tagged CarWheel with WheelPosition = FL, FR, RL, RR
-- LocalCarScript (legacy client vehicle controller)
+- LocalCarScript (optional custom client vehicle controller override)
 
 Runtime behavior:
 - Tagged car models are auto-registered at runtime.
-- If LocalCarScript is missing, fallback server drive is used.
+- Cars use the shared local controller by default.
+- If LocalCarScript exists on the model, it overrides the shared controller for that vehicle.
 - Explicit CarWheel tagging is preferred for wheel diagnostics and spawn correction.
 
 ## Quick Placement Checklist
